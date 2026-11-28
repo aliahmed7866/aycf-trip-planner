@@ -14,8 +14,45 @@ import pytest
 from termux import admin_hub as hub, hub_services
 
 
+def legacy_run(root, config, kind, port):
+    key = 'PORT' if kind == 'web' else 'AYCF_ADMIN_PORT'
+    script = 'termux/run-web.py' if kind == 'web' else 'termux/admin_hub.py'
+    return (f'#!/bin/bash\nexec 2>&1\ncd "{root}"\nENV_FILE="{config / "env"}"\n'
+            '[ -f "$ENV_FILE" ] && . "$ENV_FILE"\n'
+            f'export {key}="${{{key}:-{port}}}"\n'
+            f'exec "{root}/.venv/bin/python" {script}\n')
+
+
+def test_only_recognizes_the_known_installer_for_this_checkout(tmp_path, monkeypatch):
+    monkeypatch.setattr(hub, 'APP_ROOT', tmp_path / 'checkout')
+    monkeypatch.setattr(hub, 'CONFIG_DIR', tmp_path / 'config')
+    run = tmp_path / 'run'
+    original = legacy_run(hub.APP_ROOT, hub.CONFIG_DIR, 'admin', 8079)
+    run.write_text(original)
+    assert hub_services._legacy_launcher(run, 'admin')
+    assert not hub_services._legacy_launcher(run, 'web')
+    for custom in (original + 'echo custom\n', original.replace(str(hub.APP_ROOT), '/other/checkout'),
+                   '#!/bin/sh\nexec python custom-admin.py\n'):
+        run.write_text(custom)
+        assert not hub_services._legacy_launcher(run, 'admin')
+
+
+def test_migration_preserves_unrecognized_launcher(tmp_path, monkeypatch):
+    monkeypatch.setenv('PREFIX', str(tmp_path))
+    directory = hub._service_dir('aycf-admin')
+    directory.mkdir(parents=True)
+    original = '#!/bin/sh\nexec python custom-admin.py\n'
+    (directory / 'run').write_text(original)
+    with pytest.raises(RuntimeError, match='custom launcher'):
+        hub_services._configure('admin')
+    assert (directory / 'run').read_text() == original
+    assert not (directory / 'down').exists()
+    assert not (directory / 'run.before-hub-migration').exists()
+
+
 @pytest.mark.skipif(not shutil.which('runsv') or not shutil.which('sv'), reason='runit required')
-def test_hub_and_planner_recover_and_respect_off(tmp_path, monkeypatch):
+@pytest.mark.parametrize('legacy', [False, True])
+def test_hub_and_planner_recover_and_respect_off(tmp_path, monkeypatch, legacy):
     prefix = tmp_path / 'prefix'
     (prefix / 'bin').mkdir(parents=True)
     (prefix / 'bin/bash').symlink_to(shutil.which('bash'))
@@ -64,8 +101,25 @@ HTTPServer(('127.0.0.1', {port}), Handler).serve_forever()
                 return value
             time.sleep(.1)
         raise AssertionError('Service did not reach the expected state')
+    supervisors = []
     try:
+        if legacy:
+            (root / '.venv/bin').mkdir(parents=True)
+            (root / '.venv/bin/python').symlink_to(sys.executable)
+            shutil.copy2(root / 'watch_app.py', root / 'termux/run-web.py')
+            for kind, service, port in zip(('web', 'admin'), ('aycf', 'aycf-admin'), ports):
+                directory = hub._service_dir(service)
+                directory.mkdir(parents=True)
+                run = directory / 'run'
+                run.write_text(legacy_run(root, hub.CONFIG_DIR, kind, port))
+                run.chmod(0o700)
+                supervisors.append(subprocess.Popen(['runsv', str(directory)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+            wait(lambda: health(ports[0]) and health(ports[1]))
         hub_services.install()
+        if legacy:
+            for service in ('aycf', 'aycf-admin'):
+                assert (hub._service_dir(service) / 'run.before-hub-migration').exists()
+            assert (hub._service_dir('aycf') / 'down').exists()
         before = wait(lambda: health(ports[0]))['pid']
         wait(lambda: health(ports[1]))
         os.kill(before, signal.SIGKILL)
@@ -87,10 +141,12 @@ HTTPServer(('127.0.0.1', {port}), Handler).serve_forever()
         hub_services.start('admin')
         wait(lambda: health(ports[0]) and health(ports[1]))
     finally:
-        for service in hub_services.SERVICES.values():
+        for service in (*hub_services.SERVICES.values(), 'aycf'):
             path = str(hub._service_dir(service))
             subprocess.run(['sv', '-w', '5', 'down', path], capture_output=True, timeout=8)
-            subprocess.run(['sv', 'exit', path], capture_output=True, timeout=5)
+            subprocess.run(['sv', '-w', '5', 'shutdown', path], capture_output=True, timeout=8)
+        for supervisor in supervisors:
+            supervisor.wait(timeout=5)
 
 
 @pytest.mark.skipif(not shutil.which('runsv') or not shutil.which('sv'), reason='runit required')
