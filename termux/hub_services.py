@@ -25,6 +25,11 @@ def _legacy_launcher(run, kind):
                  if line.strip() and not line.lstrip().startswith('#')]
     except (OSError, ValueError):
         return False
+    # Some installed launchers explicitly export runit's default service root.
+    # Accept only this known preamble; other commands/settings remain custom.
+    if lines and lines[0] in (['export', 'SVDIR=$PREFIX/var/service'],
+                              ['export', 'SVDIR=${PREFIX}/var/service']):
+        lines = lines[1:]
     key = 'PORT' if kind == 'web' else 'AYCF_ADMIN_PORT'
     script = 'termux/run-web.py' if kind == 'web' else 'termux/admin_hub.py'
     return (len(lines) == 6 and lines[0] == ['exec', '2>&1']

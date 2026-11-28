@@ -1,0 +1,8 @@
+#!/data/data/com.termux/files/usr/bin/bash
+export SVDIR="$PREFIX/var/service"
+exec 2>&1
+cd "/data/data/com.termux/files/home/aycf-trip-planner"
+ENV_FILE="/data/data/com.termux/files/home/.config/aycf/env"
+[ -f "$ENV_FILE" ] && . "$ENV_FILE"
+export AYCF_ADMIN_PORT="${AYCF_ADMIN_PORT:-8079}"
+exec "/data/data/com.termux/files/home/aycf-trip-planner/.venv/bin/python" termux/admin_hub.py

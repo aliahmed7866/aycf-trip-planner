@@ -169,7 +169,7 @@ def test_manual_restart_on_current_revision_preserves_paused_planner(deployment)
 
 
 @pytest.mark.parametrize('native', [False, *[pytest.param(value, marks=pytest.mark.skipif(
-    not shutil.which('runsv') or not shutil.which('sv'), reason='runit required')) for value in (True, 'legacy')]])
+    not shutil.which('runsv') or not shutil.which('sv'), reason='runit required')) for value in (True, 'legacy', 'legacy-svdir')]])
 def test_detached_hub_update_survives_replacing_its_own_server(deployment, native):
     import socket
     import time
@@ -223,7 +223,7 @@ def test_detached_hub_update_survives_replacing_its_own_server(deployment, nativ
     children = []
     try:
         if native:
-            if native == 'legacy':
+            if native in ('legacy', 'legacy-svdir'):
                 # Reproduce the user's existing, stopped main-branch service.
                 service = prefix / 'var/service/aycf-admin'
                 service.mkdir(parents=True)
@@ -231,6 +231,12 @@ def test_detached_hub_update_survives_replacing_its_own_server(deployment, nativ
                        '[ -f "$ENV_FILE" ] && . "$ENV_FILE"\n'
                        f'export AYCF_ADMIN_PORT="${{AYCF_ADMIN_PORT:-{admin_port}}}"\n'
                        f'exec "{repo}/.venv/bin/python" termux/admin_hub.py\n')
+                if native == 'legacy-svdir':
+                    old = (ROOT / 'tests/fixtures/legacy-admin-svdir.run').read_text()
+                    old = (old.replace('/data/data/com.termux/files/home/aycf-trip-planner', str(repo))
+                           .replace('/data/data/com.termux/files/home/.config/aycf', str(config))
+                           .replace('/data/data/com.termux/files/usr', str(prefix))
+                           .replace(':-8079', f':-{admin_port}'))
                 (service / 'run').write_text(old)
                 (service / 'run').chmod(0o700)
                 (service / 'down').touch()
