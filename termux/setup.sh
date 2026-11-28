@@ -21,7 +21,7 @@ fi
 chmod 700 "$APP_DIR"/termux/*.sh
 
 python -m pip install --upgrade pip wheel
-python -m pip install flask==3.0.3 python-dateutil==2.9.0.post0 requests==2.32.3 websocket-client==1.8.0
+python -m pip install -r "$APP_DIR/requirements-termux.txt"
 
 mkdir -p "$STATE_DIR/cache" "$STATE_DIR/logs" "$CONFIG_DIR" "$HOME/.termux/boot"
 chmod 700 "$STATE_DIR" "$CONFIG_DIR"
