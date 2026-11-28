@@ -1,0 +1,48 @@
+(() => {
+  for (const form of document.querySelectorAll('[data-save-trip]')) {
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      const button = form.querySelector('button');
+      const status = form.parentElement.querySelector('[data-save-status]');
+      if (button.disabled) return;
+      button.disabled = true;
+      status.textContent = 'Saving…';
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 12000);
+      try {
+        const response = await fetch(form.action, {method: 'POST', body: new FormData(form),
+          headers: {Accept: 'application/json'}, signal: controller.signal});
+        if (response.redirected) throw new Error('Please sign in again, then save this trip.');
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || 'Could not save. Reload the page and try again.');
+        button.textContent = 'Saved ✓';
+        status.textContent = data.message;
+      } catch (error) {
+        status.textContent = error.name === 'AbortError'
+          ? 'Saving took too long. Check Saved trips before trying again.'
+          : (error.message || 'Could not save. Check AYCF is running and try again.');
+      } finally {
+        clearTimeout(timeout);
+        button.disabled = false;
+      }
+    });
+  }
+  const form = document.getElementById('compare-trips-form');
+  if (!form) return;
+  const choices = Array.from(document.querySelectorAll('input[form="compare-trips-form"]'));
+  const status = document.getElementById('compare-status');
+  function sync() {
+    const count = choices.filter(input => input.checked).length;
+    status.textContent = `${count} selected · choose 2 or 3 trips.`;
+    choices.forEach(input => { input.disabled = !input.checked && count >= 3; });
+  }
+  choices.forEach(input => input.addEventListener('change', sync));
+  form.addEventListener('submit', event => {
+    if (choices.filter(input => input.checked).length < 2) {
+      event.preventDefault();
+      status.textContent = 'Choose at least two trips to compare.';
+      choices.find(input => !input.checked)?.focus();
+    }
+  });
+  sync();
+})();

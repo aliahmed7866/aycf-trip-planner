@@ -28,7 +28,7 @@ def home_app():
             'scope': {'origins': origins}, 'pairs': [(city, dest) for city in origins for dest in ['Athens', 'Budapest', 'Rome']],
             'checks': 84, 'usable': usable, 'partial': state == 'partial', 'ready': state == 'ready',
         }, connected=state not in {'setup', 'disconnected'}, cache_stats={'cached_flights': 128},
-            default_start='2026-11-28', default_return='2026-11-30')
+            default_start=app.config.get('TEST_DEFAULT_START', '2026-11-28'), default_return='2026-11-30')
 
     app.add_url_rule('/multi-scan', 'multi_search.scan', lambda: jsonify(request.form.to_dict(flat=False)), methods=['POST'])
     app.add_url_rule('/run-scan', 'run_morning_now', lambda: jsonify(request.form.to_dict()), methods=['POST'])
@@ -217,4 +217,88 @@ def test_install_worker_does_not_reload_search_form(home_server, browser):
     page.get_by_label('Go to', exact=True).fill('Athens')
     page.evaluate('navigator.serviceWorker.ready.then(() => new Promise(resolve => { if (navigator.serviceWorker.controller) resolve(); else navigator.serviceWorker.addEventListener("controllerchange", resolve, {once:true}); }))')
     expect(page.get_by_label('Go to', exact=True)).to_have_value('Athens')
+    page.close()
+
+
+def test_saved_search_restores_options_and_moves_dates_forward(home_app, home_server, browser):
+    from playwright.sync_api import expect
+    page = browser.new_page(viewport={'width':390, 'height':844})
+    page.goto(home_server)
+    page.locator('#origin-picker summary').click()
+    page.get_by_label('Liverpool', exact=True).check()
+    page.get_by_label('London Luton', exact=True).check()
+    page.get_by_role('button', name='Done', exact=True).click()
+    for name in ['Budapest', 'Rome']:
+        page.get_by_label('Go to', exact=True).fill(name)
+        page.get_by_role('button', name='Add destination', exact=True).click()
+    page.get_by_label('Travel from', exact=True).fill('2026-11-29')
+    page.locator('#journey-options summary').click()
+    page.get_by_label('Add return search', exact=True).check()
+    page.get_by_label('Return from', exact=True).fill('2026-12-02')
+    page.get_by_label('Maximum stops').select_option('0')
+    page.get_by_label('Connection comfort').select_option('180')
+    page.locator('#saved-searches summary').click()
+    page.get_by_label('Name this search').fill('Weekend options')
+    page.get_by_role('button', name='Save search', exact=True).click()
+    expect(page.locator('#saved-search-status')).to_have_text('Search saved in this browser.')
+    stored = page.evaluate("localStorage.getItem('aycf.saved-searches.v1')")
+    assert 'csrf' not in stored and 'test-token' not in stored
+    # A fresh server date changes the date basis; saved searches are explicitly reused.
+    home_app.config['TEST_DEFAULT_START'] = '2026-12-05'
+    page.reload()
+    expect(page.locator('#origin-summary')).to_have_text('Any scanned airport')
+    page.locator('#saved-searches summary').click()
+    page.get_by_role('button', name='Reuse Weekend options', exact=True).click()
+    expect(page.get_by_label('Travel from', exact=True)).to_have_value('2026-12-06')
+    expect(page.get_by_label('Return from', exact=True)).to_have_value('2026-12-09')
+    expect(page.get_by_label('Maximum stops')).to_have_value('0')
+    expect(page.get_by_label('Connection comfort')).to_have_value('180')
+    assert page.locator('input[name=destinations]').count() == 2
+    assert page.locator('.origin-choice:checked').count() == 2
+    assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    page.get_by_role('button', name='Find routes', exact=True).click()
+    page.goto(home_server)
+    page.locator('#saved-searches summary').click()
+    page.get_by_role('button', name='Reuse last search').click()
+    expect(page.get_by_label('Travel from', exact=True)).to_have_value('2026-12-06')
+    page.get_by_role('button', name='Forget last search').click()
+    expect(page.get_by_role('button', name='Reuse last search')).not_to_be_visible()
+    page.get_by_role('button', name='Remove saved search Weekend options').click()
+    assert page.locator('#saved-search-list li').count() == 0
+    page.close()
+
+
+def test_saved_search_missing_airport_does_not_silently_broaden_search(home_server, browser):
+    from playwright.sync_api import expect
+    page = browser.new_page()
+    page.goto(home_server)
+    page.evaluate("""localStorage.setItem('aycf.saved-searches.v1', JSON.stringify({version:1, last:null, searches:[{name:'Old airport', profile:{origins:['Removed airport'], destinations:['Budapest'],offset:0,returnGap:0,returnTrip:false,days:'4',stops:'2',transfer:'120'}}]}))""")
+    page.reload()
+    page.get_by_label('Go to', exact=True).fill('Rome')
+    page.get_by_role('button', name='Add destination', exact=True).click()
+    page.locator('#saved-searches summary').click()
+    page.get_by_role('button', name='Reuse Old airport').click()
+    expect(page.locator('#saved-search-status')).to_contain_text('no longer in your scan')
+    assert page.locator('input[name=destinations]').input_value() == 'Rome'
+    page.close()
+
+
+@pytest.mark.parametrize('storage', ['blocked', 'corrupt'])
+def test_saved_search_storage_failure_does_not_break_search(home_server, browser, storage):
+    from playwright.sync_api import expect
+    page = browser.new_page()
+    errors = []; page.on('pageerror', lambda error: errors.append(str(error)))
+    if storage == 'blocked':
+        page.add_init_script("Object.defineProperty(window, 'localStorage', {get(){throw new DOMException('blocked', 'SecurityError')}})")
+    else:
+        page.add_init_script("localStorage.setItem('aycf.saved-searches.v1', '{broken')")
+    page.goto(home_server)
+    page.get_by_label('Go to', exact=True).fill('Budapest')
+    page.locator('#saved-searches summary').click()
+    page.get_by_role('button', name='Save search', exact=True).click()
+    expect(page.locator('#saved-search-status')).not_to_be_empty()
+    with page.expect_response('**/multi-scan') as submitted:
+        page.get_by_role('button', name='Find routes', exact=True).click()
+    assert submitted.value.json()['destinations'] == ['Budapest']
+    assert not errors
     page.close()

@@ -209,6 +209,8 @@ def web(db):
     app.jinja_env.globals['csrf_token'] = lambda: 'csrf'
     ctx = {'origins': ['London Luton', 'Liverpool'], 'pairs': [('London', 'Budapest'), ('Budapest', 'Liverpool')],
            'ready': True, 'run_id': 'current', 'scope': {'origins': ['London Luton', 'Liverpool']}}
+    from notebook_blueprint import create_notebook_blueprint
+    app.register_blueprint(create_notebook_blueprint(lambda: request_token()))
     app.register_blueprint(create_short_trips_blueprint(lambda: ctx, db, lambda: request_token()))
     def request_token():
         from flask import request
@@ -231,6 +233,16 @@ def test_form_get_validation_and_rendered_results(web, db, monkeypatch):
         response = client.post('/short-trips', data={'csrf_token': 'csrf', 'origins': 'London Luton', 'returns': 'Liverpool'})
         assert response.status_code == 200
         assert b'1 complete trip found' in response.data
+        # Save the actual rendered snapshot, including the resolved airport offsets.
+        import html, re
+        from trip_notebook import list_trips
+        payload = html.unescape(re.search(r'name="snapshot" value="([^"]+)"', response.text).group(1))
+        assert client.post('/saved-trips', data={'csrf_token':'csrf', 'snapshot':payload}).status_code == 302
+        saved = list_trips()[0]
+        assert saved['kind'] == 'roundtrip' and saved['calendar_ready']
+        assert '2026' in saved['legs'][0]['departure']
+        exported = client.get(f'/saved-trips/{saved["id"]}/download.ics')
+        assert exported.status_code == 200 and exported.data.count(b'BEGIN:VEVENT') == 2
         assert b'28h 0m at destination' in response.data
         assert b'Different UK return airport' in response.data
         for extra in ({'origins': 'Budapest'}, {'destination': 'Fake'}, {'max_stops': 'nan'}, {'min_stay_hours': '12'}, {'return_by': 'bad'}):

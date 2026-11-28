@@ -67,6 +67,15 @@
       <div class="search-submit"><button class="btn btn-primary" id="find-routes" type="submit" {% if not scope_ctx.usable %}disabled aria-describedby="search-availability"{% endif %}>Find routes <span aria-hidden="true">→</span></button><p id="search-availability">{% if scope_ctx.partial %}Search saved flights · availability may have changed{% elif scope_ctx.usable %}Uses your saved scan · confirm availability before booking{% else %}Search becomes available after flights have been scanned.{% endif %}</p></div>
       <noscript><p class="home-notice">Enable JavaScript to select destinations and use the route builder.</p></noscript>
     </form>
+    <details class="saved-searches" id="saved-searches" hidden>
+      <summary>Saved searches <span class="picker-chevron" aria-hidden="true"></span></summary>
+      <p class="field-help mt-3">Keep up to 8 searches in this browser. Reusing one moves its dates forward from today and fills the form for you to review.</p>
+      <label for="saved-search-name">Name this search <span class="muted">(optional)</span></label>
+      <div class="destination-entry"><input class="form-control" id="saved-search-name" maxlength="50" placeholder="e.g. My weekend escape"><button class="btn btn-outline-light" type="button" id="save-search">Save search</button></div>
+      <div class="saved-search-last mt-3" id="last-search-actions" hidden><button type="button" class="btn btn-outline-light btn-sm" id="reuse-last-search">Reuse last search</button><button type="button" class="home-text-button" id="forget-last-search">Forget last search</button></div>
+      <ul class="saved-search-list" id="saved-search-list"></ul>
+      <p class="field-help" id="saved-search-status" role="status"></p>
+    </details>
   </section>
 
   <aside class="planner-companion" aria-label="Trip ideas and scan status">
@@ -75,6 +84,7 @@
       {% if feeders %}<a class="trip-shortcut shortcut-manchester" href="{{ feeders.href }}"><div class="shortcut-top"><span class="shortcut-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="5" cy="17" r="2"/><circle cx="19" cy="7" r="2"/><path d="M7 17h6a4 4 0 0 0 0-8h-2a2 2 0 0 1 0-4h6"/></svg></span><span aria-hidden="true">↗</span></div><h3>Manchester connections</h3><p>Connect a cash flight from Manchester to your AYCF adventure.</p><span class="shortcut-cta">Find a connection <span aria-hidden="true">→</span></span></a>{% endif %}
     </section>{% endif %}
 
+    {% for item in navigation_items|default([]) if item.endpoint == 'notebook.page' %}<a class="home-inline-link saved-trip-shortcut" href="{{ item.href }}">Your saved trips <span aria-hidden="true">→</span></a>{% endfor %}
     <section class="scan-overview" id="scan-overview" aria-labelledby="scan-overview-title" tabindex="-1">
       <div class="scan-heading"><h2 id="scan-overview-title">Your flight scan</h2><span class="scan-label {% if scope_ctx.ready %}scan-label-ready{% endif %}">{% if scope_ctx.partial %}Incomplete{% elif scope_ctx.ready %}Complete{% else %}Not ready{% endif %}</span></div>
       <p class="scan-explanation">{% if scope_ctx.partial %}Saved flights are searchable. Refresh to check for changes and fill gaps.{% elif scope_ctx.usable %}Your selected routes are ready to explore.{% else %}A scan finds available flights on your selected routes.{% endif %}</p>

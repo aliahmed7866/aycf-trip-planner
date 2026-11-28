@@ -1,0 +1,44 @@
+{% extends 'base.html' %}
+{% block title %}Saved trips · AYCF{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='trip-notebook.css', v='20261128') }}">{% endblock %}
+{% block content %}
+<header class="page-header"><div><div class="eyebrow mb-2">Your shortlist</div><h1 class="hero-title mb-2">Saved trips</h1><p class="hero-subtitle mb-0">Keep the good options. Compare them when you’re ready.</p></div><a class="btn btn-outline-light" href="{{ url_for('index') }}">Find another trip →</a></header>
+<p class="small muted">Stored on the device running AYCF. These are saved plans, not bookings or live availability. Download an itinerary to read it even when AYCF is stopped.</p>
+{% if error %}<div class="alert alert-warning" role="alert">{{ error }}</div>{% endif %}
+{% if compare|length >= 2 %}
+<section class="surface p-3 p-md-4 mb-4" aria-labelledby="compare-title" id="comparison">
+  <div class="d-flex justify-content-between gap-3 align-items-center"><h2 class="h4" id="compare-title">Compare your options</h2><a class="small" href="{{ url_for('notebook.page') }}">Close comparison</a></div>
+  <p class="small muted d-md-none">Swipe across the table to see each trip.</p>
+  <div class="table-responsive" tabindex="0" role="region" aria-label="Trip comparison"><table class="table compare-trips"><caption class="small muted">Travel time includes connections. Useful daytime is the short-trip estimate after airport buffers.</caption><thead><tr><th scope="col">Detail</th>{% for trip in compare %}<th scope="col">{{ trip.title }}</th>{% endfor %}</tr></thead><tbody>
+    <tr><th scope="row">Leaves</th>{% for trip in compare %}<td>{{ trip.legs[0].departure }}<br><span class="muted">{{ trip.legs[0].origin }}</span></td>{% endfor %}</tr>
+    <tr><th scope="row">Final arrival</th>{% for trip in compare %}<td>{{ trip.legs[-1].arrival }}<br><span class="muted">{{ trip.legs[-1].destination }}</span></td>{% endfor %}</tr>
+    <tr><th scope="row">Flights</th>{% for trip in compare %}<td>{{ trip.legs|length }}</td>{% endfor %}</tr>
+    <tr><th scope="row">Travel time</th>{% for trip in compare %}<td>{{ (trip.travel_hours|string ~ 'h') if trip.travel_hours is not none else 'Not established' }}</td>{% endfor %}</tr>
+    <tr><th scope="row">At destination</th>{% for trip in compare %}<td>{{ (trip.stay_hours|string ~ 'h') if trip.stay_hours is not none else 'One-way route' }}</td>{% endfor %}</tr>
+    <tr><th scope="row">Useful daytime</th>{% for trip in compare %}<td>{{ (trip.daytime_hours|string ~ 'h') if trip.daytime_hours is not none else 'Not estimated' }}</td>{% endfor %}</tr>
+    <tr><th scope="row">Snapshot saved</th>{% for trip in compare %}<td><time datetime="{{ trip.updated_at }}">{{ trip.updated_at[:16]|replace('T', ' ') }} UTC</time></td>{% endfor %}</tr>
+  </tbody></table></div>
+</section>
+{% endif %}
+{% if trips %}
+<div class="notebook-toolbar surface-inset p-3 mb-4"><form method="get" action="{{ url_for('notebook.page') }}#comparison" id="compare-trips-form"><button type="submit" class="btn btn-primary">Compare selected</button></form><span class="small muted" id="compare-status" role="status">Choose 2 or 3 trips below.</span><span class="small muted">{{ trips|length }} / 100 saved</span></div>
+<div class="saved-trip-grid">
+{% for trip in trips %}
+<article class="surface-flat p-3 p-md-4 saved-trip-card" id="trip-{{ trip.id }}">
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3"><span class="pill {{ 'warning' if trip.past else 'violet' }}">{{ 'Past plan' if trip.past else 'Saved plan' }}</span><label class="small d-flex align-items-center gap-2"><input class="form-check-input m-0" type="checkbox" name="compare" value="{{ trip.id }}" form="compare-trips-form" {% if trip.id in compare|map(attribute='id')|list %}checked{% endif %}>Compare<span class="visually-hidden"> {{ trip.title }}</span></label></div>
+  <h2 class="h4 route">{{ trip.title }}</h2>
+  <p class="small muted">{{ trip.legs[0].origin }} → {{ trip.legs[-1].destination }} · {{ trip.legs|length }} flights</p>
+  <p class="mb-2"><strong>{{ trip.legs[0].departure }}</strong><span class="d-block small muted">First departure · airport local time</span></p>
+  {% if trip.stay_hours is not none %}<p class="small">{{ trip.stay_hours }}h at destination · ≈ {{ trip.daytime_hours }}h useful daytime</p>{% endif %}
+  <p class="small muted">Saved <time datetime="{{ trip.updated_at }}">{{ trip.updated_at[:16]|replace('T', ' ') }} UTC</time>. Recheck each seat in Wizz before booking.</p>
+  <details class="settings surface-inset p-3 mb-3"><summary>Flight details <span aria-hidden="true">⌄</span></summary>
+    {% for leg in trip.legs %}<div class="saved-leg"><h3 class="h6">{{ leg.origin }} → {{ leg.destination }}</h3><p class="small mb-1">{{ leg.departure }} → {{ leg.arrival }}</p><p class="small muted mb-0">{{ leg.flight_code or 'Flight' }} · airport local times{% if not leg.departure_iso %} · timezone not established{% endif %}</p>{% if leg.checked_utc %}<p class="small muted mb-0">Seen in scan {{ leg.checked_utc[:16]|replace('T', ' ') }} UTC</p>{% endif %}</div>{% endfor %}
+  </details>
+  <div class="saved-trip-actions"><a class="btn btn-outline-light btn-sm" href="{{ url_for('notebook.download', identity=trip.id, kind='txt') }}">Download itinerary</a>{% if trip.calendar_ready %}<a class="btn btn-outline-light btn-sm" href="{{ url_for('notebook.download', identity=trip.id, kind='ics') }}">Add to calendar</a>{% endif %}<a class="btn btn-outline-light btn-sm" href="https://multipass.wizzair.com/en/w6/subscriptions/spa/private-page/wallets" rel="noreferrer">Check in Wizz ↗</a></div>
+  {% if trip.calendar_ready %}<p class="small muted mt-2">Calendar entries are tentative plans; your calendar displays the correct time for your timezone.</p>{% else %}<p class="small muted mt-2">Calendar export needs exact timezones. Use the itinerary download for these legacy flight records.</p>{% endif %}
+  <details class="settings remove-saved-trip"><summary class="small muted">Remove from shortlist</summary><form action="{{ url_for('notebook.remove', identity=trip.id) }}" method="post" class="mt-2"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-outline-light btn-sm" type="submit">Remove this saved trip</button></form></details>
+</article>
+{% endfor %}
+</div>
+{% elif not error %}<section class="surface p-4 p-md-5 text-center"><div class="eyebrow mb-2">Room for your next adventure</div><h2 class="h3">No saved trips yet</h2><p class="muted">Use <strong>Save trip</strong> on a route or short-trip result. Come back here to compare options or download your plan.</p><a class="btn btn-primary" href="{{ url_for('index') }}">Find a trip →</a></section>{% endif %}
+{% endblock %}

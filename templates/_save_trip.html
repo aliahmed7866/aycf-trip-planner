@@ -1,0 +1,11 @@
+{% if snapshot %}
+<div class="mt-3 d-flex flex-wrap align-items-center gap-2">
+  <form action="{{ url_for('notebook.save') }}" method="post" data-save-trip>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="snapshot" value="{{ snapshot|tojson|forceescape }}">
+    <button class="btn btn-outline-light btn-sm" type="submit">Save trip</button>
+  </form>
+  <a class="small" href="{{ url_for('notebook.page') }}">View saved trips →</a>
+  <span class="small muted" role="status" data-save-status></span>
+</div>
+{% endif %}
