@@ -95,6 +95,7 @@
       {% endfor %}
     </div>
     <p class="small muted mb-0 mt-2" data-copy-line>{% if trip.stops %}Allow for self-transfers. {% endif %}Check each seat in Wizz before booking.</p></details>
+    {% if trip_snapshot is defined %}{% set snapshot = trip_snapshot(trip, 'roundtrip') %}{% include '_save_trip.html' %}{% endif %}
     <button type="button" class="btn btn-outline-light btn-sm mt-2" data-copy-trip hidden>Copy itinerary</button>
     <a class="btn btn-outline-light btn-sm mt-2" href="https://multipass.wizzair.com/en/w6/subscriptions/spa/private-page/wallets" rel="noreferrer">Check in Wizz</a>
     <span class="small muted" role="status" data-copy-status></span>

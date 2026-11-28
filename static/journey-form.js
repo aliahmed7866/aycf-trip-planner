@@ -115,6 +115,130 @@
       input.reportValidity();
     }
   });
+  // Keep small, explicit search preferences in this browser, never credentials.
+  const savedPanel = document.getElementById('saved-searches');
+  if (savedPanel) {
+    const key = 'aycf.saved-searches.v1';
+    const status = document.getElementById('saved-search-status');
+    const list = document.getElementById('saved-search-list');
+    const nameField = document.getElementById('saved-search-name');
+    const day = 86400000;
+    const dayValue = value => Date.parse(value + 'T12:00:00Z');
+    const dateValue = value => new Date(value).toISOString().slice(0, 10);
+    const originNames = new Set(originChoices.map(choice => choice.value));
+    const integer = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
+    const names = value => Array.isArray(value) && value.length <= 16 && value.every(name => typeof name === 'string' && name.length <= 120);
+    function validProfile(value) {
+      return value && typeof value === 'object' && names(value.origins) && names(value.destinations)
+        && (value.origins.length || value.destinations.length) && integer(value.offset, 0, 366)
+        && integer(value.returnGap, 0, 366) && ['1','2','3','4'].includes(value.days)
+        && ['0','1','2'].includes(value.stops) && ['120','150','180','240'].includes(value.transfer)
+        && typeof value.returnTrip === 'boolean' && (!value.returnTrip || (value.origins.length && value.destinations.length));
+    }
+    function readSaved() {
+      const raw = localStorage.getItem(key);
+      if (!raw) return {version:1, searches:[], last:null};
+      if (raw.length > 32768) throw new Error('Saved searches could not be read. Clear this site’s browser data to reset them.');
+      let data;
+      try { data = JSON.parse(raw); } catch (_) { throw new Error('Saved searches could not be read. Clear this site’s browser data to reset them.'); }
+      if (!data || data.version !== 1 || !Array.isArray(data.searches) || data.searches.length > 8
+          || data.searches.some(item => !item || typeof item.name !== 'string' || !item.name.length || item.name.length > 50 || !validProfile(item.profile))
+          || (data.last !== null && !validProfile(data.last))) throw new Error('Saved searches could not be read. Clear this site’s browser data to reset them.');
+      return data;
+    }
+    function writeSaved(data) {
+      const raw = JSON.stringify(data);
+      if (raw.length > 32768) throw new Error('These searches are too large to save. Remove one first.');
+      localStorage.setItem(key, raw);
+    }
+    function report(error) {
+      status.textContent = error.name === 'SecurityError' || error.name === 'QuotaExceededError'
+        ? 'Browser storage is unavailable. You can still search normally.' : (error.message || 'Could not save this search.');
+    }
+    function capture() {
+      if (input.value.trim() && !addTyped()) throw new Error('Choose a destination from the list first.');
+      if (!form.reportValidity()) throw new Error('Check the dates and search options above.');
+      const profile = {origins:originChoices.filter(choice => choice.checked).map(choice => choice.value), destinations:[...selected],
+        offset:Math.round((dayValue(startDate.value) - dayValue(startDate.min)) / day),
+        returnGap:returnTrip.checked ? Math.round((dayValue(returnDate.value) - dayValue(startDate.value)) / day) : 0,
+        returnTrip:returnTrip.checked, days:form.querySelector('#search-days').value,
+        stops:form.querySelector('#max-stops').value, transfer:form.querySelector('#min-transfer').value};
+      if (!validProfile(profile)) throw new Error('Choose an airport or destination. Saved searches support up to 16 of each and dates within a year.');
+      return profile;
+    }
+    function apply(profile) {
+      if (profile.origins.some(name => !originNames.has(name)) || profile.destinations.some(name => !cities.has(name.toLowerCase()))) {
+        status.textContent = 'An airport in this search is no longer in your scan. Update scan coverage or make a new search.';
+        return;
+      }
+      originChoices.forEach(choice => { choice.checked = profile.origins.includes(choice.value); choice.closest('label').hidden = false; });
+      if (originFilter) { originFilter.value = ''; form.querySelector('#origin-filter-empty').hidden = true; }
+      selected.clear(); chips.replaceChildren(); input.value = ''; input.setCustomValidity('');
+      for (const destination of profile.destinations) { input.value = destination; addTyped(); }
+      startDate.value = dateValue(dayValue(startDate.min) + profile.offset * day);
+      returnDate.value = dateValue(dayValue(startDate.value) + profile.returnGap * day);
+      form.querySelector('#search-days').value = profile.days;
+      form.querySelector('#max-stops').value = profile.stops;
+      form.querySelector('#min-transfer').value = profile.transfer;
+      sync(); returnTrip.checked = profile.returnTrip; sync();
+      status.textContent = 'Search restored. Review the dates and airports, then choose Find routes.';
+      form.scrollIntoView({block:'start'});
+      startDate.focus({preventScroll:true});
+    }
+    function renderSaved() {
+      const data = readSaved();
+      list.replaceChildren();
+      document.getElementById('last-search-actions').hidden = !data.last;
+      data.searches.forEach(item => {
+        const row = document.createElement('li');
+        const reuse = document.createElement('button');
+        reuse.type = 'button'; reuse.className = 'home-text-button'; reuse.textContent = item.name;
+        reuse.setAttribute('aria-label', 'Reuse ' + item.name);
+        reuse.addEventListener('click', () => apply(item.profile));
+        const remove = document.createElement('button');
+        remove.type = 'button'; remove.className = 'home-text-button'; remove.textContent = 'Remove';
+        remove.setAttribute('aria-label', 'Remove saved search ' + item.name);
+        remove.addEventListener('click', () => {
+          try {
+            const current = readSaved();
+            // Read again so another tab’s edits cannot be overwritten.
+            current.searches = current.searches.filter(entry => entry.name !== item.name);
+            writeSaved(current); renderSaved(); status.textContent = 'Saved search removed.';
+          } catch (error) { report(error); }
+        });
+        row.append(reuse, remove); list.append(row);
+      });
+    }
+    document.getElementById('save-search').addEventListener('click', () => {
+      try {
+        const profile = capture();
+        const name = nameField.value.trim() || `${profile.origins.join(', ') || 'Anywhere'} → ${profile.destinations.join(', ') || 'Anywhere'}`.slice(0,50);
+        const data = readSaved();
+        const existing = data.searches.find(item => item.name === name);
+        if (existing) existing.profile = profile;
+        else {
+          if (data.searches.length >= 8) throw new Error('You have 8 saved searches. Remove one or use its name to update it.');
+          data.searches.push({name, profile});
+        }
+        writeSaved(data); renderSaved(); nameField.value = ''; status.textContent = existing ? 'Saved search updated.' : 'Search saved in this browser.';
+      } catch (error) { report(error); }
+    });
+    document.getElementById('reuse-last-search').addEventListener('click', () => {
+      try { const data = readSaved(); if (data.last) apply(data.last); } catch (error) { report(error); }
+    });
+    document.getElementById('forget-last-search').addEventListener('click', () => {
+      try { const data = readSaved(); data.last = null; writeSaved(data); renderSaved(); status.textContent = 'Last search forgotten.'; } catch (error) { report(error); }
+    });
+    form.addEventListener('submit', event => {
+      if (event.defaultPrevented) return;
+      try { const data = readSaved(); data.last = capture(); writeSaved(data); } catch (error) { report(error); }
+    });
+    window.addEventListener('storage', event => {
+      if (event.key === key || event.key === null) { try { renderSaved(); } catch (error) { report(error); } }
+    });
+    savedPanel.hidden = false;
+    try { renderSaved(); } catch (error) { report(error); }
+  }
   // If a return date is invalid while its options are collapsed, reveal it
   // before the browser focuses the field for native validation.
   form.addEventListener('invalid', event => {

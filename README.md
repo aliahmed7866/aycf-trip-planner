@@ -1,5 +1,27 @@
 # AYCF Live Trip Scanner
 
+## Saved searches and trips
+
+Open **Search → Saved searches** to keep up to eight reusable searches in your
+browser. Names, airports, destinations, stops, connection comfort and return
+options are remembered. Dates move forward from today when reused; review the
+filled form before searching. **Reuse last search** restores your most recent
+submitted search. These controls never start a scan automatically.
+
+Use **Save trip** on route or short-trip results, then **More → Saved trips** to
+compare two or three options. Download a text itinerary for offline reading or
+an `.ics` file to import tentative flight plans into your calendar. Calendar
+export is available only when the app can establish exact airport timezones.
+Saved plans are snapshots, not bookings or current seat guarantees.
+
+The shortlist survives scan refreshes and is stored in `saved-trips.sqlite3`
+under `AYCF_STATE_DIR` (normally `~/.local/share/aycf`). It is shared by users of
+that AYCF instance and protected by the app's existing access controls. Browser
+searches stay in the browser/site address where they were saved. Both have
+explicit remove controls; no new paid service, key or dependency is needed.
+
+Read the [research and implementation notes](docs/FREE_TECH_ENHANCEMENTS.md).
+
 ## Manchester connections
 
 Open **More → Manchester connections** to combine a Ryanair/easyJet flight

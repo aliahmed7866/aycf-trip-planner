@@ -141,3 +141,11 @@ details[open] > summary .picker-chevron { transform: rotate(225deg); margin-top:
   .journey-dates, .origin-options, .trip-starts { grid-template-columns: 1fr; }
   .origin-picker-heading { align-items: flex-start; flex-direction: column; gap: 0; }
 }
+
+.saved-searches {border-top:1px solid var(--line-strong); margin-top:1.25rem; padding-top:1rem;}
+.saved-searches > summary {display:flex; align-items:center; justify-content:space-between; gap:1rem; cursor:pointer; font-weight:600;}
+.saved-search-list {list-style:none; padding:0; margin:1rem 0; display:grid; gap:.6rem;}
+.saved-search-list li {display:flex; align-items:center; justify-content:space-between; gap:.75rem; padding:.65rem; border:1px solid var(--line-strong); border-radius:12px;}
+.saved-search-list li button:first-child {text-align:left; overflow-wrap:anywhere; min-width:0;}
+.saved-search-last {display:flex; flex-wrap:wrap; gap:.75rem; align-items:center;}
+.saved-trip-shortcut {display:flex; justify-content:space-between; padding:.9rem 1.1rem; border:1px solid var(--line-strong); border-radius:14px;}

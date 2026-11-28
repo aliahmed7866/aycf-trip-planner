@@ -275,6 +275,8 @@ def released_short_trips(db, run_id, scope, origins, returns, *, leave_after=Non
         return {key: leg[key] for key in ('origin', 'destination', 'flight_code', 'fetched_at', 'window', 'opens_at', 'freshness', 'checked_utc')} | {
             'departure': leg['dep_local'].strftime('%a %d %b %H:%M'),
             'arrival': leg['arr_local'].strftime('%a %d %b %H:%M'),
+            'departure_iso': leg['dep_local'].isoformat(),
+            'arrival_iso': leg['arr_local'].isoformat(),
         }
 
     # Equal UTC instants in different local zones have different daytime hours.
