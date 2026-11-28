@@ -13,8 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from termux import admin_hub as hub, port_contract as ports
 
 
-def run(command, row, log):
-    result = subprocess.run(command, cwd=row['working_dir'], env=hub.app_environment(row),
+def run(command, row, log, extra_env=None):
+    result = subprocess.run(command, cwd=row['working_dir'], env={**hub.app_environment(row), **(extra_env or {})},
                             stdout=log, stderr=subprocess.STDOUT, timeout=1200)
     if result.returncode:
         raise RuntimeError(f'Command failed ({result.returncode}); see {log.name}')
@@ -121,10 +121,11 @@ def main():
                         run(['bash', 'termux/install.sh'], row, log)
                     elif app_id == 'muso':
                         run([str(Path(row['working_dir']) / '.venv/bin/python'), '-m', 'pip', 'install', '-r', 'requirements.txt'], row, log)
-                        if (service_root / 'muso/.muso-managed').exists():
-                            run(['bash', 'termux/service.sh', 'install'], row, log)
+                        run(['bash', 'termux/service.sh', 'install'], row, log,
+                            {'MUSO_INSTALL_PAUSED': '1' if snapshots[app_id] else '0'})
                     elif app_id == 'akhlaq':
                         run(['node', '--check', 'server.mjs'], row, log)
+                        hub_services.install_akhlaq(row)
                     else:
                         command = hub._install_command(row)
                         if command:

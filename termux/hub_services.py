@@ -16,6 +16,35 @@ MARK = '# AYCF Hub managed service'
 SERVICES = {'web': 'aycf-web', 'admin': 'aycf-admin'}
 
 
+def install_akhlaq(app):
+    """Replace the Hub's historical background launch with one owned service."""
+    if not os.environ.get('PREFIX'):
+        return
+    directory = hub._service_dir('akhlaq-hub')
+    run = directory / 'run'
+    if run.exists() and MARK not in run.read_text():
+        raise RuntimeError('akhlaq-hub has a custom launcher; left it unchanged.')
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / 'down').touch()
+    probe = subprocess.run(['sv', 'status', str(directory)], capture_output=True)
+    if not probe.returncode:
+        subprocess.run(['sv', '-w', '10', 'down', str(directory)], check=True)
+    off = hub.update_path('akhlaq').with_suffix('.off')
+    command = hub._expand_parts(app.get('start'))
+    if not command:
+        raise RuntimeError('Akhlaq has no start command; existing files preserved.')
+    lines = [f'#!{os.environ["PREFIX"]}/bin/bash', MARK,
+             f'[ ! -e {shlex.quote(str(off))} ] && [ ! -e {shlex.quote(str(directory / "down"))} ] || {{ sv down {shlex.quote(str(directory))}; exit 0; }}',
+             'cd ' + shlex.quote(app['working_dir']) + ' || exit 1',
+             'exec ' + shlex.join(['env', f'AYCF_STATE_DIR={hub.STATE_DIR}', f'PORT={app["port"]}', *command]) +
+             ' >>' + shlex.quote(str(hub.LOG_DIR / 'admin-akhlaq.log')) + ' 2>&1']
+    temp = directory / 'run.new'
+    temp.write_text('\n'.join(lines) + '\n')
+    temp.chmod(0o700)
+    temp.replace(run)
+    hub._recover_supervisor('akhlaq-hub')
+
+
 def stop_for_update():
     """Hold our native services down while checkout processes are replaced."""
     for service in SERVICES.values():

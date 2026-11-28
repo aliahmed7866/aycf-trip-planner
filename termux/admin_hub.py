@@ -244,6 +244,8 @@ def _normalize_registry_app(item: dict[str, Any]) -> dict[str, Any]:
     row["working_dir"] = str(Path(str(row.get("working_dir", "~")).replace("$HOME", str(HOME)).replace("~", str(HOME), 1)))
     if row.get('id') == 'aycf' and (_service_dir('aycf-web') / 'run').exists():
         row['service'] = 'aycf-web'
+    if row.get('id') == 'akhlaq' and (_service_dir('akhlaq-hub') / 'run').exists():
+        row['service'] = 'akhlaq-hub'
     scripts = {"aycf": "auto-deploy.sh", "expenses": "auto-deploy.sh", "sunscape": "update-service.sh", "mediahub": "update.sh"}
     raw_update = row.get("update_command")
     app_id = str(row.get("id", ""))
@@ -396,6 +398,8 @@ def _off_file(app):
     app_id = app["id"]
     if app_id == "aycf":
         return STATE_DIR / "planner.down"
+    if app_id == 'akhlaq' and app.get('service') == 'akhlaq-hub':
+        return update_path(app_id).with_suffix('.off')
     if app_id == "places" and app.get("manager") == "command":
         return HOME / ".local/state/places/down"
     if app_id == "muso" and (_service_dir("muso") / ".muso-managed").exists():

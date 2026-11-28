@@ -91,3 +91,58 @@ HTTPServer(('127.0.0.1', {port}), Handler).serve_forever()
             path = str(hub._service_dir(service))
             subprocess.run(['sv', '-w', '5', 'down', path], capture_output=True, timeout=8)
             subprocess.run(['sv', 'exit', path], capture_output=True, timeout=5)
+
+
+@pytest.mark.skipif(not shutil.which('runsv') or not shutil.which('sv'), reason='runit required')
+def test_akhlaq_migration_preserves_off_and_recovers_crashes(tmp_path, monkeypatch):
+    prefix = tmp_path / 'prefix'
+    (prefix / 'bin').mkdir(parents=True)
+    (prefix / 'bin/bash').symlink_to(shutil.which('bash'))
+    root = tmp_path / 'Akhlaq'
+    root.mkdir()
+    state = tmp_path / 'state'
+    logs = state / 'logs'
+    logs.mkdir(parents=True)
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        port = sock.getsockname()[1]
+    (root / 'server.mjs').write_text('''import os, json
+from http.server import HTTPServer, BaseHTTPRequestHandler
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(json.dumps({'service': 'akhlaq', 'ok': True, 'pid': os.getpid()}).encode())
+    def log_message(self, *_): pass
+HTTPServer(('127.0.0.1', int(os.environ['PORT'])), Handler).serve_forever()
+''')
+    monkeypatch.setenv('PREFIX', str(prefix))
+    monkeypatch.setattr(hub, 'STATE_DIR', state)
+    monkeypatch.setattr(hub, 'LOG_DIR', logs)
+    target = dict(id='akhlaq', name='Akhlaq', service='akhlaq-hub', working_dir=str(root),
+                  port=port, health_url=f'http://127.0.0.1:{port}/health',
+                  start=['python', 'server.mjs'], process_script='server.mjs')
+    monkeypatch.setattr(hub, '_find_app', lambda _: target)
+    off = hub._off_file(target)
+    off.parent.mkdir(parents=True, exist_ok=True)
+    off.touch()
+    directory = hub._service_dir('akhlaq-hub')
+    try:
+        hub_services.install_akhlaq(target)
+        assert hub.app_status(target)['state'] == 'stopped'
+        hub.change_power(target, 'start')
+        with urlopen(target['health_url'], timeout=1) as response:
+            before = json.load(response)['pid']
+        os.kill(before, signal.SIGKILL)
+        assert hub.wait_for_control(target, 'start')[0]
+        with urlopen(target['health_url'], timeout=1) as response:
+            assert json.load(response)['pid'] != before
+        hub.change_power(target, 'stop')
+        hub_services.install_akhlaq(target)
+        assert hub.app_status(target)['state'] == 'stopped'
+        assert off.exists()
+        subprocess.run(['sv', 'up', str(directory)], check=True, capture_output=True)
+        assert hub.wait_for_control(target, 'stop')[0]
+    finally:
+        subprocess.run(['sv', '-w', '5', 'down', str(directory)], capture_output=True, timeout=8)
+        subprocess.run(['sv', 'exit', str(directory)], capture_output=True, timeout=5)

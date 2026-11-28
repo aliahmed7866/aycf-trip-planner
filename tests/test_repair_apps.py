@@ -25,7 +25,7 @@ def test_repair_all_apps_dedicates_ports_and_preserves_off(tmp_path, monkeypatch
     for app_id in ('aycf', 'sunscape', 'expenses', 'mediahub', 'places', 'notes', 'muso', 'akhlaq'):
         root = home / ('checkout-' + app_id)
         (root / 'termux').mkdir(parents=True)
-        for name in ('install.sh', 'install-service.sh'):
+        for name in ('install.sh', 'install-service.sh', 'service.sh'):
             (root / 'termux' / name).write_text('#!/bin/sh\nexit 0\n')
         (root / '.venv/bin').mkdir(parents=True)
         python = root / '.venv/bin/python'
@@ -76,6 +76,7 @@ HTTPServer(('127.0.0.1', int(os.environ[{port_key!r}])) , Handler).serve_forever
     monkeypatch.setenv('PREFIX', str(home / 'prefix'))
     from termux import hub_services
     monkeypatch.setattr(hub_services, 'install', lambda: None)  # Native supervisors have separate runit integration coverage.
+    monkeypatch.setattr(hub_services, 'install_akhlaq', lambda row: None)
     monkeypatch.setattr(sys, 'argv', ['repair-apps.py', '--apply'])
     off = {'aycf', 'notes', 'muso'}
     for row in rows:

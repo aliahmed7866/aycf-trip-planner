@@ -168,7 +168,9 @@ def test_manual_restart_on_current_revision_preserves_paused_planner(deployment)
     assert (state / 'pip-calls').read_text().splitlines() == ['install']
 
 
-def test_detached_hub_update_survives_replacing_its_own_server(deployment):
+@pytest.mark.parametrize('native', [False, pytest.param(True, marks=pytest.mark.skipif(
+    not shutil.which('runsv') or not shutil.which('sv'), reason='runit required'))])
+def test_detached_hub_update_survives_replacing_its_own_server(deployment, native):
     import socket
     import time
     import requests
@@ -176,7 +178,7 @@ def test_detached_hub_update_survives_replacing_its_own_server(deployment):
 
     repo, state, _, _ = deployment
     scripts = repo / 'termux'
-    for name in ('admin_hub.py', 'port_contract.py', 'hub_update.py', 'run-admin.sh', 'run-web.sh'):
+    for name in ('admin_hub.py', 'port_contract.py', 'hub_services.py', 'hub_update.py', 'run-admin.sh', 'run-web.sh'):
         shutil.copy2(ROOT / 'termux' / name, scripts / name)
     shutil.copytree(ROOT / 'termux/templates', scripts / 'templates')
     (repo / 'watch_app.py').write_text(
@@ -197,6 +199,12 @@ def test_detached_hub_update_survives_replacing_its_own_server(deployment):
     (config / 'env').write_text(f'export PORT={web_port}\nexport AYCF_ADMIN_PORT={admin_port}\n')
     env = dict(os.environ, HOME=str(repo.parent), AYCF_APP_DIR=str(repo), AYCF_CONFIG_DIR=str(config),
                AYCF_STATE_DIR=str(state), PATH=str(repo.parent / 'bin') + os.pathsep + os.environ['PATH'])
+    if native:
+        prefix = repo.parent / 'prefix'
+        (prefix / 'bin').mkdir(parents=True)
+        (prefix / 'bin/bash').symlink_to(shutil.which('bash'))
+        env['PREFIX'] = str(prefix)
+        (state / 'logs').mkdir(exist_ok=True)
     session = requests.Session()
     admin = f'http://127.0.0.1:{admin_port}'
 
@@ -214,6 +222,9 @@ def test_detached_hub_update_survives_replacing_its_own_server(deployment):
 
     children = []
     try:
+        if native:
+            subprocess.run([sys.executable, scripts / 'hub_services.py', 'install'],
+                           env=env, check=True, capture_output=True, timeout=30)
         for script in ['run-admin.sh', 'run-web.sh']:
             children.append(subprocess.Popen(['bash', scripts / script], cwd=repo, env=env,
                                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
@@ -230,6 +241,12 @@ def test_detached_hub_update_survives_replacing_its_own_server(deployment):
         assert session.get(admin + '/health', timeout=2).json()['service'] == 'aycf-admin'
         assert session.get(admin + '/workspace-status', timeout=3).json()['csrf'] == token
     finally:
+        if native:
+            subprocess.run([sys.executable, scripts / 'hub_services.py', 'stop-for-update'],
+                           env=env, capture_output=True, timeout=30)
+            for service in ('aycf-web', 'aycf-admin'):
+                subprocess.run(['sv', 'exit', str(prefix / 'var/service' / service)],
+                               env=env, capture_output=True, timeout=5)
         checkout_processes.terminate(lambda: checkout_processes.pids(repo, checkout_processes.WEB + checkout_processes.ADMIN))
         for child in children:
             child.wait(timeout=5)
