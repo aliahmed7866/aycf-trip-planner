@@ -30,6 +30,8 @@ jobs:
           for script in termux/*.sh; do
             bash -n "$script" || exit 1
           done
+      - name: Install service test runtime
+        run: sudo apt-get update && sudo apt-get install -y runit
       - name: Run tests
         run: python -m pytest -q
 

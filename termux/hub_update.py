@@ -24,6 +24,8 @@ def update(target, hub, log):
         proc=subprocess.run(command,cwd=root,env=env,stdout=log,stderr=subprocess.STDOUT,timeout=1200)
         if proc.returncode: raise RuntimeError('Update failed. Open the update log for details.')
     if not (root/'.git').exists(): raise RuntimeError('Install this app before updating it.')
+    if target.get('port_conflict'):
+        raise RuntimeError(target['port_conflict'] + ' Run the Hub app repair before updating.')
     if app_id == 'aycf':
         env['AYCF_DEPLOY_REF'] = str(target.get('update_branch', 'deploy/termux'))
         # A scheduled run can also write deploy-status.txt. Read this attempt's receipt.
