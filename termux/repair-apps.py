@@ -9,6 +9,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+if __name__ == '__main__':
+    sys.dont_write_bytecode = True  # Do not populate a read-only inspection's checkout.
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from termux import admin_hub as hub, port_contract as ports
 
@@ -21,9 +23,17 @@ def run(command, row, log, extra_env=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--apply', action='store_true', help='Update installed apps, synchronize ports and verify power state')
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--apply', action='store_true', help='Update installed apps, synchronize ports and verify power state')
+    modes.add_argument('--inspect', metavar='APP_ID', action='append',
+                       help='Diagnose one registered app’s ports without running its launcher or applying any changes')
     args = parser.parse_args()
+    if args.inspect:
+        if len(args.inspect) != 1:
+            parser.error('--inspect accepts one app ID at a time')
+        from termux.repair_inspection import inspect_port
+        return inspect_port(args.inspect[0])
     rows = [row for row in hub._load_registry() if row.get('port')]
     from urllib.parse import urlsplit
     for row in rows:

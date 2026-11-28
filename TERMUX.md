@@ -92,6 +92,22 @@ The local Flask UI can launch the same `termux/runtime.py morning` path. The sam
 
 ## Updating the deployment
 
+To investigate a single Hub app's ports without updating checkouts, contacting
+its endpoint or restarting any service, run from the AYCF checkout:
+
+```bash
+bash termux/repair-apps.sh --inspect notes
+bash termux/repair-apps.sh --inspect places
+```
+
+The report compares the effective registry, saved launcher and local link ports.
+It names other apps claiming the same port (even if they are off), reserves the
+admin port and can suggest a port that is free on loopback at that instant.
+A busy socket does not prove which app owns it. This is a diagnostic only:
+it cannot be combined with `--apply`, which still targets the whole registry.
+Exit codes: 0 for no configuration conflict, 1 for a conflict or no free
+candidate, and 2 if the request or settings could not be verified.
+
 The live deployment branch is `deploy/termux`:
 
 ```bash

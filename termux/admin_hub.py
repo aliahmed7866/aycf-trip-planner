@@ -202,7 +202,7 @@ def _install_command(item: dict[str, Any]) -> list[str]:
     return command
 
 
-def _normalize_registry_app(item: dict[str, Any]) -> dict[str, Any]:
+def _normalize_registry_app(item: dict[str, Any], *, load_update_status=True) -> dict[str, Any]:
     row = dict(item)
     custom_fields = set(row.pop("_custom_fields", row.keys()))
     if row.get("id") == "aycf" and row.get("process_match") == "termux/runtime.py web":
@@ -272,7 +272,7 @@ def _normalize_registry_app(item: dict[str, Any]) -> dict[str, Any]:
                 if key not in custom_fields or row.get(key) == f"http://127.0.0.1:8765{suffix}":
                     row[key] = f"http://127.0.0.1:{row['port']}{suffix}"
     row["update_ready"] = bool(row.get("update_branch") and _expand_parts(row.get("update_command")))
-    row["update_status"] = update_status(app_id)
+    row["update_status"] = update_status(app_id) if load_update_status else {}
     row["service_ready"] = _service_available(row)
     row["install_ready"] = bool(_install_command(row))
     if app_id == "notes" and not Path(row["working_dir"]).is_dir():
@@ -287,14 +287,14 @@ def _normalize_registry_app(item: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
-def _load_registry() -> list[dict[str, Any]]:
+def _load_registry(*, load_update_status=True, read_registry=None) -> list[dict[str, Any]]:
     merged: dict[str, dict[str, Any]] = {}
     order: list[str] = []
     sources = [APP_ROOT / "termux" / "apps.json.example"]
     if REGISTRY_PATH.exists():
         sources.append(REGISTRY_PATH)
     for source in sources:
-        payload = _read_json(source)
+        payload = (read_registry or _read_json)(source)
         apps = payload.get("apps") if isinstance(payload, dict) else None
         if not isinstance(apps, list):
             continue
@@ -321,7 +321,7 @@ def _load_registry() -> list[dict[str, Any]]:
                         if source == REGISTRY_PATH:
                             row["_custom_fields"].append(key)
             merged[app_id] = row
-    rows = [_normalize_registry_app(merged[app_id]) for app_id in order]
+    rows = [_normalize_registry_app(merged[app_id], load_update_status=load_update_status) for app_id in order]
     problems = port_contract.issues(rows, os.environ.get('AYCF_ADMIN_PORT', '8079'),
                                     HOME, _service_dir('muso').parent, CONFIG_DIR)
     for row in rows:
