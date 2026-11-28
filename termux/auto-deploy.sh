@@ -158,11 +158,12 @@ if [ "$requirements" != "$(cat "$STATE_DIR/deploy-requirements" 2>/dev/null || t
   write_result "$STATE_DIR/deploy-requirements" "$requirements"
 fi
 
-# Check native Termux modules before stopping a working server.
+# Check runtime dependencies before stopping a working server.
 stage=runtime-dependencies
 python - <<'PYDEPS'
 import importlib
 import sys
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 failed = []
 for name in ("pandas", "cryptography.fernet", "flask", "dateutil", "requests", "websocket"):
     try:
@@ -170,6 +171,11 @@ for name in ("pandas", "cryptography.fernet", "flask", "dateutil", "requests", "
     except Exception as exc:
         failed.append(name)
         print(f"Cannot load {name}: {type(exc).__name__}: {exc}", flush=True)
+try:
+    ZoneInfo("Europe/London")
+except ZoneInfoNotFoundError:
+    failed.append("Europe/London time-zone data")
+    print("Missing time-zone data. Run python -m pip install tzdata, then retry this update.", flush=True)
 if failed:
     print("For pandas or cryptography on Termux, run pkg install python-pandas python-cryptography.", flush=True)
     print("Then retry this update. Full output is in the update log.", flush=True)

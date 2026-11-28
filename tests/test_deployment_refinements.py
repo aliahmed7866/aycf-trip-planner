@@ -246,3 +246,31 @@ def test_restart_prints_the_launcher_error_instead_of_only_unhealthy(deployment)
     assert 'RuntimeError: startup fixture failed' in result.stdout
     assert 'Startup failed. aycf on port' in (state / 'deploy-status.txt').read_text()
     assert (state / 'deploy-pending').exists()
+
+
+def test_missing_time_zone_data_is_reported_before_stopping_services(deployment):
+    repo, state, started, run = deployment
+    # Simulate a phone with neither system zone files nor the Python package.
+    isolated = repo.parent / 'no-time-zones'
+    isolated.mkdir()
+    (isolated / 'sitecustomize.py').write_text(
+        'import sys\n'
+        'class MissingTimeZones:\n'
+        '    def find_spec(self, fullname, path=None, target=None):\n'
+        '        if fullname == "tzdata" or fullname.startswith("tzdata."):\n'
+        '            raise ModuleNotFoundError("No module named tzdata")\n'
+        'sys.meta_path.insert(0, MissingTimeZones())\n')
+    python = repo.parent / 'bin/python'
+    python.write_text(python.read_text().replace('#!/bin/sh\n',
+                      '#!/bin/sh\nexport PYTHONTZPATH=""\nexport PYTHONPATH=' + shlex.quote(str(isolated)) + '\n'))
+    started.touch()
+    with subprocess.Popen([sys.executable, str(repo / 'watch_app.py')]) as web:
+        try:
+            result = run('--restart')
+            assert result.returncode == 1
+            assert 'Missing time-zone data. Run python -m pip install tzdata' in result.stdout
+            assert 'failed runtime-dependencies' in (state / 'deploy-status.txt').read_text()
+            assert web.poll() is None
+            assert not (state / 'admin-starts').exists()
+        finally:
+            web.terminate()

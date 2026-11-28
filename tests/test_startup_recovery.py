@@ -52,7 +52,8 @@ def test_full_launcher_serves_health_and_home_while_catalogue_is_unavailable(tmp
                AYCF_STATE_DIR=str(state), AYCF_TERMUX_DB_PATH=str(state / 'aycf.sqlite3'),
                AYCF_CACHE_DIR=str(cache), AYCF_PDF_URL=f'http://127.0.0.1:{upstream.server_port}/catalogue',
                AYCF_UPSTREAM_ZIP=f'http://127.0.0.1:{upstream.server_port}/archive',
-               AYCF_APP_PASSWORD='', PATH=str(bins) + os.pathsep + os.environ['PATH'])
+               AYCF_APP_PASSWORD='', PYTHONTZPATH='',
+               PATH=str(bins) + os.pathsep + os.environ['PATH'])
     env.pop('PORT', None)
     with (tmp_path / 'web.log').open('w+') as log:
         process = subprocess.Popen(['bash', str(ROOT / 'termux/run-web.sh')], env=env,
