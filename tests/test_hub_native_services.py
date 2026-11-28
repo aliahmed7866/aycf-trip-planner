@@ -48,6 +48,13 @@ def test_migration_preserves_unrecognized_launcher(tmp_path, monkeypatch):
     assert (directory / 'run').read_text() == original
     assert not (directory / 'down').exists()
     assert not (directory / 'run.before-hub-migration').exists()
+    web = hub._service_dir('aycf-web')
+    web.mkdir(parents=True)
+    (web / 'run').write_text('#!/bin/sh\n' + hub_services.MARK + '\n')
+    with pytest.raises(RuntimeError, match='custom launcher'):
+        hub_services.stop_for_update()
+    assert not (web / 'down').exists()  # Fail before interrupting any server.
+    assert not (directory / 'down').exists()
 
 
 @pytest.mark.skipif(not shutil.which('runsv') or not shutil.which('sv'), reason='runit required')

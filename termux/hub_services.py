@@ -127,6 +127,12 @@ def install_akhlaq(app):
 
 def stop_for_update():
     """Hold our native services down while checkout processes are replaced."""
+    # Validate every target before stopping a working server. A custom service
+    # must not be discovered only after checkout process cleanup has killed it.
+    for kind, service in SERVICES.items():
+        run = hub._service_dir(service) / 'run'
+        if run.exists() and not _ours(run, kind):
+            raise RuntimeError(f'{service} has a custom launcher; left it unchanged.')
     _retire_legacy_web()
     for kind, service in SERVICES.items():
         directory = hub._service_dir(service)
