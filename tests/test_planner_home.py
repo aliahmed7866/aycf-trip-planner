@@ -81,6 +81,13 @@ def test_responsive_home_and_navigation(home_server, browser, width):
     if width == 390:
         submit = page.get_by_role('button', name='Find routes', exact=True).bounding_box()
         assert submit['y'] + submit['height'] <= nav.bounding_box()['y']
+    if width < 1024:
+        assert nav.evaluate("""nav => Array.from(nav.querySelectorAll(':scope > a')).every(link => {
+            const range = document.createRange();
+            range.selectNodeContents(link);
+            const text = range.getBoundingClientRect(), box = link.getBoundingClientRect();
+            return text.left >= box.left - 1 && text.right <= box.right + 1;
+        })""")
     more = nav.locator('summary')
     more.click()
     expect(nav.get_by_role('link', name='Manchester connections')).to_be_visible()

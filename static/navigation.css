@@ -23,6 +23,7 @@
   .bottom-nav { background: #131b29f7; border-color: #3b4558; gap: 2px; border-radius: 17px; }
   .bottom-nav .active, .nav-more[open] > summary { background: #352a4c; color: #e7dcff; box-shadow: none; }
   .bottom-nav a, .nav-more summary { font-weight: 600; }
+  .bottom-nav > a { white-space: normal; line-height: 1.2; }
 }
 @media (max-width: 767.98px) {
   .brand-copy small { display: block; }
