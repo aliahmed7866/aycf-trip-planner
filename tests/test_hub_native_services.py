@@ -37,6 +37,19 @@ def test_only_recognizes_the_known_installer_for_this_checkout(tmp_path, monkeyp
         assert not hub_services._legacy_launcher(run, 'admin')
 
 
+def test_reported_phone_launcher_with_svdir(tmp_path, monkeypatch):
+    monkeypatch.setattr(hub, 'APP_ROOT', Path('/data/data/com.termux/files/home/aycf-trip-planner'))
+    monkeypatch.setattr(hub, 'CONFIG_DIR', Path('/data/data/com.termux/files/home/.config/aycf'))
+    run = tmp_path / 'run'
+    original = (Path(__file__).parent / 'fixtures/legacy-admin-svdir.run').read_text()
+    run.write_text(original)
+    assert hub_services._legacy_launcher(run, 'admin')
+    run.write_text(original.replace('$PREFIX/var/service', '/other/services'))
+    assert not hub_services._legacy_launcher(run, 'admin')
+    run.write_text(original.replace('export SVDIR=', 'export CUSTOM='))
+    assert not hub_services._legacy_launcher(run, 'admin')
+
+
 def test_migration_preserves_unrecognized_launcher(tmp_path, monkeypatch):
     monkeypatch.setenv('PREFIX', str(tmp_path))
     directory = hub._service_dir('aycf-admin')
