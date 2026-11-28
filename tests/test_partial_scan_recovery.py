@@ -110,8 +110,10 @@ def test_partial_current_scan_remains_visible_in_planner_and_flights(tmp_path, m
     client = app.test_client()
     response = client.get('/')
     assert response.status_code == 200
-    assert b'Partial scan' in response.data
-    assert b'New scan required' not in response.data
+    assert b'Scan incomplete' in response.data
+    assert b'Scan needed' not in response.data
+    search_button = response.data.split(b'id="find-routes"', 1)[1].split(b'>', 1)[0]
+    assert b'disabled' not in search_button
     response = client.get('/flights')
     assert response.status_code == 200
     assert b'London Luton' in response.data and b'W1' in response.data
@@ -141,7 +143,9 @@ def test_partial_current_scan_remains_visible_in_planner_and_flights(tmp_path, m
     # A changed scope must never expose the previous scope's inventory.
     monkeypatch.setattr(web, 'scan_run_id', lambda *args:'new-scope')
     response = client.get('/')
-    assert b'New scan required' in response.data
+    assert b'Scan needed' in response.data
+    search_button = response.data.split(b'id="find-routes"', 1)[1].split(b'>', 1)[0]
+    assert b'disabled' in search_button
 
 
 @pytest.mark.parametrize('complete,flights,usable', [(False, False, False), (False, True, True), (True, False, True)])

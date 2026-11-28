@@ -183,6 +183,10 @@ python login_wizz.py
 
 ## Interactive search
 
+The main page puts route search first. Open **Start from** to choose multiple airports, add destinations or choose **Anywhere**, then set your travel date and search window. **More journey options** contains stops, connection comfort and return search. Short trips and Manchester connections have separate cards, while **Your flight scan** holds refresh controls and coverage settings.
+
+The shared navigation keeps Search, Short trips, Flights and Watches visible; **More** contains Manchester connections, stability, scan settings, system status and app installation. On phones the form appears before the secondary tools.
+
 The web UI normally uses the latest morning database snapshot, so searches should make **zero live Wizz requests**. It supports:
 
 - direct routes;
@@ -192,7 +196,7 @@ The web UI normally uses the latest morning database snapshot, so searches shoul
 - default 48-hour maximum individual layover and any total journey duration;
 - results filters that narrow loaded journeys without rescanning; Reset restores the defaults.
 
-Search requires a completed cache matching the current scope. Changing exclusions, watches or preferred destinations can require a new scan. Result and path limits still bound discovery; the results page warns when its loaded result limit is reached.
+Search requires usable cached flights matching the current scope. Partial scans remain searchable, with a reminder that availability may have changed. Changing exclusions, watches or preferred destinations can require a new scan. Result and path limits still bound discovery; the results page warns when its loaded result limit is reached.
 
 ## Optional tuning
 
@@ -286,7 +290,7 @@ The app stores Wizz browser/session state encrypted with Fernet. The optional Te
 
 The Termux deployment can now be installed as two standalone Android apps while the existing services continue to run in Termux:
 
-1. Open the AYCF local URL in Chrome and choose the in-app **Install app** button (or Chrome's **Install app / Add to Home screen** menu).
+1. Open the AYCF local URL in Chrome and choose **More → Install AYCF** (or Chrome's **Install app / Add to Home screen** menu).
 2. Open the Admin Hub local URL and repeat the same step.
 
 No extra install command is required after auto-deploy. The icons are launchers for the existing Flask services; ports, passwords, scan data, service controls and the deploy/termux workflow are unchanged. If a backend is stopped, its installed app shows a short offline message. Start it from the installed Admin Hub, then reopen it. Private pages and live scan responses are not cached.
