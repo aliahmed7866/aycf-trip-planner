@@ -74,6 +74,8 @@ HTTPServer(('127.0.0.1', int(os.environ[{port_key!r}])) , Handler).serve_forever
     monkeypatch.setattr(hub, 'STATE_DIR', state)
     monkeypatch.setattr(hub, 'LOG_DIR', state / 'logs')
     monkeypatch.setenv('PREFIX', str(home / 'prefix'))
+    from termux import hub_services
+    monkeypatch.setattr(hub_services, 'install', lambda: None)  # Native supervisors have separate runit integration coverage.
     monkeypatch.setattr(sys, 'argv', ['repair-apps.py', '--apply'])
     off = {'aycf', 'notes', 'muso'}
     for row in rows:

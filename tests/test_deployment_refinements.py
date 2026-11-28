@@ -176,7 +176,7 @@ def test_detached_hub_update_survives_replacing_its_own_server(deployment):
 
     repo, state, _, _ = deployment
     scripts = repo / 'termux'
-    for name in ('admin_hub.py', 'hub_update.py', 'run-admin.sh', 'run-web.sh'):
+    for name in ('admin_hub.py', 'port_contract.py', 'hub_update.py', 'run-admin.sh', 'run-web.sh'):
         shutil.copy2(ROOT / 'termux' / name, scripts / name)
     shutil.copytree(ROOT / 'termux/templates', scripts / 'templates')
     (repo / 'watch_app.py').write_text(

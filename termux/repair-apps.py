@@ -42,12 +42,16 @@ def main():
         print('Run again with --apply to install this port and service repair.')
         return 0
     hub.LOG_DIR.mkdir(parents=True, exist_ok=True)
+    from termux import hub_services
     failed = []
     # Use the same locks as panel controls and detached Hub updates.
     with ExitStack() as stack:
+        deploy_lock = stack.enter_context((hub.STATE_DIR / 'deploy.flock').open('a'))
+        fcntl.flock(deploy_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         for row in sorted(rows, key=lambda r: r['id']):
             stack.enter_context(hub.runtime_action(row['id']))
         snapshots = {row['id']: hub._off_file(row).exists() for row in rows}
+        hub_services.install()
         updated = []
         for row in rows:
             if row['id'] == 'aycf' or not Path(row['working_dir']).is_dir():

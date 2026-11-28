@@ -1,4 +1,7 @@
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -14,6 +17,16 @@ def row(app, port):
 def test_all_default_ports_are_dedicated_and_reserve_admin():
     assert len(set(ports.DEFAULTS.values())) == len(ports.DEFAULTS)
     assert 8079 not in ports.DEFAULTS.values()
+
+
+def test_legacy_aycf_entrypoint_cannot_revive_off_planner(tmp_path):
+    (tmp_path / 'planner.down').touch()
+    result = subprocess.run([sys.executable, 'watch_app.py'],
+                            cwd=Path(__file__).resolve().parents[1],
+                            env={**os.environ, 'AYCF_STATE_DIR': str(tmp_path)},
+                            capture_output=True, text=True, timeout=5)
+    assert result.returncode == 0
+    assert 'AYCF is off' in result.stdout
 
 
 def test_saved_config_collision_and_wrong_open_link_are_reported(tmp_path):

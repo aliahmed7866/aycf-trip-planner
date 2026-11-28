@@ -109,11 +109,19 @@ CURRENT="$(git rev-parse HEAD)"
 PENDING="$STATE_DIR/deploy-pending"
 start_web() {
   [ ! -e "$STATE_DIR/planner.down" ] || return 0
+  if [ -n "${PREFIX:-}" ] && [ -f "$PREFIX/var/service/aycf-web/run" ]; then
+    python "$APP_DIR/termux/hub_services.py" web
+    return
+  fi
   printf "\n[AYCF startup] %s\n" "$(date -u +%FT%TZ)" >> "$LOG_DIR/web.log"
   nohup bash "$APP_DIR/termux/run-web.sh" >> "$LOG_DIR/web.log" 2>&1 < /dev/null 9>&- &
 }
 start_admin() {
   [ -f "$APP_DIR/termux/run-admin.sh" ] || return 0
+  if [ -n "${PREFIX:-}" ] && [ -f "$PREFIX/var/service/aycf-admin/run" ]; then
+    python "$APP_DIR/termux/hub_services.py" admin
+    return
+  fi
   printf "\n[AYCF startup] %s\n" "$(date -u +%FT%TZ)" >> "$LOG_DIR/admin.log"
   nohup bash "$APP_DIR/termux/run-admin.sh" >> "$LOG_DIR/admin.log" 2>&1 < /dev/null 9>&- &
 }
@@ -186,6 +194,9 @@ reconcile_admin
 bash ./termux/schedule-morning.sh >/dev/null 2>&1 || true
 bash ./termux/schedule-deploy.sh >/dev/null 2>&1 || true
 stage=restart
+if [ -n "${PREFIX:-}" ] && [ -f "$APP_DIR/termux/hub_services.py" ]; then
+  python "$APP_DIR/termux/hub_services.py" stop-for-update
+fi
 python "$APP_DIR/termux/checkout_processes.py" "$APP_DIR" web admin
 start_web
 start_admin

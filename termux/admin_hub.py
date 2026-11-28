@@ -242,6 +242,8 @@ def _normalize_registry_app(item: dict[str, Any]) -> dict[str, Any]:
             row.setdefault("update_branch", "main")
             row.setdefault("update_command", ["bash", str(script)])
     row["working_dir"] = str(Path(str(row.get("working_dir", "~")).replace("$HOME", str(HOME)).replace("~", str(HOME), 1)))
+    if row.get('id') == 'aycf' and (_service_dir('aycf-web') / 'run').exists():
+        row['service'] = 'aycf-web'
     scripts = {"aycf": "auto-deploy.sh", "expenses": "auto-deploy.sh", "sunscape": "update-service.sh", "mediahub": "update.sh"}
     raw_update = row.get("update_command")
     app_id = str(row.get("id", ""))
@@ -539,7 +541,7 @@ def service_preference(app: dict[str, Any]) -> str:
 def _service_action(app: dict[str, Any], action: str) -> bool:
     service = str(app.get("service") or "")
     directory = _service_dir(service)
-    if app.get("id") == "aycf" or not service or not (directory / "run").is_file():
+    if not service or not (directory / "run").is_file():
         return _send_service_action(app, action)
     with (directory / ".control.lock").open("a") as lock:
         try:
@@ -700,6 +702,8 @@ def stop_app(app: dict[str, Any], timeout: float = 5.0) -> int:
     if _service_action(app, "stop"):
         # A legacy direct launcher can coexist with a down runit service.
         # Reap it only if its process can be attributed to this checkout.
+        if app.get('id') == 'aycf' and _off_file(app).exists():
+            return checkout_processes.terminate(lambda: sorted(set(_owned_pids(app) + checkout_processes.pids(app['working_dir'], checkout_processes.JOBS))), timeout)
         if app.get("working_dir") and app.get("process_match") and _owned_pids(app):
             return checkout_processes.terminate(lambda: _owned_pids(app), timeout)
         return 0

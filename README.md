@@ -412,6 +412,8 @@ Runit-managed apps use supervisor status and explicit service directory paths fo
 
 To reconcile the installed apps after updating the Hub, run `bash termux/repair-apps.sh --apply` from the AYCF checkout. Without `--apply`, it prints the proposed dedicated ports. The repair preserves working custom ports, assigns a free port to collisions, synchronizes saved launcher settings and Hub links, updates installed app checkouts using fast-forward only, and verifies each saved On/Off setting. It preserves app data, backs up changed settings, and refuses to overwrite local source edits. A failed app stays listed for attention; inspect `~/.local/share/aycf/logs/repair-<app>.log`. The Hub also blocks Start on conflicting ports and records confirmed power changes in `power-events.jsonl`.
 
+On Termux, the repair installs separate `aycf-web` and `aycf-admin` supervisors. The planner can stay Off while the Hub remains available. Crashed enabled servers restart while Termux is running; a saved Stop survives recovery, updates, and startup hooks. Android force-stopping Termux still stops every local app; reopen Termux to resume enabled services.
+
 ### Scan reliability and diagnostics
 
 All managed Wizz requests share a five-second minimum interval and a local

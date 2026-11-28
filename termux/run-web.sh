@@ -8,6 +8,9 @@ source "$ENV_FILE"
 [ -z "$hub_port_override" ] || export PORT="$hub_port_override"
 state="${AYCF_STATE_DIR:-$HOME/.local/share/aycf}"
 mkdir -p "$state"
+if [ "${AYCF_SERVICE_MANAGED:-}" != 1 ] && [ -n "${PREFIX:-}" ] && [ -f "$PREFIX/var/service/aycf-web/run" ]; then
+  exec python "$APP_DIR/termux/hub_services.py" web
+fi
 exec 7>"$state/planner-web.lock"
 # Keep the advisory lock on the inherited descriptor even on older installs.
 python -c 'import fcntl
