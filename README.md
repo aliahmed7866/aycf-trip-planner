@@ -414,6 +414,8 @@ To reconcile the installed apps after updating the Hub, run `bash termux/repair-
 
 On Termux, the repair installs separate `aycf-web` and `aycf-admin` supervisors, adds an `akhlaq-hub` service, and migrates older Muso background launches to its native supervisor. The planner can stay Off while the Hub remains available. Crashed enabled servers restart while Termux is running; a saved Stop survives recovery, updates, and startup hooks. Android force-stopping Termux still stops every local app; reopen Termux to resume enabled services.
 
+An `aycf-admin` service left by the older main-branch installer is recognized during restart and migrated automatically. Its original launcher is saved as `run.before-hub-migration`; the matching old `aycf` service is backed up and retired so it cannot compete with `aycf-web`. Unrecognized custom launchers are preserved.
+
 ### Scan reliability and diagnostics
 
 All managed Wizz requests share a five-second minimum interval and a local

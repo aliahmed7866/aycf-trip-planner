@@ -168,8 +168,8 @@ def test_manual_restart_on_current_revision_preserves_paused_planner(deployment)
     assert (state / 'pip-calls').read_text().splitlines() == ['install']
 
 
-@pytest.mark.parametrize('native', [False, pytest.param(True, marks=pytest.mark.skipif(
-    not shutil.which('runsv') or not shutil.which('sv'), reason='runit required'))])
+@pytest.mark.parametrize('native', [False, *[pytest.param(value, marks=pytest.mark.skipif(
+    not shutil.which('runsv') or not shutil.which('sv'), reason='runit required')) for value in (True, 'legacy')]])
 def test_detached_hub_update_survives_replacing_its_own_server(deployment, native):
     import socket
     import time
@@ -223,6 +223,21 @@ def test_detached_hub_update_survives_replacing_its_own_server(deployment, nativ
     children = []
     try:
         if native:
+            if native == 'legacy':
+                # Reproduce the user's existing, stopped main-branch service.
+                service = prefix / 'var/service/aycf-admin'
+                service.mkdir(parents=True)
+                old = (f'#!{prefix}/bin/bash\nexec 2>&1\ncd "{repo}"\nENV_FILE="{config / "env"}"\n'
+                       '[ -f "$ENV_FILE" ] && . "$ENV_FILE"\n'
+                       f'export AYCF_ADMIN_PORT="${{AYCF_ADMIN_PORT:-{admin_port}}}"\n'
+                       f'exec "{repo}/.venv/bin/python" termux/admin_hub.py\n')
+                (service / 'run').write_text(old)
+                (service / 'run').chmod(0o700)
+                (service / 'down').touch()
+                result = subprocess.run(['bash', scripts / 'auto-deploy.sh', '--restart'],
+                                        env=env, capture_output=True, text=True, timeout=30)
+                assert result.returncode == 0, result.stdout + result.stderr
+                assert (service / 'run.before-hub-migration').read_text() == old
             subprocess.run([sys.executable, scripts / 'hub_services.py', 'install'],
                            env=env, check=True, capture_output=True, timeout=30)
         for script in ['run-admin.sh', 'run-web.sh']:
