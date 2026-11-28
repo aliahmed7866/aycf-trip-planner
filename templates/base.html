@@ -57,21 +57,24 @@
     .bottom-nav>a,.nav-more>summary{display:flex;align-items:center;justify-content:center;min-height:50px;height:100%;min-width:0;padding:8px 2px;border-radius:13px;text-align:center;white-space:nowrap;line-height:1;font-size:clamp(.68rem,2.8vw,.8rem);font-weight:700;color:var(--muted);transition:background .15s,color .15s}
     .bottom-nav .active,.nav-more[open]>summary{background:rgba(143,108,255,.2);color:#eee9ff;box-shadow:inset 0 0 0 1px rgba(143,108,255,.16)}.bottom-nav>a:hover,.nav-more>summary:hover{color:var(--text);background:rgba(143,108,255,.12)}main{padding-bottom:calc(100px + env(safe-area-inset-bottom))}}
   </style>
-  {% block head %}{% endblock %}
   <link rel="stylesheet" href="{{ url_for('static', filename='suite.css', v='20260924') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='navigation.css', v='20261128') }}">
+  {% block head %}{% endblock %}
 </head>
-<body>
+<body class="{% block body_class %}{% endblock %}">
 <a href="#main-content" class="skip-link">Skip to content</a>
 <header class="topbar">
   <div class="app-wrap topbar-inner">
     <a class="brand" href="{{ url_for('index') }}">
       <span class="brand-mark">AYCF</span>
-      <span class="brand-copy"><span>Flight OS</span><small>Automation console</small></span>
+      <span class="brand-copy"><span>All You Can Fly</span><small>Your travel companion</small></span>
     </a>
     <div class="d-flex align-items-center gap-3">
       <div class="admin-strip d-none d-lg-flex"><span class="status-dot"></span><span><strong>Local node</strong> · Termux</span></div>
       <nav class="nav-pillbar desktop-nav" aria-label="Main navigation">
-        {% for item in navigation_items|default([]) %}<a href="{{ item.href }}" {% if item.active %}class="active" aria-current="page"{% endif %}>{{ item.label }}</a>{% endfor %}
+        {% for item in navigation_items|default([]) if item.primary %}<a href="{{ item.href }}" {% if item.active %}class="active" aria-current="page"{% endif %}>{{ item.label }}</a>{% endfor %}
+        {% set desktop_extra = navigation_items|default([])|rejectattr('primary')|list %}
+        <details class="nav-overflow" data-nav-menu><summary {% if desktop_extra|selectattr('active')|list %}class="active"{% endif %}>More <span aria-hidden="true">⌄</span></summary><div class="nav-overflow-menu">{% for item in desktop_extra %}<a href="{{ item.href }}" {% if item.active %}class="active" aria-current="page"{% endif %}>{{ item.label }}</a>{% endfor %}<button type="button" data-install-aycf hidden>Install AYCF</button></div></details>
       </nav>
     </div>
   </div>
@@ -84,14 +87,29 @@
 <nav class="bottom-nav" aria-label="Mobile navigation">
   {% for item in mobile_items if item.primary %}<a href="{{ item.href }}" {% if item.active %}class="active" aria-current="page"{% endif %}>{{ item.label }}</a>{% endfor %}
   {% set extra = mobile_items|rejectattr('primary')|list %}
-  {% if extra %}<details class="nav-more"><summary {% if extra|selectattr('active')|list %}class="active"{% endif %}>More</summary><div class="nav-more-menu">{% for item in extra %}<a href="{{ item.href }}" {% if item.active %}class="active" aria-current="page"{% endif %}>{{ item.label }}</a>{% endfor %}</div></details>{% endif %}
+  <details class="nav-more" data-nav-menu><summary {% if extra|selectattr('active')|list %}class="active"{% endif %}>More</summary><div class="nav-more-menu">{% for item in extra %}<a href="{{ item.href }}" {% if item.active %}class="active" aria-current="page"{% endif %}>{{ item.label }}</a>{% endfor %}<button type="button" data-install-aycf hidden>Install AYCF</button></div></details>
 </nav>
 <script>
-document.addEventListener('keydown', event => { if (event.key === 'Escape') { const menu = document.querySelector('.nav-more[open]'); if (menu) { menu.open = false; menu.querySelector('summary').focus(); } } });
-document.addEventListener('click', event => { const menu = document.querySelector('.nav-more[open]'); if (menu && !menu.contains(event.target)) menu.open = false; });
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape') return;
+  document.querySelectorAll('[data-nav-menu][open]').forEach(menu => {
+    menu.open = false;
+    if (menu.getClientRects().length) menu.querySelector('summary').focus();
+  });
+});
+document.addEventListener('click', event => {
+  document.querySelectorAll('[data-nav-menu][open]').forEach(menu => {
+    if (!menu.contains(event.target)) menu.open = false;
+  });
+});
+document.addEventListener('focusin', event => {
+  document.querySelectorAll('[data-nav-menu][open]').forEach(menu => {
+    if (!menu.contains(event.target)) menu.open = false;
+  });
+});
 </script>
 <script src="{{ url_for('static', filename='vendor/bootstrap.bundle.min.js', v='5.3.3') }}"></script>
 {% block scripts %}{% endblock %}
-  <script src="{{ url_for('static', filename='pwa.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='pwa.js', v='20261128') }}" defer></script>
 </body>
 </html>

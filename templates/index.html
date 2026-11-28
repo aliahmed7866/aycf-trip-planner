@@ -1,69 +1,90 @@
 {% extends "base.html" %}
-{% block title %}Planner · AYCF Flight OS{% endblock %}
+{% block title %}Plan a trip · AYCF{% endblock %}
+{% block body_class %}planner-home{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='planner-home.css', v='20261128') }}">{% endblock %}
 {% block content %}
-<section class="pt-2 pt-md-4 pb-4">
-  <div class="row g-4 align-items-end">
-    <div class="col-lg-8"><h1 class="hero-title mb-2">Trip planner</h1><p class="hero-subtitle mb-0">Find a weekend away or build a route from your scanned flights.</p></div>
-    <div class="col-lg-4">
-      <div class="d-flex flex-wrap gap-2 justify-content-lg-end mb-2">{% if connected %}<span class="pill success"><span class="status-dot"></span>Wizz session saved</span>{% else %}<span class="pill warning">Wizz setup needed</span>{% endif %}{% if scope_ctx.partial %}<span class="pill warning">Partial scan · verified flights usable</span>{% elif scope_ctx.ready %}<span class="pill violet">Scan complete</span>{% else %}<span class="pill warning">New scan required</span>{% endif %}</div>
-      <form method="post" action="{{ url_for('run_morning_now') }}" class="d-grid d-sm-flex justify-content-lg-end">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <button class="btn {% if scope_ctx.usable %}btn-outline-light{% else %}btn-primary{% endif %} px-4" type="submit" {% if not connected %}disabled{% endif %}>{% if scope_ctx.usable %}↻ Refresh scan{% else %}▶ Run scan{% endif %}</button>
-      </form>
-      <div class="small muted text-lg-end mt-2">{% if scope_ctx.usable %}Resume the scan for your selected routes.{% else %}Build the availability cache needed for trip search.{% endif %}</div>
-    </div>
-  </div>
+{% set system = navigation_items|default([])|selectattr('endpoint', 'equalto', 'system_health.page')|first %}
+{% set short_trips = navigation_items|default([])|selectattr('endpoint', 'equalto', 'short_trips.page')|first %}
+{% set feeders = navigation_items|default([])|selectattr('endpoint', 'equalto', 'feeders.page')|first %}
+<header class="planner-welcome">
+  <div><p class="home-eyebrow">A little more adventure</p><h1>Where next?</h1><p>Make more of your All You Can Fly membership.</p></div>
+  <a class="scan-indicator {% if not scope_ctx.ready %}scan-indicator-pending{% endif %}" href="#scan-overview"><span aria-hidden="true"></span>{% if scope_ctx.partial %}Scan incomplete{% elif scope_ctx.ready %}Scan complete{% else %}Scan needed{% endif %}<span aria-hidden="true">↗</span></a>
+</header>
+
+{% if not scope_ctx.usable %}
+<section class="home-notice" aria-labelledby="scan-needed-title">
+  <div><h2 id="scan-needed-title">{% if connected %}Start with a flight scan{% else %}Set up your Wizz connection{% endif %}</h2><p>{% if connected %}Scan your selected routes to find available flights. You can set up your search below while you wait.{% else %}Connect Wizz, then run your first scan to start finding routes.{% endif %}</p></div>
+  {% if connected %}<form method="post" action="{{ url_for('run_morning_now') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-primary" type="submit">Run scan <span aria-hidden="true">↗</span></button></form>{% elif system %}<a class="btn btn-primary" href="{{ system.href }}">Set up Wizz <span aria-hidden="true">↗</span></a>{% endif %}
 </section>
+{% endif %}
 
-<div class="row g-3 mb-4">
-  <div class="col-sm"><a class="surface-flat p-3 d-block h-100" href="{{ url_for('short_trips.page') }}"><strong>Find short trips →</strong><span class="d-block small muted">Out and back with more than a day to explore.</span></a></div>
-  {% for item in navigation_items|default([]) if item.endpoint == 'feeders.page' %}<div class="col-sm"><a class="surface-flat p-3 d-block h-100" href="{{ item.href }}"><strong>Manchester connections →</strong><span class="d-block small muted">Find a cash flight to connect with an AYCF route.</span></a></div>{% endfor %}
-</div>
+<div class="planner-layout">
+  <section class="home-search" aria-labelledby="route-search-title">
+    <div class="home-section-heading"><div><p class="home-eyebrow">Your journey</p><h2 id="route-search-title">Find a route</h2></div><span class="home-symbol" aria-hidden="true">↗</span></div>
+    <form method="post" action="{% if multi_search_enabled|default(false) %}{{ url_for('multi_search.scan') }}{% else %}{{ url_for('scan') }}{% endif %}" id="scan-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="destination" id="legacy-destination" value="">
+      <div class="journey-field">
+        <details class="origin-picker" id="origin-picker">
+          <summary><span><span class="field-caption">Start from</span><span id="origin-summary">Any scanned airport</span></span><span class="picker-chevron" aria-hidden="true"></span></summary>
+          <div class="origin-picker-body">
+            <div class="origin-picker-heading"><p id="origin-help">Select one or more airports.</p><button class="home-text-button" type="button" id="clear-origins">Clear selection</button></div>
+            {% if scope_ctx.scope.origins|length > 6 %}<label class="visually-hidden" for="origin-filter">Filter starting airports</label><input class="form-control mb-3" id="origin-filter" type="search" placeholder="Filter airports…" autocomplete="off">{% endif %}
+            <fieldset aria-describedby="origin-help"><legend class="visually-hidden">Starting airports</legend><div class="origin-options">{% for city in scope_ctx.scope.origins|sort %}<label class="origin-option"><input class="form-check-input origin-choice" type="checkbox" name="origins" value="{{ city }}"><span>{{ city }}</span></label>{% endfor %}</div></fieldset>
+            <p class="small muted mt-2 mb-0" id="origin-filter-empty" hidden>No airports match. Try another name.</p>
+            <button class="btn btn-outline-light origin-done" id="origin-done" type="button">Done</button>
+          </div>
+        </details>
+        <p class="field-help">Leave blank to search all scanned starting airports.</p>
+      </div>
 
-<section class="surface p-3 p-md-4 p-lg-5 mb-4">
-  <div class="d-flex justify-content-between align-items-start gap-3 mb-4"><div><h2 class="h3 route mb-1">Find routes</h2><div class="muted small">Choose a starting airport, a destination, or both.</div></div>{% if scope_ctx.usable %}<span class="pill success">Instant</span>{% endif %}</div>
-  {% if scope_ctx.partial %}<div class="alert alert-warning">Verified flights are ready to search. Some airport checks remain unknown; retrying them may find more flights. A wallet redirect does not confirm no availability.</div>{% endif %}
-  {% if not scope_ctx.usable %}<div class="alert alert-warning mb-4"><strong>The expanded two-way cache needs a fresh scan.</strong><div class="small mt-1">Use <strong>Run scan</strong> above. The scan includes reverse flights, hub coverage and priority-region routes that actually exist in the AYCF PDF.</div></div>{% endif %}
-  <form method="post" action="{% if multi_search_enabled|default(false) %}{{ url_for('multi_search.scan') }}{% else %}{{ url_for('scan') }}{% endif %}" id="scan-form">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <input type="hidden" name="destination" id="legacy-destination" value="">
-
-    <div class="mb-4">
-      <div class="d-flex align-items-center gap-2 mb-2"><label class="form-label mb-0">Start from</label></div>
-      <div class="surface-inset p-2"><div class="row g-2">{% for city in scope_ctx.scope.origins|sort %}<div class="col-6 col-md-4"><label class="d-flex align-items-center gap-2 p-2 rounded-3" style="cursor:pointer"><input class="form-check-input m-0 origin-choice" type="checkbox" name="origins" value="{{ city }}"><span class="small fw-semibold">{{ city }}</span></label></div>{% endfor %}</div></div>
-      <div class="form-text muted mt-2">Leave blank to search every scanned origin for your destination.</div>
-    </div>
-
-    <div class="row g-3 mb-4">
-      <div class="col-md-7">
-        <div class="d-flex align-items-center justify-content-between gap-2 mb-2"><div class="d-flex align-items-center gap-2"><label class="form-label mb-0" for="destination-search">Go to</label></div><button type="button" class="btn btn-sm btn-outline-light" id="anywhere-btn">Anywhere</button></div>
-        <div id="destination-selected" class="d-flex flex-wrap gap-2 mb-2" aria-live="polite"></div>
-        <div class="d-flex gap-2"><input class="form-control" list="journey-destinations" id="destination-search" placeholder="Airport or city" autocomplete="off"><button type="button" class="btn btn-outline-light" id="add-destination">Add</button></div>
+      <div class="journey-field">
+        <div class="field-label-row"><label for="destination-search">Go to</label><button type="button" class="home-text-button" id="anywhere-btn" aria-pressed="true">Anywhere</button></div>
+        <div class="destination-entry"><input class="form-control" list="journey-destinations" id="destination-search" placeholder="Choose a city or airport" autocomplete="off" aria-describedby="destination-mode-text"><button type="button" class="btn btn-outline-light" id="add-destination" aria-label="Add destination">Add <span aria-hidden="true">+</span></button></div>
         <datalist id="journey-destinations">{% for city in scope_ctx.pairs|map(attribute=1)|unique|sort %}<option value="{{ city }}"></option>{% endfor %}</datalist>
-        <div class="form-text muted"><span id="destination-mode-text" role="status">Choose a starting airport to search anywhere.</span></div>
+        <div id="destination-selected" class="destination-chips" aria-live="polite"></div>
+        <p class="field-help" id="destination-mode-text" role="status">Choose a starting airport to explore anywhere.</p>
       </div>
-      <div class="col-md-5"><div class="d-flex align-items-center gap-2 mb-2"><label class="form-label mb-0" for="start-date">Travel from</label></div><input class="form-control form-control-lg" type="date" id="start-date" name="start_date" value="{{ default_start }}" min="{{ default_start }}"></div>
-    </div>
 
-    <details class="settings surface-inset p-3 mb-3">
-      <summary class="d-flex justify-content-between align-items-center"><span><strong class="small">More journey options</strong><span class="d-block muted small mt-1">Stops, date window, connection comfort, return trip</span></span><span class="chevron muted">⌄</span></summary>
-      <p class="small muted mt-3 mb-0">Includes up to two stops, layovers up to 48 hours, and any journey duration by default. Narrow journey duration and layovers on the results page. Longer stopovers are included when onward flights are cached.</p><div class="row g-3 pt-3">
-        <div class="col-6 col-md-4"><label class="form-label">Search window</label><select class="form-select" name="days"><option value="1">1 day</option><option value="2">2 days</option><option value="3">3 days</option><option value="4" selected>4 days</option></select></div>
-        <div class="col-6 col-md-4"><label class="form-label">Maximum stops</label><select class="form-select" name="max_stops"><option value="0">Direct only</option><option value="1">Up to 1 stop</option><option value="2" selected>Up to 2 stops</option></select></div>
-        <div class="col-md-4"><label class="form-label">Connection comfort</label><select class="form-select" name="min_transfer_minutes"><option value="120" selected>Show 2h+ · flag tight</option><option value="150">Recommended · 2h30+</option><option value="180">Comfortable · 3h+</option><option value="240">Very relaxed · 4h+</option></select></div>
-        <div class="col-md-4"><div class="form-check mt-md-4 pt-md-2"><input class="form-check-input" type="checkbox" name="return_trip" id="return_trip"><label class="form-check-label small" for="return_trip">Add return search</label></div></div>
-        <div class="col-md-6" id="return-date-wrap"><label class="form-label">Return from</label><input class="form-control" type="date" name="return_start_date" id="return-start" value="{{ default_return }}" min="{{ default_start }}" disabled></div>
+      <div class="journey-dates journey-field">
+        <div><label for="start-date">Travel from</label><input class="form-control" type="date" id="start-date" name="start_date" value="{{ default_start }}" min="{{ default_start }}" required></div>
+        <div><label for="search-days">Search window</label><select class="form-select" name="days" id="search-days"><option value="1">1 day</option><option value="2">2 days</option><option value="3">3 days</option><option value="4" selected>4 days</option></select></div>
       </div>
-      <div class="small muted mt-3">The route builder checks real cached flight times, rejects known cross-airport self-transfers, and prefers fewer stops and safer connections.</div>
-    </details>
 
-    <div class="d-grid d-md-flex justify-content-md-end mt-4"><button class="btn btn-primary btn-lg px-md-5" type="submit" {% if not scope_ctx.usable %}disabled{% endif %}>Find routes →</button></div>
-  </form>
-</section>
+      <details class="journey-options" id="journey-options">
+        <summary><span><strong>More journey options</strong><span class="field-help" id="options-summary">Up to 2 stops · one way</span></span><span class="picker-chevron" aria-hidden="true"></span></summary>
+        <div class="journey-options-body">
+          <div class="journey-dates">
+            <div><label for="max-stops">Maximum stops</label><select class="form-select" name="max_stops" id="max-stops"><option value="0">Direct only</option><option value="1">Up to 1 stop</option><option value="2" selected>Up to 2 stops</option></select></div>
+            <div><label for="min-transfer">Connection comfort</label><select class="form-select" name="min_transfer_minutes" id="min-transfer"><option value="120" selected>2h+ · flag tight</option><option value="150">2h30+ · recommended</option><option value="180">3h+ · comfortable</option><option value="240">4h+ · relaxed</option></select></div>
+          </div>
+          <div class="return-option"><label for="return_trip"><input class="form-check-input" type="checkbox" name="return_trip" id="return_trip" aria-describedby="return-help"><span>Add return search</span></label><p class="field-help" id="return-help">Choose a starting airport and a destination to add a return.</p></div>
+          <div id="return-date-wrap" hidden><label for="return-start">Return from</label><input class="form-control" type="date" name="return_start_date" id="return-start" value="{{ default_return }}" min="{{ default_start }}" disabled></div>
+          <p class="field-help options-note">Search includes layovers up to 48 hours. Fine-tune journey length and connections in your results.</p>
+        </div>
+      </details>
 
-<details class="settings surface p-3 mb-4" id="scope-settings"><summary>Scan coverage and settings</summary>
-<div class="row g-2 g-md-3 mb-4"><div class="col-4"><div class="surface-flat metric"><div class="metric-kicker">Inventory</div><div><div class="metric-value">{{ cache_stats.cached_flights if scope_ctx.usable else 0 }}</div><div class="metric-label">current flights</div></div></div></div><div class="col-4"><div class="surface-flat metric"><div class="metric-kicker">Network</div><div><div class="metric-value">{{ scope_ctx.pairs|length }}</div><div class="metric-label">two-way routes</div></div></div></div><div class="col-4"><div class="surface-flat metric"><div class="metric-kicker">Coverage</div><div><div class="metric-value">{{ scope_ctx.checks }}</div><div class="metric-label">planned checks</div></div></div></div></div>
-<a class="btn btn-outline-light" href="{{ url_for('scan_settings.page') }}">Manage scan settings</a>
-<p class="small muted mt-2 mb-0">Choose airports, hubs and exclusions for the morning scan.</p></details>
+      <div class="search-submit"><button class="btn btn-primary" id="find-routes" type="submit" {% if not scope_ctx.usable %}disabled aria-describedby="search-availability"{% endif %}>Find routes <span aria-hidden="true">→</span></button><p id="search-availability">{% if scope_ctx.partial %}Search saved flights · availability may have changed{% elif scope_ctx.usable %}Uses your saved scan · confirm availability before booking{% else %}Search becomes available after flights have been scanned.{% endif %}</p></div>
+      <noscript><p class="home-notice">Enable JavaScript to select destinations and use the route builder.</p></noscript>
+    </form>
+  </section>
+
+  <aside class="planner-companion" aria-label="Trip ideas and scan status">
+    {% if short_trips or feeders %}<section class="trip-starts" aria-labelledby="trip-starts-title"><h2 id="trip-starts-title" class="home-eyebrow">Other ways to explore</h2>
+      {% if short_trips %}<a class="trip-shortcut shortcut-weekend" href="{{ short_trips.href }}"><div class="shortcut-top"><span class="shortcut-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="4" y="6" width="16" height="14" rx="3"/><path d="M8 3v6m8-6v6M4 11h16m-11 5 2 2 4-4"/></svg></span><span aria-hidden="true">↗</span></div><h3>Find short trips</h3><p>An easy escape, with your way home included.</p><span class="shortcut-cta">Explore return trips <span aria-hidden="true">→</span></span></a>{% endif %}
+      {% if feeders %}<a class="trip-shortcut shortcut-manchester" href="{{ feeders.href }}"><div class="shortcut-top"><span class="shortcut-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="5" cy="17" r="2"/><circle cx="19" cy="7" r="2"/><path d="M7 17h6a4 4 0 0 0 0-8h-2a2 2 0 0 1 0-4h6"/></svg></span><span aria-hidden="true">↗</span></div><h3>Manchester connections</h3><p>Connect a cash flight from Manchester to your AYCF adventure.</p><span class="shortcut-cta">Find a connection <span aria-hidden="true">→</span></span></a>{% endif %}
+    </section>{% endif %}
+
+    <section class="scan-overview" id="scan-overview" aria-labelledby="scan-overview-title" tabindex="-1">
+      <div class="scan-heading"><h2 id="scan-overview-title">Your flight scan</h2><span class="scan-label {% if scope_ctx.ready %}scan-label-ready{% endif %}">{% if scope_ctx.partial %}Incomplete{% elif scope_ctx.ready %}Complete{% else %}Not ready{% endif %}</span></div>
+      <p class="scan-explanation">{% if scope_ctx.partial %}Saved flights are searchable. Refresh to check for changes and fill gaps.{% elif scope_ctx.usable %}Your selected routes are ready to explore.{% else %}A scan finds available flights on your selected routes.{% endif %}</p>
+      <dl class="scan-numbers"><div><dt>Saved flights</dt><dd>{{ cache_stats.cached_flights if scope_ctx.usable else 0 }}</dd></div><div><dt>Routes in scope</dt><dd>{{ scope_ctx.pairs|length }}</dd></div></dl>
+      <div class="scan-session"><span class="session-dot {% if connected %}session-saved{% endif %}" aria-hidden="true"></span>{% if connected %}Wizz session saved{% else %}Wizz setup needed{% endif %}</div>
+      {% if scope_ctx.usable %}<form method="post" action="{{ url_for('run_morning_now') }}" class="scan-refresh"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-outline-light" type="submit" {% if not connected %}disabled aria-describedby="wizz-setup-help"{% endif %}>Refresh scan <span aria-hidden="true">↻</span></button></form>{% endif %}
+      {% if not connected %}<p class="field-help" id="wizz-setup-help">{% if scope_ctx.usable %}You can search saved flights. Connect Wizz to refresh.{% else %}Connect Wizz before starting a scan.{% endif %}{% if system %} <a href="{{ system.href }}">Open Wizz setup →</a>{% endif %}</p>{% endif %}
+      <details class="scan-details" id="scope-settings"><summary>Coverage &amp; settings <span class="picker-chevron" aria-hidden="true"></span></summary><div><p class="field-help">{{ scope_ctx.scope.origins|length }} starting airports · {{ scope_ctx.checks }} planned checks. Choose airports, hubs and exclusions for your morning scan.</p><a class="home-inline-link" href="{{ url_for('scan_settings.page') }}">Manage scan settings <span aria-hidden="true">↗</span></a>{% if system %}<a class="home-inline-link" href="{{ system.href }}">View system status <span aria-hidden="true">↗</span></a>{% endif %}</div></details>
+    </section>
+  </aside>
+</div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='journey-form.js') }}" defer></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='journey-form.js', v='20261128') }}" defer></script>{% endblock %}

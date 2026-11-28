@@ -1,81 +1,46 @@
 (() => {
-  const standalone = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
-  if (standalone) return;
-
+  const standalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+  const buttons = Array.from(document.querySelectorAll('[data-install-aycf]'));
   let promptEvent = null;
-  let registration = null;
-  const reloadKey = "pwa-controlled-reload-v1";
-  const button = document.createElement("button");
-  button.type = "button";
-  button.textContent = "Preparing AYCF…";
-  button.setAttribute("aria-label", "Install AYCF Flight OS on this phone");
-  Object.assign(button.style, {
-    position: "fixed", right: "14px", bottom: "calc(18px + env(safe-area-inset-bottom))",
-    zIndex: "9999", display: "block", padding: "11px 15px", border: "1px solid #8f6cff",
-    borderRadius: "999px", background: "#6f4cff", color: "#fff", fontWeight: "800",
-    boxShadow: "0 12px 34px rgba(0,0,0,.35)"
-  });
-  document.body.appendChild(button);
+  const hideButtons = () => buttons.forEach(button => { button.hidden = true; });
+  buttons.forEach(button => { button.hidden = standalone; });
 
-  window.addEventListener("beforeinstallprompt", event => {
+  window.addEventListener('beforeinstallprompt', event => {
     event.preventDefault();
     promptEvent = event;
-    button.textContent = "Install AYCF";
   });
-
-  window.addEventListener("appinstalled", () => button.remove());
+  window.addEventListener('appinstalled', hideButtons);
 
   async function prepare() {
-    if (!("serviceWorker" in navigator) || !window.isSecureContext) {
-      button.textContent = "Check AYCF install";
-      return;
-    }
+    if (!('serviceWorker' in navigator) || !window.isSecureContext) return;
     try {
-      registration = await navigator.serviceWorker.register("/service-worker.js", { scope: "/" });
+      await navigator.serviceWorker.register('/service-worker.js', { scope: '/' });
       await navigator.serviceWorker.ready;
-      if (!navigator.serviceWorker.controller && sessionStorage.getItem(reloadKey) !== "1") {
-        sessionStorage.setItem(reloadKey, "1");
-        location.reload();
-        return;
-      }
-      if (navigator.serviceWorker.controller) sessionStorage.removeItem(reloadKey);
+      // navigator.serviceWorker.controller can be null until clients.claim() runs.
+      // Activation attaches the worker without reloading an in-progress form.
     } catch (_) {
-      button.textContent = "Check AYCF install";
-      return;
+      // Search still works when the browser cannot install this app.
     }
-    setTimeout(() => {
-      if (!promptEvent) button.textContent = "Check AYCF install";
-    }, 1500);
   }
 
-  button.addEventListener("click", async () => {
+  buttons.forEach(button => button.addEventListener('click', async () => {
     if (promptEvent) {
-      promptEvent.prompt();
-      const choice = await promptEvent.userChoice;
-      if (choice.outcome === "accepted") button.remove();
+      const install = promptEvent;
       promptEvent = null;
-      return;
+      try {
+        await install.prompt();
+        const choice = await install.userChoice;
+        if (choice.outcome === 'accepted') hideButtons();
+      } catch (_) {
+        showInstallHelp();
+      }
+    } else {
+      showInstallHelp();
     }
+  }));
 
-    let manifestStatus = "not checked";
-    try {
-      const link = document.querySelector('link[rel="manifest"]');
-      const response = link ? await fetch(link.href, { cache: "no-store" }) : null;
-      manifestStatus = response ? `${response.status} ${response.headers.get("content-type") || "unknown type"}` : "link missing";
-    } catch (_) {
-      manifestStatus = "unreachable";
-    }
-    const active = Boolean(registration && registration.active);
-    const controlled = Boolean(navigator.serviceWorker && navigator.serviceWorker.controller);
-    window.alert(
-      "Chrome has not made native app installation available yet.\n\n" +
-      `Secure context: ${window.isSecureContext ? "yes" : "no"}\n` +
-      `Service worker active: ${active ? "yes" : "no"}\n` +
-      `Page controlled: ${controlled ? "yes" : "no"}\n` +
-      `Manifest: ${manifestStatus}\n\n` +
-      "Refresh once if activation has just completed. Do not use a browser shortcut."
-    );
-  });
-
+  function showInstallHelp() {
+    window.alert('To install AYCF, open this page in Chrome on your phone and choose “Install app” from the browser menu. If it is not available yet, keep using AYCF in this tab and try again later.');
+  }
   prepare();
 })();
