@@ -12,6 +12,13 @@ export AYCF_APP_DIR="$APP_DIR"
 # provides FLASK_SECRET_KEY in env, respect it; otherwise generate one once and
 # persist it outside the Git checkout.
 mkdir -p "$STATE_DIR"
+if [ "${AYCF_SERVICE_MANAGED:-}" != 1 ] && [ -n "${PREFIX:-}" ] && [ -f "$PREFIX/var/service/aycf-admin/run" ]; then
+  exec python "$APP_DIR/termux/hub_services.py" admin
+fi
+exec 6>"$STATE_DIR/admin-web.lock"
+python -c 'import fcntl
+try: fcntl.flock(6, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError: raise SystemExit(1)' || exit 0
 if [ -z "${FLASK_SECRET_KEY:-}" ]; then
   SECRET_FILE="$STATE_DIR/admin-flask-secret"
   if [ ! -s "$SECRET_FILE" ]; then
@@ -29,6 +36,6 @@ fi
 cd "$APP_DIR"
 # Recover only apps previously switched on in the panel.
 if compgen -G "${AYCF_STATE_DIR:-$HOME/.local/share/aycf}/hub-updates/*.on" >/dev/null; then
-  python "$APP_DIR/termux/recover_apps.py" >>"${AYCF_STATE_DIR:-$HOME/.local/share/aycf}/logs/app-recovery.log" 2>&1 </dev/null &
+  python "$APP_DIR/termux/recover_apps.py" >>"${AYCF_STATE_DIR:-$HOME/.local/share/aycf}/logs/app-recovery.log" 2>&1 </dev/null 6>&- &
 fi
 exec python termux/admin_hub.py

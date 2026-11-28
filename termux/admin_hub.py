@@ -22,12 +22,12 @@ from typing import Any
 
 # The hub also runs directly as "python termux/admin_hub.py".
 if __package__:
-    from termux import checkout_processes
+    from termux import checkout_processes, port_contract
 else:
     checkout = str(Path(__file__).resolve().parent.parent)
     if checkout not in sys.path:
         sys.path.insert(0, checkout)
-    from termux import checkout_processes
+    from termux import checkout_processes, port_contract
 
 from flask import Flask, flash, redirect, render_template, request, session, url_for
 from werkzeug.security import check_password_hash
@@ -242,6 +242,10 @@ def _normalize_registry_app(item: dict[str, Any]) -> dict[str, Any]:
             row.setdefault("update_branch", "main")
             row.setdefault("update_command", ["bash", str(script)])
     row["working_dir"] = str(Path(str(row.get("working_dir", "~")).replace("$HOME", str(HOME)).replace("~", str(HOME), 1)))
+    if row.get('id') == 'aycf' and (_service_dir('aycf-web') / 'run').exists():
+        row['service'] = 'aycf-web'
+    if row.get('id') == 'akhlaq' and (_service_dir('akhlaq-hub') / 'run').exists():
+        row['service'] = 'akhlaq-hub'
     scripts = {"aycf": "auto-deploy.sh", "expenses": "auto-deploy.sh", "sunscape": "update-service.sh", "mediahub": "update.sh"}
     raw_update = row.get("update_command")
     app_id = str(row.get("id", ""))
@@ -317,7 +321,12 @@ def _load_registry() -> list[dict[str, Any]]:
                         if source == REGISTRY_PATH:
                             row["_custom_fields"].append(key)
             merged[app_id] = row
-    return [_normalize_registry_app(merged[app_id]) for app_id in order]
+    rows = [_normalize_registry_app(merged[app_id]) for app_id in order]
+    problems = port_contract.issues(rows, os.environ.get('AYCF_ADMIN_PORT', '8079'),
+                                    HOME, _service_dir('muso').parent, CONFIG_DIR)
+    for row in rows:
+        row['port_conflict'] = problems.get(row['id'], '')
+    return rows
 
 
 
@@ -389,6 +398,8 @@ def _off_file(app):
     app_id = app["id"]
     if app_id == "aycf":
         return STATE_DIR / "planner.down"
+    if app_id == 'akhlaq' and app.get('service') == 'akhlaq-hub':
+        return update_path(app_id).with_suffix('.off')
     if app_id == "places" and app.get("manager") == "command":
         return HOME / ".local/state/places/down"
     if app_id == "muso" and (_service_dir("muso") / ".muso-managed").exists():
@@ -534,7 +545,7 @@ def service_preference(app: dict[str, Any]) -> str:
 def _service_action(app: dict[str, Any], action: str) -> bool:
     service = str(app.get("service") or "")
     directory = _service_dir(service)
-    if app.get("id") == "aycf" or not service or not (directory / "run").is_file():
+    if not service or not (directory / "run").is_file():
         return _send_service_action(app, action)
     with (directory / ".control.lock").open("a") as lock:
         try:
@@ -553,9 +564,21 @@ def _service_action(app: dict[str, Any], action: str) -> bool:
                 _migrate_sunscape_boot()
         if worker and action == "stop":
             (worker / "down").touch()
-        result = _send_service_action(app, action)
-        if result and action == "start":
+        # A guarded run script reads this file immediately. Clear it before up,
+        # not afterwards, or the guard can undo a successful Start.
+        was_off = marker.exists()
+        if action == 'start':
             marker.unlink(missing_ok=True)
+            if worker:
+                (worker / 'down').unlink(missing_ok=True)
+        try:
+            result = _send_service_action(app, action)
+        except Exception:
+            if action == 'start' and was_off:
+                marker.touch()
+                if worker:
+                    (worker / 'down').touch()
+            raise
         if result and worker:
             _send_service_action({"service": "notes-reminders"}, action)
             if action != "stop":
@@ -683,6 +706,8 @@ def stop_app(app: dict[str, Any], timeout: float = 5.0) -> int:
     if _service_action(app, "stop"):
         # A legacy direct launcher can coexist with a down runit service.
         # Reap it only if its process can be attributed to this checkout.
+        if app.get('id') == 'aycf' and _off_file(app).exists():
+            return checkout_processes.terminate(lambda: sorted(set(_owned_pids(app) + checkout_processes.pids(app['working_dir'], checkout_processes.JOBS))), timeout)
         if app.get("working_dir") and app.get("process_match") and _owned_pids(app):
             return checkout_processes.terminate(lambda: _owned_pids(app), timeout)
         return 0
@@ -708,6 +733,12 @@ def change_power(app, action):
     """Called with the per-app operation lock held until the outcome is verified."""
     if action not in {"start", "stop", "restart"}:
         raise ValueError("Unknown power action")
+    if action != 'stop':
+        current = _find_app(app['id']) or app
+        if current.get('port_conflict'):
+            raise RuntimeError(current['port_conflict'] + ' Run the Hub app repair to synchronize ports.')
+        if current.get('port') and not port_contract.available(current['port']) and not _app_health(current)[0] and not _owned_pids(current):
+            raise RuntimeError(f"Port {current['port']} is occupied or this app is unhealthy. No other app was stopped. Check the app log or run the Hub app repair.")
     marker = _off_file(app)
     if action == "restart" and marker.exists():
         raise RuntimeError("This app is set to Off. Choose Start to turn it on.")
@@ -733,6 +764,10 @@ def change_power(app, action):
     if recovery and action != "stop":
         recovery.parent.mkdir(parents=True, exist_ok=True)
         recovery.touch()
+    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    with (LOG_DIR / 'power-events.jsonl').open('a') as events:
+        events.write(json.dumps({'at': int(time.time()), 'app': app['id'], 'action': action,
+                                 'port': actual.get('port'), 'state': actual['state']}) + '\n')
 
 
 def wait_for_control(target: dict[str, Any], action: str) -> tuple[bool, dict[str, Any]]:
@@ -866,7 +901,7 @@ def _present_app(item: dict[str, Any]) -> dict[str, Any]:
     update['message'] = message
     managed['update_status'] = update if state else {}
     managed['attention'] = (managed['state'] in {'starting', 'unavailable', 'missing'}
-                            or managed['drift'] or bool(managed.get('runtime_warning'))
+                            or managed['drift'] or bool(managed.get('runtime_warning')) or bool(managed.get('port_conflict'))
                             or state in {'error', 'deferred'}
                             or bool(managed.get('rate_limit', {}).get('notice')))
     managed['revision'] = ''

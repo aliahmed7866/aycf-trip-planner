@@ -99,7 +99,10 @@ def test_runit_stop_survives_supervisor_recreation(panel, tmp_path, monkeypatch)
         supervisor = subprocess.Popen(['runsv', str(service)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             deadline = time.monotonic() + 5
-            while not (service / 'supervise' / 'ok').exists() and time.monotonic() < deadline:
+            while time.monotonic() < deadline:
+                status = subprocess.run(['sv', 'status', str(service)], capture_output=True, text=True)
+                if status.returncode == 0 and status.stdout.startswith(('down:', 'run:')):
+                    break
                 time.sleep(.05)
             assert hub.app_status(row)['state'] == 'stopped'
             assert 'running and healthy' in post('start')
