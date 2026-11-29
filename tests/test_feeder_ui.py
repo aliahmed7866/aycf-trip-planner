@@ -30,6 +30,8 @@ def page_app(tmp_path, monkeypatch):
         'omitted_times': 0, 'stale_flights': 0}
     monkeypatch.setattr(web, 'feeder_opportunities', lambda *a, **kw: report)
     monkeypatch.delenv('AYCF_SERPAPI_KEY', raising=False)
+    import feeder_free_store
+    monkeypatch.setattr(feeder_free_store, 'fetch_ryanair_day', lambda *a, **kw: {'offers': []})
     store = FeederStore(tmp_path / 'feeders.sqlite3')
     app = Flask(__name__, template_folder=str(ROOT / 'templates'), static_folder=str(ROOT / 'static'))
     app.secret_key = 'test'
@@ -44,7 +46,7 @@ def page_app(tmp_path, monkeypatch):
     from flask import request
     app.register_blueprint(web.create_feeder_blueprint(lambda: {'run_id': 'current', 'scope': {}},
                            object(), lambda: request.form.get('csrf_token') == session.get('csrf_token') == 'valid', store))
-    app.config.update(FEEDER_TEST_STORE=store, FEEDER_TEST_DAY=day)
+    app.config.update(FEEDER_TEST_STORE=store, FEEDER_TEST_DAY=day, FEEDER_TEST_REPORT=report)
     return app
 
 
@@ -56,7 +58,7 @@ def test_get_requires_no_provider_and_discloses_scope(page_app, monkeypatch):
     assert result.status_code == 200
     text = result.get_data(as_text=True)
     assert 'Outbound opportunities' in text and 'Return flights are not checked' in text
-    assert 'SerpApi is not connected' in text and 'Check free Ryanair fares' in text
+    assert 'SerpApi is not connected' in text and 'Ryanair fares, kept up to date' in text
     assert 'Budapest BUD' in text and 'Kutaisi' in text
     assert 'aria-current="page">Manchester connections' in text
 
@@ -235,8 +237,8 @@ def test_keyless_flow_csrf_preferences_and_existing_serpapi_credentials(page_app
     assert client.get('/feeder-trips?leave_on=2020-01-01').status_code==200
     result=client.post('/feeder-trips?leave_on=2020-01-01',data={'action':'refresh_free','csrf_token':'valid'})
     assert result.status_code==400 and calls==[day]
-    assert not FreeFareFeed(store).status()['enabled']
-    assert client.post('/feeder-trips',data={'action':'free_resume'}).status_code==400
+    assert FreeFareFeed(store).status()['enabled']
+    assert client.post('/feeder-trips',data={'action':'free_pause'}).status_code==400
     client.post('/feeder-trips',data={'action':'free_resume','csrf_token':'valid'})
     assert FreeFareFeed(store).status()['enabled']
     client.post('/feeder-trips',data={'action':'free_pause','csrf_token':'valid'})
@@ -244,38 +246,117 @@ def test_keyless_flow_csrf_preferences_and_existing_serpapi_credentials(page_app
     assert calls==[day]
 
 
-def test_keyless_browser_check_is_functional_without_serpapi(page_app, monkeypatch):
+def test_automatic_endpoint_is_read_only_until_csrf_post_and_respects_pause(page_app, monkeypatch):
+    import feeder_free_store
+    calls = []
+    monkeypatch.setattr(feeder_free_store, 'fetch_ryanair_day',
+                        lambda day, now=None: calls.append(day) or {'offers': []})
+    monkeypatch.setenv('AYCF_SERPAPI_KEY', 'keep-private-existing-key')
+    client = page_app.test_client()
+    client.get('/feeder-trips')
+    status = client.get('/feeder-trips/ryanair')
+    assert status.status_code == 200 and status.json['plan']['state'] == 'due'
+    assert status.headers['Cache-Control'] == 'no-store'
+    assert calls == []
+    assert client.post('/feeder-trips/ryanair').status_code == 400
+    assert client.post('/feeder-trips/ryanair?country=invalid', data={'csrf_token': 'valid'}).status_code == 400
+    client.post('/feeder-trips', data={'action': 'free_pause', 'csrf_token': 'valid'})
+    paused = client.post('/feeder-trips/ryanair', data={'csrf_token': 'valid'})
+    assert paused.json['plan']['state'] == 'paused' and calls == []
+    client.post('/feeder-trips', data={'action': 'free_resume', 'csrf_token': 'valid'})
+    # Request bodies cannot inject arbitrary dates; current AYCF targets are authoritative.
+    checked = client.post('/feeder-trips/ryanair', data={'csrf_token': 'valid', 'date': '2027-01-01'})
+    assert checked.json['changed'] and checked.json['plan']['state'] == 'ready'
+    assert calls == [page_app.config['FEEDER_TEST_DAY']]
+    assert 'keep-private-existing-key' not in checked.text
+    assert page_app.config['FEEDER_TEST_STORE'].usage()['usage_24h'] == 0
+    again = client.post('/feeder-trips/ryanair', data={'csrf_token': 'valid'})
+    assert not again.json['changed'] and len(calls) == 1
+
+
+def test_automatic_endpoint_waits_for_useful_dates_and_reports_cooldown(page_app, monkeypatch):
+    import feeder_free_store
+    calls = []
+    def unavailable(day, now=None):
+        calls.append(day)
+        raise RuntimeError('private-provider-diagnostic')
+    monkeypatch.setattr(feeder_free_store, 'fetch_ryanair_day', unavailable)
+    client = page_app.test_client()
+    client.get('/feeder-trips')
+    waiting = client.post('/feeder-trips/ryanair?leave_on=2020-01-01', data={'csrf_token': 'valid'})
+    assert waiting.json['plan']['state'] == 'waiting' and not calls
+    failed = client.post('/feeder-trips/ryanair', data={'csrf_token': 'valid'})
+    assert failed.json['plan']['state'] == 'cooling'
+    assert failed.json['plan']['next_due'] and not failed.json['plan']['due_dates']
+    assert 'private-provider-diagnostic' not in failed.text
+    client.post('/feeder-trips/ryanair', data={'csrf_token': 'valid'})
+    assert len(calls) == 1
+
+
+def test_keyless_browser_updates_without_click_reload_or_losing_input(page_app, monkeypatch):
     import feeder_free_store
     import threading
     from werkzeug.serving import make_server
-    playwright=pytest.importorskip('playwright.sync_api')
-    calls=[]
-    def check(day,now=None):
+    playwright = pytest.importorskip('playwright.sync_api')
+    calls, started, finish = [], threading.Event(), threading.Event()
+    def check(day, now=None):
         calls.append(day)
-        return {'offers':[{'origin':'MAN','destination':'BUD','airline':'Ryanair','flight_number':'FR1234',
-            'departure':day+'T07:00:00+00:00','arrival':day+'T10:00:00+01:00',
-            'price_gbp':'29.99','observed_at':now.isoformat(),'booking_url':'https://www.ryanair.com/'}]}
-    monkeypatch.setattr(feeder_free_store,'fetch_ryanair_day',check)
-    server=make_server('127.0.0.1',0,page_app); thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+        started.set()
+        assert finish.wait(20), 'Browser must release the fixture provider'
+        return {'offers': [{'origin': 'MAN', 'destination': 'BUD', 'airline': 'Ryanair', 'flight_number': 'FR1234',
+            'departure': day+'T07:00:00+00:00', 'arrival': day+'T10:00:00+01:00',
+            'price_gbp': '29.99', 'observed_at': now.isoformat(), 'booking_url': 'https://www.ryanair.com/'}]}
+    monkeypatch.setattr(feeder_free_store, 'fetch_ryanair_day', check)
+    server = make_server('127.0.0.1', 0, page_app, threaded=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True); thread.start()
     try:
         with playwright.sync_playwright() as p:
-            browser=p.chromium.launch();page=browser.new_page(viewport={'width':390,'height':844})
-            errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
+            browser = p.chromium.launch()
+            page = browser.new_page(viewport={'width': 390, 'height': 844})
+            errors = []; page.on('pageerror', lambda e: errors.append(str(e)))
             page.goto(f'http://127.0.0.1:{server.server_port}/feeder-trips')
-            assert calls==[]
-            page.locator('#trip-preferences > summary').click()
-            page.get_by_label('Destination',exact=True).select_option('Georgia')
-            page.get_by_label('Leave Manchester',exact=True).select_option(page_app.config['FEEDER_TEST_DAY'])
-            page.get_by_role('button',name='Apply preferences',exact=True).click()
-            assert 'country=Georgia' in page.url
-            assert calls==[]
-            page.get_by_role('button',name='Check free Ryanair fares',exact=True).click()
-            playwright.expect(page.get_by_role('heading',name='1 priced connection',exact=True)).to_be_visible()
-            assert calls==[page_app.config['FEEDER_TEST_DAY']]
-            page.get_by_role('button',name='Check free Ryanair fares',exact=True).click()
-            playwright.expect(page.get_by_role('heading',name='1 priced connection',exact=True)).to_be_visible()
-            assert len(calls)==1 and not errors
+            page.evaluate('window.noReloadMarker = 42')
+            playwright.expect(page.locator('[data-auto-message]')).to_contain_text('background')
+            assert started.wait(2) and calls == [page_app.config['FEEDER_TEST_DAY']]
+            page.get_by_text('Save a fare you have checked', exact=True).click()
+            page.get_by_label('Flight number', exact=True).fill('FR5678')
+            # A second tab observes the shared lease and does not duplicate the request.
+            second = browser.new_page()
+            second.goto(f'http://127.0.0.1:{server.server_port}/feeder-trips')
+            playwright.expect(second.locator('[data-auto-message]')).to_contain_text('background')
+            assert len(calls) == 1
+            finish.set()
+            playwright.expect(page.get_by_role('heading', name='1 priced connection', exact=True)).to_be_attached()
+            assert page.evaluate('window.noReloadMarker') == 42
+            assert page.get_by_label('Flight number', exact=True).input_value() == 'FR5678'
+            assert page.locator('#manual-fare').evaluate('(node) => node.open')
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            assert not errors and len(calls) == 1
+            # A new onward scan must rematch even with unchanged Ryanair dates.
+            page_app.config['FEEDER_TEST_REPORT']['opportunities'][0]['legs'][0]['flight_number'] = 'W6999'
+            page.bring_to_front()
+            page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+            playwright.expect(page.get_by_text('W6999 · airport local times', exact=True)).to_be_attached()
+            assert page.evaluate('window.noReloadMarker') == 42 and len(calls) == 1
+            page.get_by_role('button', name='Pause Ryanair checks', exact=True).click()
+            playwright.expect(page.get_by_role('button', name='Resume Ryanair checks', exact=True)).to_be_visible()
+            page.reload()
+            playwright.expect(page.locator('[data-auto-message]')).to_contain_text('paused')
+            assert len(calls) == 1
             browser.close()
     finally:
-        server.shutdown();thread.join(5)
+        finish.set(); server.shutdown(); thread.join(5)
+
+
+def test_snapshot_revision_changes_when_a_saved_fare_expires(page_app, monkeypatch):
+    import feeder_trips
+    client = page_app.test_client()
+    client.get('/feeder-trips')
+    client.post('/feeder-trips', data=manual_form(page_app.config['FEEDER_TEST_DAY']))
+    before = client.get('/feeder-trips/ryanair').json['plan']
+    future = datetime.now(timezone.utc) + timedelta(hours=7)
+    monkeypatch.setattr(feeder_trips, '_now', lambda now=None: future)
+    after = client.get('/feeder-trips/ryanair').json['plan']
+    assert after['revision'] != before['revision']
+    assert after['due_dates'] == before['due_dates']
+    assert '0 priced connections' in client.get('/feeder-trips').text

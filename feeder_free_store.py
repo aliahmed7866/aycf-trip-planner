@@ -24,10 +24,23 @@ class FreeFareFeed:
                     token TEXT, lease_until REAL, partial INTEGER NOT NULL DEFAULT 0);
                 CREATE TABLE IF NOT EXISTS free_fare_requests (reserved REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS free_fare_settings (
-                    id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL DEFAULT 0,
-                    blocked_until REAL NOT NULL DEFAULT 0);
+                    id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL DEFAULT 1,
+                    blocked_until REAL NOT NULL DEFAULT 0,
+                    retry_after REAL NOT NULL DEFAULT 0,
+                    automatic_version INTEGER NOT NULL DEFAULT 1);
                 INSERT OR IGNORE INTO free_fare_settings(id) VALUES(1);
             ''')
+            # This release makes the previously default-off free source automatic.
+            # Activate legacy settings once, then retain every later explicit pause.
+            # Checking the schema under the write lock also makes startup migration
+            # safe when the web app and Termux supervisor start together.
+            db.execute('BEGIN IMMEDIATE')
+            columns = {row['name'] for row in db.execute('PRAGMA table_info(free_fare_settings)')}
+            if 'automatic_version' not in columns:
+                db.execute('ALTER TABLE free_fare_settings ADD COLUMN automatic_version INTEGER NOT NULL DEFAULT 0')
+            if 'retry_after' not in columns:
+                db.execute('ALTER TABLE free_fare_settings ADD COLUMN retry_after REAL NOT NULL DEFAULT 0')
+            db.execute('UPDATE free_fare_settings SET enabled=1, automatic_version=1 WHERE automatic_version<1')
 
     def set_enabled(self, enabled):
         with self.store._connection() as db:
@@ -37,15 +50,84 @@ class FreeFareFeed:
         current = _utc_now(now).timestamp()
         with self.store._connection() as db:
             settings = dict(db.execute('SELECT * FROM free_fare_settings WHERE id=1').fetchone())
-            count = db.execute('SELECT COUNT(*) FROM free_fare_requests WHERE reserved>?', (current-86400,)).fetchone()[0]
+            reservations = [row[0] for row in db.execute(
+                'SELECT reserved FROM free_fare_requests WHERE reserved>? ORDER BY reserved', (current-86400,))]
             searches = [dict(row) for row in db.execute('SELECT * FROM free_fare_searches ORDER BY day DESC LIMIT 30')]
+        count = len(reservations)
+        budget_due = reservations[count-LIMIT_24H]+86400 if count >= LIMIT_24H else current
         for row in searches:
             row.pop('token', None)
-            row['checked_at'] = datetime.fromtimestamp(row['checked'], timezone.utc).isoformat() if row['checked'] else None
+            row['checked_at'] = self._iso(row['checked'])
         return {'enabled':bool(settings['enabled']), 'blocked':settings['blocked_until'] > current,
+                'blocked_until':settings['blocked_until'], 'budget_due':budget_due,
+                'retry_after':settings['retry_after'],
                 'usage':count, 'limit':LIMIT_24H, 'searches':searches, 'batch_limit':BATCH_LIMIT}
 
-    def refresh(self, day, now=None, fetcher=None):
+    @staticmethod
+    def _iso(stamp):
+        return datetime.fromtimestamp(stamp, timezone.utc).isoformat() if stamp is not None else None
+
+    def plan(self, days, now=None):
+        """Describe useful date checks without calling a provider or reserving quota.
+
+        Eligibility is independent of the pause switch so a manual check can
+        still run while automatic checks are paused. Automatic callers must
+        honour ``enabled``; ``refresh(automatic=True)`` enforces it atomically.
+        """
+        current = _utc_now(now).timestamp()
+        status = self.status(current)
+        days = list(dict.fromkeys(days))
+        rows = {row['day']: row for row in status['searches']}
+        due, running, pending, checked, eligibility = [], [], [], [], []
+        covered = 0
+        global_due = max(current, status['blocked_until'], status['budget_due'], status['retry_after'])
+        for day in days:
+            row = rows.get(day)
+            eligible = current
+            fresh = False
+            if row:
+                if row['checked'] is not None:
+                    checked.append(row['checked'])
+                if row['state'] == 'running':
+                    eligible = row['lease_until'] or current
+                    if eligible > current:
+                        running.append(day)
+                elif row['checked'] is not None:
+                    eligible = row['checked'] + (TTL if row['state'] == 'complete' else ERROR_TTL)
+                    fresh = row['state'] == 'complete' and eligible > current
+            covered += int(fresh)
+            if not fresh:
+                pending.append(day)
+            eligible = max(eligible, global_due)
+            eligibility.append(eligible)
+            if eligible <= current:
+                due.append(day)
+        next_due = self._iso(min(eligibility)) if eligibility else None
+        if not status['enabled']:
+            state, message = 'paused', 'Automatic Ryanair checks are paused. Saved connections are still available.'
+        elif not days:
+            state, message = 'waiting', 'Waiting for a fresh AYCF scan with useful onward flights.'
+        elif status['blocked']:
+            state, message = 'blocked', 'Ryanair asked us to pause. Checks will resume automatically after the cooldown.'
+        elif status['usage'] >= LIMIT_24H:
+            state, message = 'limited', 'The free daily allowance is used. Checks will resume automatically when it resets.'
+        elif status['retry_after'] > current:
+            state, message = 'cooling', 'The last Ryanair check could not finish. All free checks will retry after a short pause.'
+        elif due:
+            state, message = 'due', 'Useful Manchester departure dates are ready for a free fare check.'
+        elif running:
+            state, message = 'running', 'Checking Ryanair fares in the background. Your connections will update when ready.'
+        elif pending:
+            state, message = 'cooling', 'The last Ryanair check could not finish. It will retry automatically after a short pause.'
+        else:
+            state, message = 'ready', 'Useful departure dates have been checked. New checks run automatically when due.'
+        return {'enabled':status['enabled'], 'state':state, 'message':message,
+                'due_dates':due, 'running':running, 'pending_dates':pending,
+                'checked_at':self._iso(max(checked)) if checked else None,
+                'next_due':next_due, 'checked_count':covered, 'total_count':len(days),
+                'usage':status['usage'], 'limit':LIMIT_24H, 'batch_limit':BATCH_LIMIT}
+
+    def refresh(self, day, now=None, fetcher=None, *, automatic=False):
         current = _utc_now(now)
         if not isinstance(day, str) or date.fromisoformat(day).isoformat() != day:
             raise ValueError('Choose a valid Manchester departure date.')
@@ -54,15 +136,20 @@ class FreeFareFeed:
         stamp, token, query = current.timestamp(), uuid.uuid4().hex, 'ryanair:MAN:' + day
         with self.store._connection() as db:
             db.execute('BEGIN IMMEDIATE')
+            settings = db.execute('SELECT * FROM free_fare_settings WHERE id=1').fetchone()
+            if automatic and not settings['enabled']:
+                return {'state':'paused', 'cached':True, 'message':'Automatic Ryanair checks are paused.'}
             row = db.execute('SELECT * FROM free_fare_searches WHERE day=?', (day,)).fetchone()
             if row and row['state'] == 'running' and (row['lease_until'] or 0) > stamp:
                 return {'state':'running', 'cached':True, 'message':'This free date check is already running.'}
-            if row and row['checked'] is not None and stamp - row['checked'] < (TTL if row['state'] == 'complete' else ERROR_TTL):
+            if row and row['state'] != 'running' and row['checked'] is not None and stamp - row['checked'] < (TTL if row['state'] == 'complete' else ERROR_TTL):
                 return {'state':row['state'], 'cached':True, 'message':row['message']}
-            blocked = db.execute('SELECT blocked_until FROM free_fare_settings WHERE id=1').fetchone()[0]
+            blocked = settings['blocked_until']
             count = db.execute('SELECT COUNT(*) FROM free_fare_requests WHERE reserved>?', (stamp-86400,)).fetchone()[0]
             if blocked > stamp or count >= LIMIT_24H:
                 return {'state':'blocked', 'cached':True, 'message':'Free Ryanair checks are cooling down or have reached the 12/day limit. Saved fares and SerpApi remain available.'}
+            if settings['retry_after'] > stamp:
+                return {'state':'cooling', 'cached':True, 'message':'The free Ryanair feed is taking a short pause after an unsuccessful check. Saved fares are unchanged.'}
             db.execute('DELETE FROM free_fare_requests WHERE reserved<?', (stamp-31*86400,))
             db.execute('INSERT INTO free_fare_requests VALUES(?)', (stamp,))
             db.execute('''INSERT INTO free_fare_searches(day,state,message,token,lease_until)
@@ -102,25 +189,27 @@ class FreeFareFeed:
                 for offer in offers:
                     self.store._put_offer(db, offer, query)
             if blocked:
-                db.execute('UPDATE free_fare_settings SET blocked_until=? WHERE id=1', (finished.timestamp()+TTL,))
+                db.execute('UPDATE free_fare_settings SET blocked_until=MAX(blocked_until,?) WHERE id=1', (finished.timestamp()+TTL,))
+            if state == 'error':
+                # A source failure must cool down every date, otherwise another
+                # tab or the next automatic batch can immediately retry it.
+                db.execute('UPDATE free_fare_settings SET retry_after=MAX(retry_after,?) WHERE id=1',
+                           (finished.timestamp()+ERROR_TTL,))
             db.execute('UPDATE free_fare_searches SET state=?,checked=?,message=?,token=NULL,lease_until=NULL,partial=? WHERE day=?',
                        (state,finished.timestamp(),message,int(partial),day))
         return {'state':state,'cached':False,'message':message,'offers':len(offers or []),'partial':partial}
 
     def check_dates(self, days, *, automatic=False, now=None, fetcher=None):
         checked = []
-        current = _utc_now(now)
-        statuses = {row['day']:row for row in self.status(current)['searches']}
-        def fresh(day):
-            row = statuses.get(day)
-            return bool(row and row['checked'] is not None and current.timestamp()-row['checked'] < (TTL if row['state']=='complete' else ERROR_TTL))
-        # Discover dates outside the first batch before revisiting fresh dates.
-        selected = sorted(dict.fromkeys(days), key=fresh)[:BATCH_LIMIT]
-        for day in selected:
-            if automatic and not self.status(now)['enabled']:
-                break
-            result = self.refresh(day, now=now, fetcher=fetcher)
+        plan = self.plan(days, now)
+        if automatic and not plan['enabled']:
+            return checked
+        requests = 0
+        # Cache hits and another worker's leases never consume a batch slot.
+        for day in plan['due_dates']:
+            result = self.refresh(day, now=now, fetcher=fetcher, automatic=automatic)
             checked.append({'date':day, **result})
-            if result['state'] in {'blocked','error'}:
+            requests += int(not result['cached'])
+            if result['state'] in {'blocked','error','paused','cooling'} or requests >= BATCH_LIMIT:
                 break
         return checked

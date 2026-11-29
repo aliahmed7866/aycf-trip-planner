@@ -104,7 +104,7 @@ def test_worker_missing_inputs_never_search_or_download(isolated, monkeypatch, m
         path = isolated['state'] / 'aycf.sqlite3'
         ScanCacheDB(str(path))
     result = feeder_refresh.run()
-    assert result['state'] == ('unconfigured' if missing == 'key' else 'waiting')
+    assert result['state'] == 'waiting'
     automatic.assert_not_called()
     assert not (isolated['cache'] / 'direct-data').exists()
 
@@ -228,27 +228,29 @@ def test_private_env_last_saved_key_wins_without_replacing_explicit_value(isolat
     assert os.environ['AYCF_SERPAPI_KEY'] == (inherited if explicit else updated)
 
 
-def test_keyless_background_checks_run_only_after_enabled(isolated, monkeypatch):
+def test_keyless_background_checks_start_without_setup_and_respect_pause(isolated, monkeypatch):
     from feeder_store import FeederStore
     from feeder_free_store import FreeFareFeed
     import feeder_ranking
     import feeder_automation
     db,ctx=saved_scan(isolated)
     monkeypatch.setenv('AYCF_TERMUX_DB_PATH',db.path)
-    store=FeederStore(Path(db.path).with_name('feeder_quotes.sqlite3'))
-    FreeFareFeed(store).set_enabled(True)
+    quotes=Path(db.path).with_name('feeder_quotes.sqlite3')
+    assert not quotes.exists()
     monkeypatch.setattr(feeder_ranking,'rank_feeder_targets',lambda *a,**kw:[{'date':'2026-11-30'}])
     calls=[]
     monkeypatch.setattr(FreeFareFeed,'check_dates',lambda self,days,**kw:calls.append((days,kw)) or [{'state':'complete'}])
     monkeypatch.setattr(feeder_automation,'run_auto_checks',lambda *a,**kw:pytest.fail('No SerpApi request without key'))
     assert feeder_refresh.run()['state']=='complete'
     assert calls==[(['2026-11-30'],{'automatic':True})]
-    FreeFareFeed(store).set_enabled(False)
-    assert feeder_refresh.run()['state']=='unconfigured'
+    assert quotes.exists()
+    FreeFareFeed(FeederStore(quotes)).set_enabled(False)
+    assert feeder_refresh.run()['state']=='paused'
     assert len(calls)==1
 
 
-def test_keyless_background_failure_is_reported_as_failure(isolated, monkeypatch):
+@pytest.mark.parametrize('state', ['error', 'blocked', 'paused'])
+def test_keyless_background_failure_or_pause_is_reported(isolated, monkeypatch, state):
     from feeder_store import FeederStore
     from feeder_free_store import FreeFareFeed
     import feeder_ranking
@@ -256,6 +258,64 @@ def test_keyless_background_failure_is_reported_as_failure(isolated, monkeypatch
     monkeypatch.setenv('AYCF_TERMUX_DB_PATH',db.path)
     FreeFareFeed(FeederStore(Path(db.path).with_name('feeder_quotes.sqlite3'))).set_enabled(True)
     monkeypatch.setattr(feeder_ranking,'rank_feeder_targets',lambda *a,**kw:[{'date':'2026-11-30'}])
-    monkeypatch.setattr(FreeFareFeed,'check_dates',lambda *a,**kw:[{'state':'error','message':'Source unavailable'}])
+    monkeypatch.setattr(FreeFareFeed,'check_dates',lambda *a,**kw:[{'state':state,'message':'Free source stopped'}])
     result=feeder_refresh.run()
-    assert result['state']=='error' and result['message']=='Source unavailable'
+    assert result['state']==state and result['message']=='Free source stopped'
+
+
+@pytest.mark.parametrize('scan_lock_owned', [False, True])
+def test_worker_switched_off_never_opens_scan_or_fare_state(isolated, monkeypatch, scan_lock_owned):
+    (isolated['state'] / 'planner.down').touch()
+    context = Mock(side_effect=AssertionError('A switched-off planner must stay idle'))
+    monkeypatch.setattr(feeder_refresh, 'local_scope_context', context)
+    result = feeder_refresh.run(scan_lock_owned=scan_lock_owned)
+    assert result['state'] == 'paused'
+    context.assert_not_called()
+    assert not (isolated['state'] / 'feeder_quotes.sqlite3').exists()
+
+
+def test_keyless_cached_worker_reports_next_check_without_more_requests(isolated, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    import feeder_ranking
+    import feeder_free_store
+    from feeder_store import FeederStore
+    from feeder_free_store import FreeFareFeed
+    db, _ = saved_scan(isolated)
+    monkeypatch.setenv('AYCF_TERMUX_DB_PATH', db.path)
+    now = datetime(2026, 11, 29, tzinfo=timezone.utc)
+    utc_now = feeder_free_store._utc_now
+    monkeypatch.setattr(feeder_free_store, '_utc_now', lambda value=None: utc_now(now if value is None else value))
+    day = (now.date() + timedelta(days=1)).isoformat()
+    monkeypatch.setattr(feeder_ranking, 'rank_feeder_targets', lambda *a, **kw: [{'date': day}])
+    feed = FreeFareFeed(FeederStore(Path(db.path).with_name('feeder_quotes.sqlite3')))
+    feed.refresh(day, now=now, fetcher=lambda *a, **kw: {'offers': []})
+    result = feeder_refresh.run()
+    assert result['state'] == 'ready'
+    assert result['free_checks'] == []
+    assert result['next_due'] == (now + timedelta(hours=6)).isoformat()
+    assert feed.status(now)['usage'] == 1
+
+
+def test_keyless_worker_reports_retry_during_source_cooldown(isolated, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    import feeder_ranking
+    import feeder_free_store
+    from feeder_ryanair import FreeFeedError
+    from feeder_store import FeederStore
+    from feeder_free_store import FreeFareFeed
+    db, _ = saved_scan(isolated)
+    monkeypatch.setenv('AYCF_TERMUX_DB_PATH', db.path)
+    now = datetime(2026, 11, 29, tzinfo=timezone.utc)
+    utc_now = feeder_free_store._utc_now
+    monkeypatch.setattr(feeder_free_store, '_utc_now', lambda value=None: utc_now(now if value is None else value))
+    day = (now.date() + timedelta(days=1)).isoformat()
+    monkeypatch.setattr(feeder_ranking, 'rank_feeder_targets', lambda *a, **kw: [{'date': day}])
+    feed = FreeFareFeed(FeederStore(Path(db.path).with_name('feeder_quotes.sqlite3')))
+    def blocked(*args, **kwargs):
+        raise FreeFeedError('blocked')
+    feed.refresh(day, now=now, fetcher=blocked)
+    result = feeder_refresh.run()
+    assert result['state'] == 'blocked'
+    assert result['free_checks'] == []
+    assert result['next_due'] == (now + timedelta(hours=6)).isoformat()
+    assert feed.status(now)['usage'] == 1

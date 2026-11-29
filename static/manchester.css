@@ -44,3 +44,10 @@
 #trip-preferences > summary {cursor:pointer;font-weight:600;}
 #trip-preferences > summary > span {display:block;font-size:.875rem;color:var(--muted);font-weight:400;margin-top:.4rem;}
 .manchester-check + .manchester-small {margin-bottom:1rem!important;}
+.manchester-auto-copy {min-width:0;flex:1;}
+.manchester-auto-copy h2 {font-size:1.15rem;margin:.75rem 0 .5rem;}
+.manchester-auto-controls {display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;}
+.manchester-auto-controls .btn {white-space:normal;min-height:2.75rem;}
+#ryanair-status {scroll-margin-top:6rem;}
+#ryanair-status + script + p {margin-bottom:1rem!important;}
+@media(max-width:760px){.manchester-auto-controls form{flex:1;min-width:8rem;}.manchester-auto-controls .btn{height:100%;}}
