@@ -24,72 +24,48 @@ Read the [research and implementation notes](docs/FREE_TECH_ENHANCEMENTS.md).
 
 ## Manchester connections
 
-Open **More → Manchester connections** to combine a Ryanair/easyJet flight
-from MAN costing **less than £40 per adult** with up to two onward AYCF flights
-to Egypt, Saudi Arabia, Georgia or Armenia. These are outbound, separate-ticket
-opportunities; return flights and baggage/stopover costs need their own checks.
-Only exact-airport connections with recent saved availability are matched.
+Open **More → Manchester connections** to find a Ryanair/easyJet flight from
+Manchester for **less than £40 per adult**, followed by up to two AYCF flights
+to Egypt, Saudi Arabia, Georgia or Armenia. The rebuilt planner puts complete
+journeys first, with exact airport/time matching, transfer windows, overnight
+labels and sorting by fare, whole-journey duration or departure.
 
-The page works with manually checked fares. Optional Google Flights searches
-use a free SerpApi account: add `export AYCF_SERPAPI_KEY='your-own-free-key'` to
-the existing `$HOME/.config/aycf/env` (or your `AYCF_CONFIG_DIR` environment file)
-and restart AYCF through the Hub. Keep the key private and use the free plan;
-this integration never upgrades an account or purchases credits. Hosting users
-can set the same environment variable in their service configuration.
+**Check free Ryanair fares** works without a key. It reads Ryanair's unofficial
+indicative fare finder for up to three useful departure days and shares the
+results across hubs. This feed returns selected cheapest flights, so missing
+matches are not proof that a route is unavailable. Checks are cached for six
+hours, capped at 12 per rolling day, and stop on source blocking or rate limits.
+Enable **free background checks** under **Data sources** if desired; they reuse
+the existing Termux supervisor. They are off by default.
 
-Automatic checks are enabled once your key is configured. The existing Termux
-supervisor checks whether a batch is due on its approximately 15-minute wakes,
-and a completed or usable partial scan also triggers a due check. Each batch
-checks up to two useful hub/date pairs, with at least six hours between batches.
-Automatic requests are capped at six per rolling 24 hours, within the shared
-limits of eight attempts per 24 hours and 220 per 31 days. This leaves room for
-manual **Check fares** requests. No new Android schedule or always-running web
-thread is required. Android can delay scheduled wakes.
+Your existing **SerpApi connection and key are retained** for broader Ryanair and
+easyJet coverage. The existing one-hour manual cache, 8/day and 220/31-day shared
+budgets remain in force. SerpApi background checks retain their independent
+pause/resume switch, two useful hub/date searches per six-hour batch, and a six
+automatic requests/day cap. Opening the page or applying preferences makes no
+provider calls. The app never buys credits or upgrades a plan.
 
-The automatic shortlist uses only current, recently verified AYCF connections
-to the four target countries. Direct Wizz legs, repeated recent availability,
-and hubs serving more target countries get priority. A stable-history label
-requires at least three distinct positive observation days and availability on
-at least 60% of checked days for each leg, using recent 30–60 day exact-airport
-history. Repeated scans/reused cache rows do not add observation days; grouped
-city evidence cannot establish a physical-airport success rate. With limited
-history, useful current connections remain eligible but are labelled accordingly.
-This measures route recurrence, not an on-time record or guaranteed connection.
-When available, one slot in each batch explores an unchecked hub/date so repeated
-refreshes of the highest-ranked hubs do not consume the whole allowance.
+If you have not configured SerpApi, the free Ryanair feed and manual entry still
+work. To add SerpApi, put `export AYCF_SERPAPI_KEY='your-own-free-key'` in the
+existing `$HOME/.config/aycf/env` (or your `AYCF_CONFIG_DIR` environment file),
+then restart AYCF. **Data sources → SerpApi → Test SerpApi connection** checks the
+loaded key and account allowance without spending a flight-search credit or
+showing the key. No credential migration or re-entry is needed for existing users.
 
-Pause/resume background checks on **Manchester connections**, where the last
-batch, next eligible time and selection reasons are visible. Opening/filtering
-the page never makes fare requests. Manual responses are cached for an hour;
-automatic checks wait six hours before retrying positive/error checks and a day
-before repeating an empty result. Provider errors stop the batch and preserve
-saved quotes. Pausing does not reset usage or cooldowns. Other uses of the same
-SerpApi account consume its shared allowance too. Live provider access requires
-your key and has not been verified by the fixture tests.
+Missing-fare hub cards show the local arrival window a Manchester flight must
+meet, with an external search link and an optional SerpApi check. You can also
+save a fare you have checked yourself. The planner keeps provider observations
+in `feeder_quotes.sqlite3`, separate from Wizz scan data; it accepts only exact
+airport matches and recent observations. Fares older than six hours and AYCF
+records older than 24 hours cannot form priced connections.
 
-If a fare check fails, use **Check the useful hubs → Test SerpApi connection**
-on the same page. This checks the key loaded by the running app and reports the
-remaining account searches through SerpApi's [free Account API](https://serpapi.com/account-api),
-without using a flight-search credit. It never shows the key or account email.
-Restart AYCF after changing the environment file. A successful account check
-does not guarantee flight results for a particular route/date.
+These are outbound separate-ticket opportunities. Recheck fares and every AYCF
+seat before buying. AYCF fees, bags, hotels, ground travel and the return journey
+are separate; no protected connection is implied. History guides useful checks
+but cannot create availability or guarantee a connection.
 
-Fare errors distinguish rejected keys, account access, quota/rate limits,
-connection timeouts and provider failures. Saved quotes survive failed checks;
-manual retries have a five-minute cooldown, while automatic retries retain their
-six-hour schedule. A completed search with no matching fares is an empty result,
-not a failed request or proof that the route has no flights. Flight requests
-allow 10 seconds to connect and 45 seconds to read a response, without retries.
-
-Cash quotes live in `feeder_quotes.sqlite3` beside the existing AYCF database.
-They never become Wizz availability or change scan statistics. Quotes older
-than six hours and AYCF records older than 24 hours are omitted from matching;
-advanced deployments may configure `AYCF_FEEDER_FARE_MAX_AGE_HOURS` and
-`AYCF_FEEDER_WIZZ_MAX_AGE_HOURS`. Recheck both airlines before buying: a cheap
-feeder does not reserve the onward AYCF seat.
-
-See [free-data research and limitations](docs/FREE_FLIGHT_DATA_RESEARCH.md) for
-Google's official API, scraping, Ryanair/easyJet sources and provider comparisons.
+See [the updated free-data research and live validation](docs/FREE_FLIGHT_DATA_RESEARCH.md)
+for Ryanair's free feed, Google Flights scrapers, easyJet, SerpApi and limitations.
 
 ## Scan exclusions
 

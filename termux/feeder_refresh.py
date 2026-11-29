@@ -39,15 +39,22 @@ def run(*, scan_lock_owned=False, expected_run_id=None):
     from termux.env_loader import load_termux_env
     load_termux_env()
     key = os.environ.get('AYCF_SERPAPI_KEY', '').strip()
-    if not key:
-        return {'state': 'unconfigured', 'message': 'Automatic fare checks need AYCF_SERPAPI_KEY.'}
     state = Path(os.environ.get('AYCF_STATE_DIR', str(Path.home() / '.local/share/aycf')))
     path = Path(os.environ.get('AYCF_TERMUX_DB_PATH', str(state / 'aycf.sqlite3'))).expanduser()
+    from feeder_free_store import FreeFareFeed
+    from feeder_store import FeederStore
+    if not key:
+        quotes = path.with_name('feeder_quotes.sqlite3')
+        try:
+            enabled = quotes.is_file() and FreeFareFeed(FeederStore(quotes)).status()['enabled']
+        except Exception:
+            return {'state':'error', 'message':'Free fare settings could not be read. Saved fares are unchanged.'}
+        if not enabled:
+            return {'state':'unconfigured', 'message':'Enable free Ryanair background checks in Manchester connections, or configure SerpApi.'}
     if not path.is_file():
         return {'state': 'waiting', 'message': 'Waiting for saved AYCF availability.'}
     from cache_db import ScanCacheDB
     from feeder_automation import run_auto_checks
-    from feeder_store import FeederStore
     from feeder_trips import feeder_opportunities
     from termux.run_state import process_lock
 
@@ -58,7 +65,21 @@ def run(*, scan_lock_owned=False, expected_run_id=None):
             return {'state': 'waiting', 'message': 'Waiting for a scan matching the current route settings.'}
         report = feeder_opportunities(db, ctx['run_id'], ctx['scope'], limit=None)
         store = FeederStore(path.with_name('feeder_quotes.sqlite3'))
-        return run_auto_checks(store, report, key)
+        free = FreeFareFeed(store)
+        free_results = []
+        if free.status()['enabled']:
+            from feeder_ranking import rank_feeder_targets
+            targets = rank_feeder_targets(report)
+            free_results = free.check_dates([target['date'] for target in targets], automatic=True)
+        if not key:
+            failure = next((item for item in free_results if item['state'] in {'error','blocked'}), None)
+            return {'state':failure['state'] if failure else ('complete' if free_results else 'waiting'),
+                    'message':failure['message'] if failure else 'Free Ryanair batch checked; no SerpApi key required.',
+                    'free_checks':free_results}
+        result = run_auto_checks(store, report, key)
+        if free_results:
+            result['free_checks'] = free_results
+        return result
 
     try:
         if scan_lock_owned:

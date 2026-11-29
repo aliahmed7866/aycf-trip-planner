@@ -1,0 +1,46 @@
+.manchester-header {display:flex;align-items:center;justify-content:space-between;gap:2rem;margin:1.5rem 0;}
+.manchester-header h1 {font-size:clamp(2rem,4.6vw,3.8rem);line-height:1.08;letter-spacing:-.045em;font-weight:750;margin:.6rem 0 1rem;}
+.manchester-header p {max-width:43rem;}
+.manchester-mark {display:flex;align-items:center;gap:1rem;color:#c4b5fd;font-weight:700;letter-spacing:.1em;padding:2rem;}
+.manchester-route-line {width:4rem;border-top:1px dashed #a892e8;}
+.manchester-sections {display:flex;flex-wrap:wrap;gap:1.2rem;margin-bottom:1.5rem;font-size:.9rem;}
+.manchester-search,.manchester-trip,.manchester-hub,.manchester-source,.manchester-manual {padding:1.5rem;}
+.manchester-heading {display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.75rem;margin-bottom:1rem;}
+.manchester-heading h2 {font-size:1.5rem;margin:0;}.manchester-heading h3 {font-size:1.2rem;margin:0;}
+.manchester-filters,.manchester-option-grid {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem;}
+.manchester-filters label,.manchester-option-grid label {display:block;font-size:.9rem;font-weight:600;margin-bottom:.5rem;}
+.manchester-filters .form-select {font-size:1rem;min-height:3rem;}
+.manchester-options {grid-column:1/2;align-self:center;}.manchester-options[open] {grid-column:1/-1;}
+.manchester-options summary {cursor:pointer;min-height:2.5rem;display:flex;align-items:center;}
+.manchester-options[open] .manchester-option-grid {padding:1rem 0;}.manchester-apply {justify-self:end;}
+.manchester-check {display:flex;align-items:center;justify-content:space-between;gap:1.5rem;background:rgba(166,139,250,.08);border:1px solid rgba(166,139,250,.22);border-radius:1rem;padding:1.25rem;margin:1.25rem 0 .75rem;}
+.manchester-check p {font-size:.9rem;max-width:36rem;color:var(--muted);margin:.4rem 0 0;}.manchester-check form {flex-shrink:0;}
+.manchester-small {font-size:.875rem;line-height:1.6;}
+.manchester-stats {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem;border-bottom:1px solid var(--line-strong);padding:1.5rem 0;margin-bottom:2rem;}
+.manchester-stats>div {min-width:0;overflow-wrap:anywhere;}
+.manchester-stats strong {font-size:1.6rem;display:block;}.manchester-stats span {font-size:.875rem;color:var(--muted);display:block;}
+.manchester-section {margin:2rem 0;scroll-margin-top:6rem;}.manchester-results {display:grid;gap:1.25rem;}
+.manchester-trip-title {display:flex;justify-content:space-between;gap:1rem;}.manchester-trip-title h3 {font-size:1.6rem;margin:.4rem 0;}.manchester-trip-title p {margin:0;}
+.manchester-price {text-align:right;flex-shrink:0;}.manchester-price strong {font-size:1.9rem;display:block;color:#d8ccff;}.manchester-price span,.manchester-price small {display:block;font-size:.875rem;}
+.manchester-trip-facts {display:flex;flex-wrap:wrap;gap:.5rem;margin:1.25rem 0;}.manchester-trip-facts span {padding:.35rem .65rem;background:#171e2c;border-radius:.5rem;font-size:.875rem;}.manchester-trip-facts .overnight {color:#f2ce83;}
+.manchester-timeline {padding:0;list-style:none;display:grid;gap:.8rem;}.manchester-timeline li {border-left:2px solid #8e75d5;padding:.8rem 1rem;background:rgba(17,24,39,.6);border-radius:0 .75rem .75rem 0;}
+.manchester-timeline h4 {font-size:1.05rem;margin:.65rem 0;}.manchester-timeline p {margin:.25rem 0;}.manchester-timeline .manchester-transfer {border-left:2px dashed var(--line-strong);background:none;padding:.25rem 1rem;}.manchester-transfer p {font-size:.875rem;color:var(--muted);}
+.manchester-flight-label {display:flex;justify-content:space-between;gap:1rem;}.manchester-evidence {margin:1rem 0;font-size:.875rem;color:var(--muted);}.manchester-evidence p {margin-top:.7rem;}
+.manchester-actions {display:flex;flex-wrap:wrap;gap:.6rem;align-items:center;}.manchester-empty {padding:2rem;}.manchester-empty h3 {margin:.6rem 0;}
+.manchester-hubs,.manchester-source-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem;}.manchester-hub,.manchester-trip {min-width:0;overflow-wrap:anywhere;}
+.manchester-windows {padding:0;list-style:none;}.manchester-windows li {padding:1rem 0;border-bottom:1px solid var(--line-strong);}.manchester-windows span,.manchester-windows small {display:block;}
+.manchester-source {align-self:start;}.manchester-source>summary {cursor:pointer;}.manchester-source>summary span {display:block;color:var(--muted);font-size:.875rem;margin-top:.5rem;}.manchester-source>div {padding-top:1rem;font-size:.9rem;}
+.manchester-manual {margin-bottom:1rem;}.manchester-observation {display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:1rem;border-top:1px solid var(--line-strong);padding:1rem 0;}.manchester-observation p {margin:.5rem 0 0;}
+.manchester-actions .btn {white-space:normal;}.manchester-search button:disabled {opacity:.55;}[data-fare-check] [role=status] {font-size:.875rem;max-width:22rem;margin-top:.5rem;}
+@media(min-width:1100px){.manchester-results {grid-template-columns:repeat(2,minmax(0,1fr));}.manchester-empty {grid-column:1/-1;}}
+@media(max-width:760px){.manchester-mark{display:none;}.manchester-filters,.manchester-option-grid {grid-template-columns:1fr;}.manchester-options,.manchester-options[open]{grid-column:auto;}.manchester-apply{justify-self:stretch;}.manchester-check{flex-direction:column;align-items:stretch;gap:1rem;}.manchester-check button{width:100%;}.manchester-search,.manchester-trip,.manchester-hub,.manchester-source,.manchester-manual{padding:1rem;}.manchester-hubs,.manchester-source-grid{grid-template-columns:1fr;}.manchester-stats{gap:.6rem;}.manchester-stats strong{font-size:1.2rem;}.manchester-trip-title{flex-wrap:wrap;}.manchester-price{text-align:left;}.manchester-section{scroll-margin-top:5rem;}.manchester-observation div{min-width:0;overflow-wrap:anywhere;}}
+
+.manchester-filters {grid-template-columns:repeat(2,minmax(0,1fr));}
+.manchester-leg-times {display:flex;flex-wrap:wrap;gap:.7rem 1.5rem;margin:.7rem 0;}
+.manchester-leg-times span {display:block;font-size:.875rem;color:var(--muted);}
+.manchester-leg-times strong {font-size:.95rem;font-weight:500;}
+@media(max-width:760px){.manchester-filters{grid-template-columns:1fr;}.manchester-options{grid-column:auto;}}
+
+#trip-preferences > summary {cursor:pointer;font-weight:600;}
+#trip-preferences > summary > span {display:block;font-size:.875rem;color:var(--muted);font-weight:400;margin-top:.4rem;}
+.manchester-check + .manchester-small {margin-bottom:1rem!important;}

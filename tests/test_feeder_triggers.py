@@ -226,3 +226,36 @@ def test_private_env_last_saved_key_wins_without_replacing_explicit_value(isolat
         monkeypatch.setenv('AYCF_SERPAPI_KEY', inherited)
     load_termux_env()
     assert os.environ['AYCF_SERPAPI_KEY'] == (inherited if explicit else updated)
+
+
+def test_keyless_background_checks_run_only_after_enabled(isolated, monkeypatch):
+    from feeder_store import FeederStore
+    from feeder_free_store import FreeFareFeed
+    import feeder_ranking
+    import feeder_automation
+    db,ctx=saved_scan(isolated)
+    monkeypatch.setenv('AYCF_TERMUX_DB_PATH',db.path)
+    store=FeederStore(Path(db.path).with_name('feeder_quotes.sqlite3'))
+    FreeFareFeed(store).set_enabled(True)
+    monkeypatch.setattr(feeder_ranking,'rank_feeder_targets',lambda *a,**kw:[{'date':'2026-11-30'}])
+    calls=[]
+    monkeypatch.setattr(FreeFareFeed,'check_dates',lambda self,days,**kw:calls.append((days,kw)) or [{'state':'complete'}])
+    monkeypatch.setattr(feeder_automation,'run_auto_checks',lambda *a,**kw:pytest.fail('No SerpApi request without key'))
+    assert feeder_refresh.run()['state']=='complete'
+    assert calls==[(['2026-11-30'],{'automatic':True})]
+    FreeFareFeed(store).set_enabled(False)
+    assert feeder_refresh.run()['state']=='unconfigured'
+    assert len(calls)==1
+
+
+def test_keyless_background_failure_is_reported_as_failure(isolated, monkeypatch):
+    from feeder_store import FeederStore
+    from feeder_free_store import FreeFareFeed
+    import feeder_ranking
+    db,ctx=saved_scan(isolated)
+    monkeypatch.setenv('AYCF_TERMUX_DB_PATH',db.path)
+    FreeFareFeed(FeederStore(Path(db.path).with_name('feeder_quotes.sqlite3'))).set_enabled(True)
+    monkeypatch.setattr(feeder_ranking,'rank_feeder_targets',lambda *a,**kw:[{'date':'2026-11-30'}])
+    monkeypatch.setattr(FreeFareFeed,'check_dates',lambda *a,**kw:[{'state':'error','message':'Source unavailable'}])
+    result=feeder_refresh.run()
+    assert result['state']=='error' and result['message']=='Source unavailable'
