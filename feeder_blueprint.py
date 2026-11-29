@@ -1,10 +1,12 @@
 """Manchester cash feeders, isolated from Wizz scans and their availability."""
+import hashlib
+import json
 import os
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlencode
 
-from flask import Blueprint, flash, redirect, render_template, request, url_for
+from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
 
 from feeder_account import check_serpapi_account
 from feeder_provider import ProviderError
@@ -36,8 +38,7 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
         except (ValueError, TypeError):
             return str(value)
 
-    @bp.route('/feeder-trips', methods=['GET', 'POST'])
-    def page():
+    def page_context():
         values = {name: request.args.get(name, default) for name, default in {
             'country': '', 'min_transfer': '180', 'max_layover': '1440', 'wizz_legs': '2', 'sort':'price', 'leave_on':'',
         }.items()}
@@ -72,6 +73,42 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
         all_days = sorted({target['date'] for target in target_items})
         targets = {(target['hub'], target['date']):target for target in target_items
                    if not values['leave_on'] or target['date'] == values['leave_on']}
+        return values, errors, report, all_days, targets
+
+    def useful_days(targets):
+        return list(dict.fromkeys(target['date'] for target in targets.values()))
+
+    def free_plan(report, targets, matches=None):
+        plan = free_feed.plan(useful_days(targets))
+        if matches is None:
+            matches = match_feeders(report, store.list_offers(),
+                                   min_transfer_minutes=report['min_transfer_minutes'],
+                                   max_layover_minutes=report['max_layover_minutes'])
+        # A new AYCF scan or an expired quote can change journeys even while
+        # the Ryanair date cache stays fresh. Poll the actual matching snapshot.
+        snapshot = json.dumps([report, matches], sort_keys=True, separators=(',', ':'))
+        plan['revision'] = hashlib.sha256(snapshot.encode()).hexdigest()[:24]
+        return plan
+
+    @bp.route('/feeder-trips/ryanair', methods=['GET', 'POST'])
+    def ryanair():
+        # Status reads never call an airline. Automatic work requires the same
+        # session and CSRF token as the ordinary forms; dates come from AYCF.
+        if request.method == 'POST' and not csrf_ok():
+            return jsonify(message='Your session expired. Refresh this page to continue.'), 400
+        _, errors, report, _, targets = page_context()
+        if errors:
+            return jsonify(message=errors[0]), 400
+        days = useful_days(targets)
+        results = free_feed.check_dates(days, automatic=True) if request.method == 'POST' else []
+        response = jsonify(plan=free_plan(report, targets),
+                           changed=any(not item.get('cached', True) for item in results))
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+
+    @bp.route('/feeder-trips', methods=['GET', 'POST'])
+    def page():
+        values, errors, report, all_days, targets = page_context()
         api_key = os.environ.get('AYCF_SERPAPI_KEY', '').strip()
         if request.method == 'POST':
             if not csrf_ok():
@@ -81,15 +118,17 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
                 if action in {'free_pause','free_resume'}:
                     free_feed.set_enabled(action == 'free_resume')
                     flash('Automatic free Ryanair checks enabled.' if action == 'free_resume' else 'Automatic free Ryanair checks paused.', 'info')
-                    return redirect(url_for('feeders.page', **values) + '#data-sources')
+                    return redirect(url_for('feeders.page', **values) + '#ryanair-status')
                 elif action == 'refresh_free':
-                    days = list(dict.fromkeys(target['date'] for target in targets.values()))
+                    days = useful_days(targets)
                     if not days:
                         errors.append('Run an AYCF scan with onward flights before checking Manchester fares.')
                     else:
                         results = free_feed.check_dates(days)
+                        if not results:
+                            flash(free_feed.plan(days)['message'], 'info')
                         for result in results:
-                            flash(result['message'], 'warning' if result['state'] in {'error','blocked'} else 'info')
+                            flash(result['message'], 'warning' if result['state'] in {'error','blocked','cooling'} else 'info')
                         return redirect(url_for('feeders.page', **values))
                 elif action == 'test_connection':
                     try:
@@ -151,6 +190,7 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
             offer['departure_local'] = datetime.fromisoformat(offer['departure']).astimezone(UK_ZONE).isoformat()
         matches = match_feeders(report, offers, min_transfer_minutes=int(values['min_transfer']),
                                max_layover_minutes=int(values['max_layover']))
+        current_free_plan = free_plan(report, targets, matches)
         for trip in matches:
             offer = trip['feeder']
             offer['departure_local'] = datetime.fromisoformat(offer['departure']).astimezone(UK_ZONE).isoformat()
@@ -171,6 +211,7 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
                                page_number=page_number, page_count=page_count,
                                hubs=hubs, countries=DEFAULT_COUNTRIES, connected=bool(api_key),
                                offers=offers, usage=store.usage(), automation=automation_status(store),
-                               free_feed=free_feed.status(), all_days=all_days, target_count=len(target_items)), (400 if errors else 200)
+                               free_feed=free_feed.status(), free_plan=current_free_plan,
+                               all_days=all_days, target_count=len(target_items)), (400 if errors else 200)
 
     return bp

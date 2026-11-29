@@ -14,12 +14,15 @@ easyJet. Existing SerpApi credentials, request reservations, automation settings
 and observations are preserved. No additional package, account, API key, paid
 proxy or hosted scraping service is introduced.
 
-The rebuilt screen leads with the free check and complete journeys. Preferences,
+The rebuilt screen leads with automatic free-fare status and complete journeys.
+Saved results appear immediately; due Ryanair checks run in the background while
+the page is visible and update the results without a full-page reload. Preferences,
 provider settings and saved observations are expandable. Results show the cash
 fare separately from AYCF fees, each flight's airport-local times, transfer time,
 whole-journey duration and overnight transfers. Missing-fare cards explain the
 exact hub arrival windows. Country/date filters and price/duration/departure
-sorting work on saved data without making provider calls.
+sorting use saved data; any due free check is a separate CSRF-protected POST.
+Page and status GET requests never contact a fare provider.
 
 ## Sources examined
 
@@ -55,11 +58,14 @@ freshness and actual connection buffers before showing a priced journey.
 
 ## Collection and storage
 
-- The free action queries up to three useful Manchester departure dates per
-  click, sharing each day's result across hubs and destination filters.
+- Automatic checks query up to three due Manchester departure dates per batch,
+  sharing each day's result across hubs and destination filters. Fresh dates,
+  dates already being checked and dates in cooldown do not use a batch slot.
+  The manual fallback uses the same cache and request allowance.
 - The local free-feed limit is **12 requests per rolling 24 hours**, counting
   failures too. Successful date checks are cached for six hours. Ordinary errors
-  wait 15 minutes; HTTP 403/429 pauses the entire free source for six hours.
+  pause the entire free source for 15 minutes; HTTP 403/429 pauses it for six
+  hours. This shared cooldown also covers other dates, tabs and manual checks.
 - Request reservations and per-date leases are committed before I/O. Parallel
   workers cannot duplicate the same check. Expired leases can be recovered;
   an older worker cannot overwrite a newer result.
@@ -70,13 +76,23 @@ freshness and actual connection buffers before showing a priced journey.
   previous quotes. Partial pages retain absent observations with their original
   timestamps; no arbitrary next-page URL is fetched. SerpApi and manual entries
   are unaffected.
-- Free background checks are **off until enabled** in Data sources. They reuse
-  the existing Termux supervisor and post-scan hook, with the same cache and
-  limits. No new daemon or Android schedule is installed. SerpApi background
-  settings remain independent.
-- Fresh dates beyond the first batch are prioritised on subsequent checks.
-  Identical journey quotes are deduplicated by latest received observation so
-  an older, cheaper quote does not take precedence in the displayed shortlist.
+- Free checks are **automatic by default**. A one-time migration activates them
+  when upgrading from the initial default-off release; subsequent explicit pauses
+  survive restarts and future initialization. Pause/resume and a manual fallback
+  remain available in Manchester connections.
+- Background checks reuse the existing Termux supervisor and post-scan hook.
+  The visible Manchester page can also request due checks and update results
+  without reloading. Both paths share reservations, cache and limits; no new
+  daemon, Android schedule or paid service is installed. SerpApi background
+  settings remain independent. Android must allow Termux to run; force-stopping
+  Termux prevents scheduled checks until it is reopened.
+- Status is calculated from saved data and reports cache coverage, checks in
+  progress, the latest completion and next eligible check. New dates outside a
+  completed batch remain eligible for a later batch. Changes to the onward AYCF
+  snapshot and expired quotes refresh the visible journeys even while the
+  Ryanair date cache is fresh. Identical journey quotes are deduplicated by
+  latest received observation so an older, cheaper quote
+  does not take precedence in the displayed shortlist.
 
 The new `free_fare_*` tables are additive in the existing `feeder_quotes.sqlite3`.
 Cash observations never enter Wizz's availability cache. The existing six-hour
@@ -87,7 +103,8 @@ substitute for exact airports, and ambiguous daylight-saving clocks are rejected
 
 Tests cover live-response-shaped payloads, GBP enforcement, exact dates/airports,
 DST, cache timestamps, blocking, failures, partial pages, duplicate reservations,
-quota isolation, source-specific replacement, optional keyless background checks,
+quota isolation, source-specific replacement, default-on keyless background
+checks, one-time upgrade activation, persistent pauses, due-date scheduling,
 CSRF, date filtering, sorting, preserved key privacy and mobile browser flows.
 Automated regression tests use fixtures and loopback servers, never live airline
 accounts. The separate live smoke check above is explicitly distinguished from

@@ -41,41 +41,44 @@ def run(*, scan_lock_owned=False, expected_run_id=None):
     key = os.environ.get('AYCF_SERPAPI_KEY', '').strip()
     state = Path(os.environ.get('AYCF_STATE_DIR', str(Path.home() / '.local/share/aycf')))
     path = Path(os.environ.get('AYCF_TERMUX_DB_PATH', str(state / 'aycf.sqlite3'))).expanduser()
-    from feeder_free_store import FreeFareFeed
-    from feeder_store import FeederStore
-    if not key:
-        quotes = path.with_name('feeder_quotes.sqlite3')
-        try:
-            enabled = quotes.is_file() and FreeFareFeed(FeederStore(quotes)).status()['enabled']
-        except Exception:
-            return {'state':'error', 'message':'Free fare settings could not be read. Saved fares are unchanged.'}
-        if not enabled:
-            return {'state':'unconfigured', 'message':'Enable free Ryanair background checks in Manchester connections, or configure SerpApi.'}
+    def switched_off():
+        return (state / 'planner.down').exists()
+
+    if switched_off():
+        return {'state': 'paused', 'message': 'AYCF is switched off. Fare checks are paused.'}
     if not path.is_file():
         return {'state': 'waiting', 'message': 'Waiting for saved AYCF availability.'}
     from cache_db import ScanCacheDB
     from feeder_automation import run_auto_checks
+    from feeder_free_store import FreeFareFeed
+    from feeder_store import FeederStore
     from feeder_trips import feeder_opportunities
     from termux.run_state import process_lock
 
     def check():
+        # The switch can change while this worker is acquiring the scan lock.
+        if switched_off():
+            return {'state': 'paused', 'message': 'AYCF is switched off. Fare checks are paused.'}
         db = ScanCacheDB(str(path))
         ctx = local_scope_context(db)
         if not ctx or (expected_run_id and ctx['run_id'] != expected_run_id):
             return {'state': 'waiting', 'message': 'Waiting for a scan matching the current route settings.'}
         report = feeder_opportunities(db, ctx['run_id'], ctx['scope'], limit=None)
         store = FeederStore(path.with_name('feeder_quotes.sqlite3'))
+        # First use initializes the free source automatically; visiting the
+        # Manchester page or configuring a SerpApi key is not a prerequisite.
         free = FreeFareFeed(store)
-        free_results = []
-        if free.status()['enabled']:
-            from feeder_ranking import rank_feeder_targets
-            targets = rank_feeder_targets(report)
-            free_results = free.check_dates([target['date'] for target in targets], automatic=True)
+        from feeder_ranking import rank_feeder_targets
+        days = [target['date'] for target in rank_feeder_targets(report)]
+        free_results = free.check_dates(days, automatic=True) if free.status()['enabled'] else []
         if not key:
-            failure = next((item for item in free_results if item['state'] in {'error','blocked'}), None)
-            return {'state':failure['state'] if failure else ('complete' if free_results else 'waiting'),
-                    'message':failure['message'] if failure else 'Free Ryanair batch checked; no SerpApi key required.',
-                    'free_checks':free_results}
+            failure = next((item for item in free_results if item['state'] in {'error','blocked','paused'}), None)
+            plan = free.plan(days)
+            completed = any(item['state'] == 'complete' for item in free_results)
+            return {'state': failure['state'] if failure else ('complete' if completed else plan['state']),
+                    'message': failure['message'] if failure else (
+                        'Free Ryanair fares checked and matched to the saved AYCF scan.' if completed else plan['message']),
+                    'free_checks': free_results, 'next_due': plan['next_due']}
         result = run_auto_checks(store, report, key)
         if free_results:
             result['free_checks'] = free_results

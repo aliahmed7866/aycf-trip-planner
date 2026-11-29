@@ -30,20 +30,35 @@ to Egypt, Saudi Arabia, Georgia or Armenia. The rebuilt planner puts complete
 journeys first, with exact airport/time matching, transfer windows, overnight
 labels and sorting by fare, whole-journey duration or departure.
 
-**Check free Ryanair fares** works without a key. It reads Ryanair's unofficial
-indicative fare finder for up to three useful departure days and shares the
-results across hubs. This feed returns selected cheapest flights, so missing
-matches are not proof that a route is unavailable. Checks are cached for six
-hours, capped at 12 per rolling day, and stop on source blocking or rate limits.
-Enable **free background checks** under **Data sources** if desired; they reuse
-the existing Termux supervisor. They are off by default.
+**Ryanair fares are checked automatically**, without a key or an extra setup
+step. After an AYCF scan, the existing Termux supervisor and post-scan hook check
+useful Manchester departure dates and match the returned fares to onward flights.
+While Manchester connections is open and visible, it also checks dates that are
+due. Saved journeys appear immediately; completed checks update the results
+without reloading the whole page. Pause or resume automatic checks on the page,
+or use the manual check when needed. A saved pause survives restarts.
+
+Upgrading from the initial default-off free-feed release enables automatic checks
+once. Later restarts and updates preserve your choice. Android must still allow
+Termux to run for scheduled checks; force-stopping Termux stops background work.
+
+The source is Ryanair's unofficial indicative fare finder. Each batch checks up
+to three useful departure days and shares results across hubs. It returns
+selected cheapest flights, so missing matches are not proof that a route is
+unavailable. Successful checks are cached for six hours, with a shared cap of
+12 requests per rolling 24 hours. Ordinary errors pause all free checks for
+15 minutes; blocking or rate limiting pauses the source for six hours. Automatic
+and manual checks use the same cache and budget, with no new package or paid
+service.
 
 Your existing **SerpApi connection and key are retained** for broader Ryanair and
 easyJet coverage. The existing one-hour manual cache, 8/day and 220/31-day shared
 budgets remain in force. SerpApi background checks retain their independent
 pause/resume switch, two useful hub/date searches per six-hour batch, and a six
-automatic requests/day cap. Opening the page or applying preferences makes no
-provider calls. The app never buys credits or upgrades a plan.
+automatic requests/day cap. Page and status GET requests only read saved data;
+the visible page uses a separate CSRF-protected POST for due free Ryanair checks.
+Changing preferences never requests a SerpApi search. The app never buys credits
+or upgrades a plan.
 
 If you have not configured SerpApi, the free Ryanair feed and manual entry still
 work. To add SerpApi, put `export AYCF_SERPAPI_KEY='your-own-free-key'` in the
