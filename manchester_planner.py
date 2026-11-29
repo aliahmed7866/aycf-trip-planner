@@ -1,0 +1,65 @@
+"""Present current onward options and matched Manchester journeys for the planner."""
+from collections import defaultdict
+from datetime import datetime, timedelta
+from decimal import Decimal
+from urllib.parse import urlencode
+
+from feeder_ranking import rank_feeder_targets
+from short_trips import airport_zone
+
+
+def build_targets(report, *, now=None):
+    """Keep exact hubs, prune impossible dates, and show the actual arrival window."""
+    ranked = rank_feeder_targets(report, now=now)
+    grouped = defaultdict(list)
+    for option in report['opportunities']:
+        for day in option['feeder_dates']:
+            grouped[(option['hub'], day)].append(option)
+    minimum = report.get('min_transfer_minutes', 180)
+    maximum = report.get('max_layover_minutes', 1440)
+    targets = []
+    for item in ranked:
+        item = dict(item)
+        options = grouped.get((item['hub'], item['date']), [])
+        zone = airport_zone(item['hub'])
+        windows = []
+        for option in options:
+            departure = datetime.fromisoformat(option['first_departure'])
+            windows.append({'destination':option['destination_name'],
+                            'earliest':(departure-timedelta(minutes=maximum)).astimezone(zone).isoformat(),
+                            'latest':(departure-timedelta(minutes=minimum)).astimezone(zone).isoformat(),
+                            'wizz_departure':departure.astimezone(zone).isoformat(),
+                            'flights':option['wizz_legs']})
+        item['windows'] = sorted(windows, key=lambda x:(x['latest'],x['destination']))[:8]
+        item['search_url'] = 'https://www.google.com/travel/flights?' + urlencode({
+            'q':f"One way flights from MAN to {item['hub']} on {item['date']} Ryanair easyJet nonstop", 'curr':'GBP','hl':'en'})
+        targets.append(item)
+    return targets
+
+
+def present_matches(matches, sort='price', leave_on=''):
+    """Prefer a recent quote per identical flight path, regardless of provider."""
+    unique = {}
+    for trip in matches:
+        offer = trip['feeder']
+        if leave_on and offer['departure_local'][:10] != leave_on:
+            continue
+        key = (offer['destination'],offer['flight_number'],offer['departure'],offer['arrival'],
+               tuple((leg['origin'],leg['destination'],leg['flight_number'],leg['departure']) for leg in trip['legs']))
+        previous = unique.get(key)
+        # A newer price supersedes an older cheap quote for the same flights.
+        if previous is None or offer['observed_at'] > previous['feeder']['observed_at']:
+            unique[key] = trip
+    rows = list(unique.values())
+    for trip in rows:
+        arrival = datetime.fromisoformat(trip['feeder']['arrival']).astimezone(airport_zone(trip['hub']))
+        onward = datetime.fromisoformat(trip['first_departure']).astimezone(airport_zone(trip['hub']))
+        trip['overnight'] = arrival.date() != onward.date()
+        trip['aycf_total_eur'] = format(Decimal(trip['aycf_fee_eur']) * trip['aycf_fee_count'], '.2f')
+        trip['transfer_label'] = f"{trip['transfer_minutes']//60}h {trip['transfer_minutes']%60:02d}m"
+        trip['duration_label'] = f"{trip['total_minutes']//60}h {trip['total_minutes']%60:02d}m"
+    fields = {'price':lambda row:(Decimal(row['feeder_price_gbp']),row['total_minutes']),
+              'duration':lambda row:(row['total_minutes'],Decimal(row['feeder_price_gbp'])),
+              'departure':lambda row:(row['feeder']['departure'],Decimal(row['feeder_price_gbp']))}
+    rows.sort(key=fields.get(sort, fields['price']))
+    return rows

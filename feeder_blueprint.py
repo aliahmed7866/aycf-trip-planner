@@ -10,7 +10,8 @@ from feeder_account import check_serpapi_account
 from feeder_provider import ProviderError
 from feeder_store import FeederStore
 from feeder_automation import automation_status, set_automation_enabled
-from feeder_ranking import rank_feeder_targets
+from manchester_planner import build_targets, present_matches
+from feeder_free_store import FreeFareFeed
 from feeder_trips import DEFAULT_COUNTRIES, feeder_opportunities, match_feeders
 from short_trips import UK_ZONE, airport_zone, local_datetime
 
@@ -26,10 +27,19 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
     bp = Blueprint('feeders', __name__)
     store = store or FeederStore(str(Path(db.path).with_name('feeder_quotes.sqlite3')))
 
+    free_feed = FreeFareFeed(store)
+
+    @bp.app_template_filter('manchester_time')
+    def display_time(value):
+        try:
+            return datetime.fromisoformat(value).strftime('%a %d %b, %H:%M')
+        except (ValueError, TypeError):
+            return str(value)
+
     @bp.route('/feeder-trips', methods=['GET', 'POST'])
     def page():
         values = {name: request.args.get(name, default) for name, default in {
-            'country': '', 'min_transfer': '180', 'max_layover': '1440', 'wizz_legs': '2',
+            'country': '', 'min_transfer': '180', 'max_layover': '1440', 'wizz_legs': '2', 'sort':'price', 'leave_on':'',
         }.items()}
         errors = []
         if values['country'] not in ('', *DEFAULT_COUNTRIES):
@@ -41,27 +51,47 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
             if values[name] not in choices:
                 errors.append('Choose a connection limit from the list.')
                 values[name] = default
+        if values['sort'] not in {'price','duration','departure'}:
+            values['sort'] = 'price'
+        if values['leave_on']:
+            try:
+                from datetime import date
+                if date.fromisoformat(values['leave_on']).isoformat() != values['leave_on']:
+                    raise ValueError
+            except ValueError:
+                errors.append('Choose a valid Manchester departure date.')
+                values['leave_on'] = ''
         ctx = current_scope_run()
         report = feeder_opportunities(db, ctx.get('run_id'), ctx['scope'],
                                      countries=[values['country']] if values['country'] else DEFAULT_COUNTRIES,
                                      min_transfer_minutes=int(values['min_transfer']),
                                      max_layover_minutes=int(values['max_layover']),
                                      max_wizz_legs=int(values['wizz_legs']), limit=None)
-        targets = {}
-        for option in report['opportunities']:
-            for day in option['feeder_dates']:
-                item = targets.setdefault((option['hub'], day), {
-                    'hub': option['hub'], 'hub_name': option['hub_name'], 'date': day, 'destinations': set(),
-                    'search_url': flight_search_url(option['hub'], day),
-                })
-                item['destinations'].add(option['destination_name'])
+        report.update(min_transfer_minutes=int(values['min_transfer']), max_layover_minutes=int(values['max_layover']))
+        target_items = build_targets(report)
+        all_days = sorted({target['date'] for target in target_items})
+        targets = {(target['hub'], target['date']):target for target in target_items
+                   if not values['leave_on'] or target['date'] == values['leave_on']}
         api_key = os.environ.get('AYCF_SERPAPI_KEY', '').strip()
         if request.method == 'POST':
             if not csrf_ok():
                 errors.append('Your form expired. Refresh this page and try again.')
             if not errors:
                 action = request.form.get('action')
-                if action == 'test_connection':
+                if action in {'free_pause','free_resume'}:
+                    free_feed.set_enabled(action == 'free_resume')
+                    flash('Automatic free Ryanair checks enabled.' if action == 'free_resume' else 'Automatic free Ryanair checks paused.', 'info')
+                    return redirect(url_for('feeders.page', **values) + '#data-sources')
+                elif action == 'refresh_free':
+                    days = list(dict.fromkeys(target['date'] for target in targets.values()))
+                    if not days:
+                        errors.append('Run an AYCF scan with onward flights before checking Manchester fares.')
+                    else:
+                        results = free_feed.check_dates(days)
+                        for result in results:
+                            flash(result['message'], 'warning' if result['state'] in {'error','blocked'} else 'info')
+                        return redirect(url_for('feeders.page', **values))
+                elif action == 'test_connection':
                     try:
                         result = check_serpapi_account(api_key)
                         flash(result['message'], 'success' if result['state'] == 'ready' else 'warning')
@@ -125,19 +155,11 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
             offer = trip['feeder']
             offer['departure_local'] = datetime.fromisoformat(offer['departure']).astimezone(UK_ZONE).isoformat()
             offer['arrival_local'] = datetime.fromisoformat(offer['arrival']).astimezone(airport_zone(offer['destination'])).isoformat()
+        matches = present_matches(matches, values['sort'], values['leave_on'])
         for target in targets.values():
             target['status'] = store.search_status(target['hub'], target['date'])
-        ranked = rank_feeder_targets(dict(report, min_transfer_minutes=int(values['min_transfer']),
-                                         max_layover_minutes=int(values['max_layover'])))
-        ranks = {}
-        for rank, item in enumerate(ranked):
-            key = (item['hub'], item['date'])
-            ranks[key] = rank
-            if key in targets:
-                targets[key]['stability_label'] = item['stability_label']
-                targets[key]['reason'] = item['reason']
         hubs = sorted({(target['hub'], target['hub_name']) for target in targets.values()})
-        target_items = sorted(targets.values(), key=lambda x: (ranks.get((x['hub'], x['date']), len(ranked)), x['date'], x['hub']))
+        target_items = list(targets.values())
         page_count = max(1, (len(target_items) + 49) // 50)
         try:
             page_number = min(page_count, max(1, int(request.args.get('page', '1'))))
@@ -148,6 +170,7 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
                                targets=target_items[(page_number - 1) * 50:page_number * 50],
                                page_number=page_number, page_count=page_count,
                                hubs=hubs, countries=DEFAULT_COUNTRIES, connected=bool(api_key),
-                               offers=offers, usage=store.usage(), automation=automation_status(store)), (400 if errors else 200)
+                               offers=offers, usage=store.usage(), automation=automation_status(store),
+                               free_feed=free_feed.status(), all_days=all_days, target_count=len(target_items)), (400 if errors else 200)
 
     return bp

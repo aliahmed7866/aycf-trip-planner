@@ -56,7 +56,7 @@ def test_get_requires_no_provider_and_discloses_scope(page_app, monkeypatch):
     assert result.status_code == 200
     text = result.get_data(as_text=True)
     assert 'Outbound opportunities' in text and 'Return flights are not checked' in text
-    assert 'Free API search is not connected' in text
+    assert 'SerpApi is not connected' in text and 'Check free Ryanair fares' in text
     assert 'Budapest BUD' in text and 'Kutaisi' in text
     assert 'aria-current="page">Manchester connections' in text
 
@@ -163,7 +163,7 @@ def test_bad_manual_quotes_do_not_write(page_app, change):
     assert page_app.config['FEEDER_TEST_STORE'].list_offers() == []
 
 
-@pytest.mark.parametrize('width', [390, 1280])
+@pytest.mark.parametrize('width', [320, 390, 1280])
 def test_feeder_browser(page_app, width, tmp_path, monkeypatch):
     playwright = pytest.importorskip('playwright.sync_api')
     import os
@@ -181,9 +181,12 @@ def test_feeder_browser(page_app, width, tmp_path, monkeypatch):
             try:
                 page = browser.new_page(viewport={'width': width, 'height': 1000})
                 page.goto(f'http://127.0.0.1:{server.server_port}/feeder-trips')
+                page.locator('#serpapi-source summary').click()
                 page.get_by_role('button', name='Test SerpApi connection', exact=True).click()
                 playwright.expect(page.get_by_text('SerpApi key accepted. 218 account searches remaining.', exact=True)).to_be_visible()
+                page.locator('#serpapi-source summary').click()
                 page.get_by_role('button', name='Pause automatic checks', exact=True).click()
+                page.locator('#serpapi-source summary').click()
                 playwright.expect(page.get_by_role('button', name='Resume automatic checks', exact=True)).to_be_visible()
                 page.get_by_role('button', name='Resume automatic checks', exact=True).click()
                 page.get_by_text('Save a fare you have checked', exact=True).click()
@@ -198,9 +201,81 @@ def test_feeder_browser(page_app, width, tmp_path, monkeypatch):
                 if os.environ.get('BROWSER_ARTIFACT_DIR'):
                     path = Path(os.environ['BROWSER_ARTIFACT_DIR'])
                     path.mkdir(exist_ok=True, parents=True)
+                    page.evaluate("window.scrollTo({top:0,behavior:'instant'})")
                     page.screenshot(path=str(path / f'feeder-connections-{width}.png'), full_page=True)
             finally:
                 browser.close()
     finally:
         server.shutdown()
         worker.join(timeout=5)
+
+
+def test_keyless_flow_csrf_preferences_and_existing_serpapi_credentials(page_app, monkeypatch):
+    from feeder_free_store import FreeFareFeed
+    import feeder_free_store
+    calls=[]
+    day=page_app.config['FEEDER_TEST_DAY']
+    store=page_app.config['FEEDER_TEST_STORE']
+    def free_provider(requested,now=None):
+        calls.append(requested)
+        return {'offers':[{'origin':'MAN','destination':'BUD','airline':'Ryanair','flight_number':'FR42',
+            'departure':day+'T07:00:00+00:00','arrival':day+'T10:00:00+01:00',
+            'price_gbp':'25.00','observed_at':now.isoformat()}]}
+    monkeypatch.setattr(feeder_free_store,'fetch_ryanair_day',free_provider)
+    monkeypatch.setenv('AYCF_SERPAPI_KEY','saved-private-key')
+    client=page_app.test_client()
+    assert client.get('/feeder-trips').status_code==200 and calls==[]
+    assert client.post('/feeder-trips',data={'action':'refresh_free'}).status_code==400 and calls==[]
+    result=client.post('/feeder-trips',data={'action':'refresh_free','csrf_token':'valid'},follow_redirects=True)
+    assert result.status_code==200 and '1 priced connection' in result.text
+    assert calls==[day] and store.usage()['usage_24h']==0
+    assert 'saved-private-key' not in result.text
+    result=client.get('/feeder-trips?sort=duration&leave_on='+day)
+    assert '1 priced connection' in result.text
+    assert client.get('/feeder-trips?leave_on=2020-01-01').status_code==200
+    result=client.post('/feeder-trips?leave_on=2020-01-01',data={'action':'refresh_free','csrf_token':'valid'})
+    assert result.status_code==400 and calls==[day]
+    assert not FreeFareFeed(store).status()['enabled']
+    assert client.post('/feeder-trips',data={'action':'free_resume'}).status_code==400
+    client.post('/feeder-trips',data={'action':'free_resume','csrf_token':'valid'})
+    assert FreeFareFeed(store).status()['enabled']
+    client.post('/feeder-trips',data={'action':'free_pause','csrf_token':'valid'})
+    assert not FreeFareFeed(store).status()['enabled']
+    assert calls==[day]
+
+
+def test_keyless_browser_check_is_functional_without_serpapi(page_app, monkeypatch):
+    import feeder_free_store
+    import threading
+    from werkzeug.serving import make_server
+    playwright=pytest.importorskip('playwright.sync_api')
+    calls=[]
+    def check(day,now=None):
+        calls.append(day)
+        return {'offers':[{'origin':'MAN','destination':'BUD','airline':'Ryanair','flight_number':'FR1234',
+            'departure':day+'T07:00:00+00:00','arrival':day+'T10:00:00+01:00',
+            'price_gbp':'29.99','observed_at':now.isoformat(),'booking_url':'https://www.ryanair.com/'}]}
+    monkeypatch.setattr(feeder_free_store,'fetch_ryanair_day',check)
+    server=make_server('127.0.0.1',0,page_app); thread=threading.Thread(target=server.serve_forever,daemon=True);thread.start()
+    try:
+        with playwright.sync_playwright() as p:
+            browser=p.chromium.launch();page=browser.new_page(viewport={'width':390,'height':844})
+            errors=[];page.on('pageerror',lambda e:errors.append(str(e)))
+            page.goto(f'http://127.0.0.1:{server.server_port}/feeder-trips')
+            assert calls==[]
+            page.locator('#trip-preferences > summary').click()
+            page.get_by_label('Destination',exact=True).select_option('Georgia')
+            page.get_by_label('Leave Manchester',exact=True).select_option(page_app.config['FEEDER_TEST_DAY'])
+            page.get_by_role('button',name='Apply preferences',exact=True).click()
+            assert 'country=Georgia' in page.url
+            assert calls==[]
+            page.get_by_role('button',name='Check free Ryanair fares',exact=True).click()
+            playwright.expect(page.get_by_role('heading',name='1 priced connection',exact=True)).to_be_visible()
+            assert calls==[page_app.config['FEEDER_TEST_DAY']]
+            page.get_by_role('button',name='Check free Ryanair fares',exact=True).click()
+            playwright.expect(page.get_by_role('heading',name='1 priced connection',exact=True)).to_be_visible()
+            assert len(calls)==1 and not errors
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            browser.close()
+    finally:
+        server.shutdown();thread.join(5)
