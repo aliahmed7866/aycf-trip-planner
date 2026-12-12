@@ -9,7 +9,7 @@ from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from scanner import WizzAvailabilityUnknown, WizzSessionExpired, WizzIntegrationChanged, WizzRequestRejected
 import wizz_rate_limit
 from scan_observability import log as print
-from scan_service_errors import ServiceFailureTracker, is_service_error, route_service_error
+from scan_service_errors import ServiceFailureTracker, ServicePause, is_service_error, route_service_error
 
 PRESERVABLE_FAILURES = (wizz_rate_limit.WizzRateLimited, WizzSessionExpired,
                        WizzIntegrationChanged, WizzRequestRejected, http_requests.RequestException)
@@ -24,7 +24,13 @@ def fetch_group(client, requests, day, *, service_failures=None, daily_cache=Non
         try:
             service_failures.check()
             try:
-                rows = daily_cache.check(client, a, b, day) if daily_cache else client.check(a, b, day)
+                if daily_cache:
+                    # A cached sibling airport says nothing about live service
+                    # health and must not clear the consecutive error count.
+                    rows = daily_cache.check(client, a, b, day, on_live_success=service_failures.success)
+                else:
+                    rows = client.check(a, b, day)
+                    service_failures.success()
             except http_requests.HTTPError as exc:
                 if not is_service_error(exc):
                     raise
@@ -43,7 +49,6 @@ def fetch_group(client, requests, day, *, service_failures=None, daily_cache=Non
             raise
         flights.extend(rows)
         checked.append((a, b))
-        service_failures.success()
     return flights, checked, unknown
 
 
@@ -158,7 +163,7 @@ class ParallelFetcher:
             "html_retries": after[3] - before[3],
         }
         if failure is not None:
-            if checked:
+            if checked or (isinstance(failure, ServicePause) and result["live_requests"]):
                 failure.partial_result = result
             raise failure
         return result
@@ -186,7 +191,7 @@ class ParallelFetcher:
                         on_unknown(futures[future], exc)
                         continue
                     on_result(result)
-            except BaseException:
+            except BaseException as stopped:
                 self.limiter.stop()
                 for future in futures:
                     future.cancel()
@@ -195,6 +200,7 @@ class ParallelFetcher:
                 # each verified result exactly once, without marking cancelled
                 # or untouched groups complete.
                 pool.shutdown(wait=True, cancel_futures=True)
+                other_stop = None
                 for future in futures:
                     if future in handled or future.cancelled():
                         continue
@@ -203,8 +209,15 @@ class ParallelFetcher:
                         result = future.result()
                     except PRESERVABLE_FAILURES as exc:
                         result = getattr(exc, 'partial_result', None)
+                        # A 500 pause can be local to previously unresolved routes.
+                        # Never hide a concurrent provider stop or auth challenge.
+                        if isinstance(stopped, ServicePause) and not isinstance(exc, ServicePause):
+                            if other_stop is None or isinstance(exc, (wizz_rate_limit.WizzRateLimited, WizzRequestRejected)):
+                                other_stop = exc
                     except Exception:
                         continue
                     if result:
                         on_result(result)
+                if other_stop is not None:
+                    raise other_stop
                 raise

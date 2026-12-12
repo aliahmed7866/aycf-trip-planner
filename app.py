@@ -211,6 +211,12 @@ def create_app(*, local_catalogue=False):
     @app.get("/")
     def index():
         scope_ctx = current_scope_run()
+        if scope_ctx["partial"]:
+            from termux.run_state import read_status
+            scan_status = read_status()
+            if (scan_status.get("state") == "partial" and scan_status.get("deferred_to_window")
+                    and scan_status.get("pdf_run_id") == scope_ctx["run_id"]):
+                scope_ctx["deferred_scan"] = scan_status
         vault = _vault_or_none()
         return render_template(
             "index.html", scope_ctx=scope_ctx, connected=bool(vault and vault.exists()),

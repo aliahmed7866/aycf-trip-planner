@@ -114,6 +114,15 @@ def test_partial_current_scan_remains_visible_in_planner_and_flights(tmp_path, m
     assert b'Scan needed' not in response.data
     search_button = response.data.split(b'id="find-routes"', 1)[1].split(b'>', 1)[0]
     assert b'disabled' not in search_button
+    from termux import run_state
+    run_state.write_status('partial', 'Unverified LGW to BUD', pdf_run_id='old',
+                           unknown_checks=1, deferred_to_window=True)
+    assert b'Unverified LGW to BUD' not in client.get('/').data
+    run_state.write_status('partial', 'Unverified LGW to BUD', pdf_run_id='current',
+                           unknown_checks=1, deferred_to_window=True)
+    waiting = client.get('/').data
+    assert b'1 pending' in waiting and b'Unverified LGW to BUD' in waiting
+    assert b'disabled' not in waiting.split(b'id="find-routes"', 1)[1].split(b'>', 1)[0]
     response = client.get('/flights')
     assert response.status_code == 200
     assert b'London Luton' in response.data and b'W1' in response.data

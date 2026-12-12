@@ -233,6 +233,7 @@ def _snapshot(include_logs: bool = False) -> dict:
         bridge = {'state': 'not_needed', 'label': 'Session retained', 'severity': 'neutral',
                   'detail': 'HTTP 429 is a request limit. Browser authentication repair does not clear the cooldown.'}
     health_ok = bool(supervisor.get("health_ok")) and bool(wizz.get("ok"))
+    deferred = scan.get("state") == "partial" and scan.get("deferred_to_window")
     needs_attention = (
         rate_limit['notice']
         or scan.get("state") in {"attention_required", "failed", "auth_failed", "service_unavailable", "wizz_authentication_required", "request_rejected", "request_repair_required", "partial", "interrupted"}
@@ -240,15 +241,20 @@ def _snapshot(include_logs: bool = False) -> dict:
         or (bool(wizz) and not bool(wizz.get("ok")))
         or bridge.get("state") in {"pairing_lost", "devtools_forward_failed", "chrome_unavailable"}
     )
+    label = 'All systems operational' if health_ok and not needs_attention else 'Attention required'
+    if deferred and health_ok and supervisor.get('state') in {'idle', 'healthy', 'scan_retry_pending'}:
+        label = 'Partial scan · search available'
     result = {
         "directory": directory_status(),
         "ok": health_ok and not needs_attention,
-        "status_label": rate_limit['label'] if rate_limit['notice'] else ('All systems operational' if health_ok and not needs_attention else 'Attention required'),
+        "status_label": rate_limit['label'] if rate_limit['notice'] else label,
         "rate_limit": rate_limit,
         "guidance": rate_limit['guidance'] or {
             "request_rejected": "Automatic requests are paused after Wizz rejected a request. Check availability in your normal Wizz browser, then deliberately retry the scan when ready.",
             "request_repair_required": "Automatic requests are paused because the captured request did not verify availability. Recapture a successful availability request in Chrome, then run the scan again.",
-            "partial": "Saved verified flights remain searchable. Some airport checks are still unknown; review the scan message before retrying.",
+            "partial": (scan.get("message") if deferred else
+                        "Saved verified flights remain searchable. Some airport checks are still unknown. See the scan details for the next retry."),
+            "service_unavailable": "Wizz could not verify some searches. AYCF will resume automatically. Saved flights are still searchable.",
             "interrupted": "The scan was interrupted. Completed checks are preserved; the supervisor can resume pending work.",
         }.get(scan.get("state"), ""),
         "scan": scan,

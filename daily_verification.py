@@ -35,6 +35,14 @@ class DailyVerification:
     def key(a, b, day):
         return (airport_code(a) or a, airport_code(b) or b, day.isoformat())
 
+    @classmethod
+    def flight_timestamp(cls, conn, flight, day):
+        """Read the original airport observation inside the group write transaction."""
+        row = conn.execute('''SELECT checked_at FROM daily_airport_checks
+            WHERE origin=? AND destination=? AND travel_date=?''',
+            cls.key(flight.origin, flight.destination, day)).fetchone()
+        return row['checked_at'] if row else None
+
     def get(self, a, b, day):
         with self.db.connect() as conn:
             row = conn.execute('SELECT * FROM daily_airport_checks WHERE origin=? AND destination=? AND travel_date=?', self.key(a,b,day)).fetchone()
@@ -64,7 +72,7 @@ class DailyVerification:
             conn.execute('INSERT OR REPLACE INTO daily_airport_checks VALUES (?,?,?,?,?)',
                          (*self.key(a,b,day), observed or datetime.now(timezone.utc).isoformat(), json.dumps(data)))
 
-    def check(self, client, a, b, day):
+    def check(self, client, a, b, day, *, on_live_success=None):
         # Overlapping city groups can contain the same concrete airport pair.
         with self._guard:
             lock = self._locks.setdefault(self.key(a,b,day), threading.Lock())
@@ -73,6 +81,8 @@ class DailyVerification:
             if retained is not None:
                 return retained[1]
             flights = client.check(a,b,day)
+            if on_live_success is not None:
+                on_live_success()
             self.save(a,b,day,flights)
             return flights
 

@@ -257,7 +257,9 @@ class ScanCacheDB:
             return None
         return int(info["flight_count"])
 
-    def replace_route_check(self, pdf_run_id: str, origin: str, destination: str, travel_day: date, flights: Iterable[Flight], *, complete=True, checked_pairs=None, observed_at=None):
+    def replace_route_check(self, pdf_run_id: str, origin: str, destination: str, travel_day: date,
+                            flights: Iterable[Flight], *, complete=True, checked_pairs=None,
+                            observed_at=None, flight_timestamp=None):
         rows = list(flights)
         now = observed_at or datetime.utcnow().isoformat()
         day = travel_day.isoformat()
@@ -269,9 +271,11 @@ class ScanCacheDB:
                     db.execute("DELETE FROM route_flights WHERE pdf_run_id=? AND origin=? AND destination=? AND travel_date=? AND physical_origin=? AND physical_destination=?", (pdf_run_id, origin, destination, day, physical_a, physical_b))
                 db.execute("UPDATE pdf_runs SET scanned_at=NULL WHERE run_id=?", (pdf_run_id,))
             for f in rows:
+                # Retrying one airport in a city must not refresh its siblings.
+                observed = flight_timestamp(db, f, travel_day) if flight_timestamp else None
                 db.execute("""INSERT OR REPLACE INTO route_flights
                        (pdf_run_id, origin, destination, travel_date, flight_code, departure, arrival, departure_text, arrival_text, duration, fetched_at, physical_origin, physical_destination)
-                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""", (pdf_run_id, origin, destination, day, f.flight_code, f.departure.isoformat(), f.arrival.isoformat(), f.departure_text, f.arrival_text, f.duration, now, f.origin, f.destination))
+                       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""", (pdf_run_id, origin, destination, day, f.flight_code, f.departure.isoformat(), f.arrival.isoformat(), f.departure_text, f.arrival_text, f.duration, observed or now, f.origin, f.destination))
             count = db.execute("SELECT COUNT(*) FROM route_flights WHERE pdf_run_id=? AND origin=? AND destination=? AND travel_date=?", (pdf_run_id, origin, destination, day)).fetchone()[0]
             pairs_json = json.dumps(sorted(set(map(tuple, checked_pairs)))) if complete and checked_pairs else None
             db.execute("""INSERT INTO route_checks(pdf_run_id, origin, destination, travel_date, fetched_at, flight_count, complete, request_pairs_json)

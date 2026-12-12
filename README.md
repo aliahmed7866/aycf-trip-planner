@@ -445,8 +445,8 @@ Automatic Termux scanning stops after one successful scan per UTC calendar day
 (the same timezone as the publication window). A manual completion also satisfies
 that day's automatic scan. This survives restarts, status changes, expired cache
 entries and changes to the PDF or scope; those changes wait for tomorrow unless
-you request a manual rerun. Failed, partial or interrupted scans retry until they
-succeed, including outside the morning window. Explicit manual/fresh reruns remain
+you request a manual rerun. Failed, partial or interrupted scans normally retry
+outside the morning window. Explicit manual/fresh reruns remain
 available after success and can resume after failures or provider cooldowns.
 
 Normal manual and automatic scans reuse successful airport/date checks for the
@@ -483,7 +483,23 @@ unverified preflight with server errors pauses for service recovery rather than
 assuming the login expired. HTTP 429, authentication and request-rejection stops
 retain their existing behavior.
 
-Partial scans and service pauses preserve results and display a next-retry time
+When at least 95% of route/date groups are verified and at most 20 groups and
+20 airport/date checks remain, AYCF normally retries the gaps once. If a
+finished partial pass for today's PDF and scope already exists and the same
+airport checks remain unresolved after that retry, automatic scanning waits
+for the next configured publication window. This also avoids restarting an
+entire scan when a small retry would cross midnight UTC. Search stays available.
+The planner and System status show the pending routes and the next scan time.
+Use **Refresh scan** to try again sooner. An unknown check stays unknown and
+the scan remains partial until every group is verified.
+
+On a retry confined to those gaps, repeated HTTP 500 responses still stop the
+workers but do not trigger another login. A cached airport in the same city
+keeps its original flight observation time and cannot reset the live failure
+counter. Provider cooldowns, request rejections and explicit authentication
+errors still take precedence.
+
+Other partial scans and service pauses preserve results and display a next-retry time
 (15 minutes by default). The supervisor waits for that deadline without launching
 authentication repair. If two scan attempts within six hours stop with HTTP 500,
 the scanner tests a fresh session using direct HTTP login and the encrypted
@@ -503,7 +519,7 @@ ID, worker revision, start/end state, progress and effective pacing, separately
 from the installed revision and historical logs.
 
 The airport directory is refreshed from an authenticated wallet response during
-scheduled session health checks when it is at least a day old. Captures from
-normal bootstrap and login flows also update it. Invalid/absent menu data leaves
-the previous valid directory intact; the existing seven-day expiry remains.
+scheduled session health checks when it is at least 30 days old. Captures from
+normal bootstrap and login flows also update it. Invalid or absent menu data
+leaves the previous valid directory active.
 System status and diagnostics show its age and whether refresh is due.

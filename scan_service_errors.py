@@ -56,6 +56,10 @@ def route_service_error(exc, origin, destination, day):
         'availability remains pending after request retries.', response=exc.response)
 
 
+class ServicePause(requests.HTTPError):
+    """The shared failure threshold stopped dispatching airport checks."""
+
+
 class ServiceFailureTracker:
     """Shared by workers; counts exhausted logical checks, not HTTP attempts."""
 
@@ -68,7 +72,7 @@ class ServiceFailureTracker:
     def _raise_if_paused(self):
         if self._outage is not None:
             # Each worker needs its own exception/partial-result attributes.
-            raise requests.HTTPError(str(self._outage), response=self._outage.response)
+            raise ServicePause(str(self._outage), response=self._outage.response)
 
     def check(self):
         with self._lock:

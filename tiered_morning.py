@@ -14,7 +14,8 @@ from session_vault import SessionVault
 from scanner import WizzSessionExpired
 from station_resolver import prepare_required_stations
 from scan_observability import log as print
-from daily_verification import DailyVerification, group_verified_today
+from daily_verification import DailyVerification, group_verified_today, verified_today
+from scan_service_errors import ServicePause
 from termux.run_state import write_status
 
 
@@ -41,6 +42,25 @@ def _adaptive_refresh_ttl(travel_day, cached_count: int, high_value: bool) -> in
     if high_value:
         ttl = max(600, int(ttl * 0.75))
     return ttl
+
+
+def _prior_partial(db, run_id):
+    # A finished partial pass attempted the whole plan. An interrupted scan,
+    # a previous PDF/scope or carried-over inventory cannot establish that.
+    with db.connect() as conn:
+        row = conn.execute("""SELECT started_at FROM scan_runs
+            WHERE pdf_run_id=? AND status='partial' AND completed_at IS NOT NULL
+            ORDER BY id DESC LIMIT 1""", (run_id,)).fetchone()
+    return bool(row and verified_today(row['started_at']))
+
+
+def _small_gaps(jobs, total, daily):
+    """Only isolate a few unverified airports after at least 95% coverage."""
+    if not jobs or len(jobs) > 20 or len(jobs) * 20 > total:
+        return set()
+    missing = {daily.key(a, b, job[3]) for job in jobs for a, b in job[6]
+               if daily.get(a, b, job[3]) is None}
+    return missing if len(missing) <= 20 else set()
 
 
 def run(force: bool = False) -> dict:
@@ -140,7 +160,14 @@ def _run_locked(db, force: bool = False, *, before_scan=None) -> dict:
         print("[AYCF] No fresh airport route directory. City groups may include unconfirmed airport pairs; refresh via the Chrome connection capture.", flush=True)
     print("[AYCF] Station preflight OK for selected scope.", flush=True)
     coordinator.daily_verification = daily_cache if before_scan is None else None
-    preflight = verify_scan_requests(coordinator, all_jobs)
+    prior_partial = before_scan is None and _prior_partial(db, run_id)
+    probes = all_jobs
+    if prior_partial:
+        # Don't use the few unresolved routes as all three preflight probes.
+        verified = next((job for job in all_jobs if fresh(job)), None)
+        if verified:
+            probes = [verified, *all_jobs]
+    preflight = verify_scan_requests(coordinator, probes)
     if not preflight.get("ok"):
         return preflight
     print(f"[AYCF] Captured-request preflight OK ({preflight.get('response')})." if preflight.get("ok") else f"[AYCF] Preflight skipped: {preflight.get('reason')}", flush=True)
@@ -179,7 +206,8 @@ def _run_locked(db, force: bool = False, *, before_scan=None) -> dict:
                 if retained is not None:
                     observed, flights = retained
                     db.replace_route_check(run_id, origin, destination, day, flights,
-                                           checked_pairs=job[6], observed_at=observed)
+                                           checked_pairs=job[6], observed_at=observed,
+                                           flight_timestamp=daily_cache.flight_timestamp)
                     cached_count = len(flights)
             if cached_count is not None:
                 stats["resumed"] += 1
@@ -213,12 +241,15 @@ def _run_locked(db, force: bool = False, *, before_scan=None) -> dict:
         unknown = result.get("unknown", [])
         stats['airport_verified'] += len(result.get('checked_pairs', []))
         stats['airport_unknown'] += len(unknown)
-        db.replace_route_check(run_id, result["origin"], result["destination"], result["day"], result["flights"], complete=not unknown, checked_pairs=result.get("checked_pairs"))
+        db.replace_route_check(run_id, result["origin"], result["destination"], result["day"],
+                               result["flights"], complete=not unknown, checked_pairs=result.get("checked_pairs"),
+                               flight_timestamp=daily_cache.flight_timestamp)
         if unknown:
             unknown_checks.append(result)
             print(f"[AYCF] {len(unknown)} airport checks pending for {result['origin']} -> {result['destination']} on {result['day']}: " + "; ".join(unknown), flush=True)
         else:
             stats["route_day_checks"] += 1
+            pending.pop((result["origin"], result["destination"], result["day"]), None)
         stats["flights_found"] += len(result["flights"])
         stats["processed"] += 1
         stats["live_requests"] += result["live_requests"]
@@ -241,6 +272,8 @@ def _run_locked(db, force: bool = False, *, before_scan=None) -> dict:
         print(f"[AYCF] Pending: {exc}", flush=True)
 
     jobs = make_jobs()
+    pending = {job[1:4]: job for job in jobs}
+    retry_gaps = _small_gaps(jobs, total_checks, daily_cache) if prior_partial else set()
     pending_units = sum(len(job[6]) for job in jobs)
     scan_id = db.start_scan(run_id, refreshing=True,
                            pending_checks=[(job[1], job[2], job[3]) for job in jobs])
@@ -248,13 +281,40 @@ def _run_locked(db, force: bool = False, *, before_scan=None) -> dict:
     try:
         if jobs:
             print(f"[AYCF] Starting {len(jobs)} pending checks across {workers} workers: nearest date, selected destinations, regional priority, then base/hub routes.", flush=True)
-            fetcher.run(jobs, on_result, on_unknown=on_unknown)
+            try:
+                fetcher.run(jobs, on_result, on_unknown=on_unknown)
+            except ServicePause as exc:
+                if not retry_gaps or exc.response.status_code != 500:
+                    raise
+                # The normal breaker has already stopped and drained the pool.
+                # All remaining groups had a chance on the earlier pass. Don't
+                # turn failures confined to their retries into a new login.
+                from wizz_rate_limit import check_cooldown
+                check_cooldown()
+                print(f"[AYCF] Stopped retrying previously unverified routes. {exc}", flush=True)
         if stats["processed"] == total_checks and total_checks and stats["resumed"] == total_checks:
             print(f"[AYCF] {total_checks}/{total_checks} | all checks resumed from SQLite | flights {stats['flights_found']} cached.", flush=True)
-        if unknown_checks:
-            message = f"{len(unknown_checks)} route/date checks remain pending after service errors or unverified responses; verified flights are preserved and usable. The next retry resumes unfinished work without resetting completed checks. See the route-specific log messages for the cause."
+        if pending:
+            # Include queued jobs the breaker didn't dispatch. Never mark an
+            # unverified group complete, even when it has a saved flight.
+            gaps = _small_gaps(pending.values(), total_checks, daily_cache)
+            routes = sorted({f'{a} → {b}' for a, b, _ in gaps})
+            stalled = bool(gaps and gaps == retry_gaps)
+            saved = db.stats(run_id)["cached_flights"]
+            stats["flights_found"] = saved
+            value = progress()
+            message = (f"{value['completed_groups']} of {total_checks} route/date checks verified. "
+                       f"{len(pending)} still unknown. Saved flights remain searchable.")
+            if routes:
+                message += " Pending routes include " + ", ".join(routes[:4]) + "."
             db.finish_scan(scan_id, "partial", stats["route_day_checks"], stats["live_requests"], stats["flights_found"], message)
-            return {"ok": False, "state": "partial", "scan_run_id": scan_id, **fetcher.limiter.status(), "reason": message, "unknown_checks": len(unknown_checks), "route_day_checks": stats["route_day_checks"], "resumed_checks": stats["resumed"], "airport_verified": stats["airport_verified"], "airport_unknown": stats["airport_unknown"], "flights_found": db.stats(run_id)["cached_flights"], "scan_performed": True, "pdf_run_id": run_id}
+            return {"ok": False, "state": "partial", "scan_run_id": scan_id,
+                    **fetcher.limiter.status(), "reason": message, "unknown_checks": len(pending),
+                    "pending_airports": sorted(gaps), "stalled_routes": stalled,
+                    "publication_day": departure_start.date().isoformat(), "progress": value,
+                    "route_day_checks": stats["route_day_checks"], "resumed_checks": stats["resumed"],
+                    "airport_verified": stats["airport_verified"], "airport_unknown": stats["airport_unknown"],
+                    "flights_found": saved, "scan_performed": True, "pdf_run_id": run_id}
         db.mark_pdf_scanned(run_id)
         db.finish_scan(scan_id, "completed", stats["route_day_checks"], stats["live_requests"], stats["flights_found"])
         return {"ok": True, "skipped": False, "pdf_run_id": run_id, "scope_id": scope_id, "scope": scope, "generated_at": generated.isoformat(), "priority_routes": len(primary_routes), "hub_routes": len(hub_routes), "routes": len(route_pairs), "pdf_routes": len(all_route_pairs), "total_route_day_checks": total_checks, "route_day_checks": stats["route_day_checks"], "resumed_checks": stats["resumed"], "resumed_flights": stats["resumed_flights"], "live_requests": stats["live_requests"], "flights_found": stats["flights_found"], "workers": workers, "global_request_interval": start_interval, **fetcher.limiter.status(), "manual_refresh_ttl_seconds": manual_refresh_ttl if force else None, "adaptive_refresh": refresh_policy == "adaptive", "refresh_policy": refresh_policy, "progress": progress(), "no_availability_responses": stats["no_availability"], "wallet_redirects": stats["wallet_redirects"], "html_retries": stats["html_retries"]}

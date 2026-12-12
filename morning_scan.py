@@ -403,11 +403,12 @@ def _run_locked(db, force: bool = False) -> dict:
                 if partial and partial[1]:
                     merged_flights, checked, unknown = partial
                     db.replace_route_check(run_id, origin, destination, day, merged_flights,
-                                           complete=False, checked_pairs=checked)
+                                           complete=False, checked_pairs=checked, flight_timestamp=daily_cache.flight_timestamp)
                     flights_found += len(merged_flights)
                 raise
             merged_flights.sort(key=lambda f: f.departure)
-            db.replace_route_check(run_id, origin, destination, day, merged_flights, complete=not unknown, checked_pairs=checked)
+            db.replace_route_check(run_id, origin, destination, day, merged_flights, complete=not unknown,
+                                   checked_pairs=checked, flight_timestamp=daily_cache.flight_timestamp)
             if unknown:
                 unknown_checks += 1
                 flights_found += len(merged_flights)
