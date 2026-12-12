@@ -14,7 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -84,6 +84,18 @@ def _hours() -> set[int]:
         if 0 <= hour <= 23:
             result.add(hour)
     return result or {6, 7, 8, 9, 10}
+
+
+def next_publication_window(publication_day, now):
+    """Don't let a stalled older PDF suppress this morning's new one."""
+    hours = _hours()
+    start = now.replace(hour=min(hours), minute=0, second=0, microsecond=0)
+    if publication_day < now.date().isoformat():
+        if now < start:
+            return start
+        if now.hour <= max(hours):
+            return None  # Keep checking for a new PDF during its window.
+    return start + timedelta(days=1)
 
 
 def _run(command: list[str], timeout: int) -> int:
@@ -328,7 +340,11 @@ def _run_cycle() -> int:
         if outcome.get("state") in {"auth_failed", "attention_required"}:
             sup["health_ok"] = False
         sup["state"] = "scan_retry_pending"
-        sup["message"] = f"Scan unfinished (exit {rc}); will retry after cooldown, including outside the morning window."
+        if outcome.get('deferred_to_window'):
+            sup["message"] = outcome["message"]
+            sup["retry_at"] = outcome["retry_at"]
+        else:
+            sup["message"] = f"Scan unfinished (exit {rc}); will retry after cooldown, including outside the morning window."
     _save(sup)
     return 0
 

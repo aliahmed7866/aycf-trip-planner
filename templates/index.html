@@ -8,7 +8,7 @@
 {% set feeders = navigation_items|default([])|selectattr('endpoint', 'equalto', 'feeders.page')|first %}
 <header class="planner-welcome">
   <div><p class="home-eyebrow">A little more adventure</p><h1>Where next?</h1><p>Make more of your All You Can Fly membership.</p></div>
-  <a class="scan-indicator {% if not scope_ctx.ready %}scan-indicator-pending{% endif %}" href="#scan-overview"><span aria-hidden="true"></span>{% if scope_ctx.partial %}Scan incomplete{% elif scope_ctx.ready %}Scan complete{% else %}Scan needed{% endif %}<span aria-hidden="true">↗</span></a>
+  <a class="scan-indicator {% if not scope_ctx.ready %}scan-indicator-pending{% endif %}" href="#scan-overview"><span aria-hidden="true"></span>{% if scope_ctx.deferred_scan %}{{ scope_ctx.deferred_scan.unknown_checks }} pending{% elif scope_ctx.partial %}Scan incomplete{% elif scope_ctx.ready %}Scan complete{% else %}Scan needed{% endif %}<span aria-hidden="true">↗</span></a>
 </header>
 
 {% if not scope_ctx.usable %}
@@ -87,7 +87,7 @@
     {% for item in navigation_items|default([]) if item.endpoint == 'notebook.page' %}<a class="home-inline-link saved-trip-shortcut" href="{{ item.href }}">Your saved trips <span aria-hidden="true">→</span></a>{% endfor %}
     <section class="scan-overview" id="scan-overview" aria-labelledby="scan-overview-title" tabindex="-1">
       <div class="scan-heading"><h2 id="scan-overview-title">Your flight scan</h2><span class="scan-label {% if scope_ctx.ready %}scan-label-ready{% endif %}">{% if scope_ctx.partial %}Incomplete{% elif scope_ctx.ready %}Complete{% else %}Not ready{% endif %}</span></div>
-      <p class="scan-explanation">{% if scope_ctx.partial %}Saved flights are searchable. Refresh to check for changes and fill gaps.{% elif scope_ctx.usable %}Your selected routes are ready to explore.{% else %}A scan finds available flights on your selected routes.{% endif %}</p>
+      <p class="scan-explanation">{% if scope_ctx.deferred_scan %}{{ scope_ctx.deferred_scan.message }}{% elif scope_ctx.partial %}Saved flights are searchable. Refresh to check for changes and fill gaps.{% elif scope_ctx.usable %}Your selected routes are ready to explore.{% else %}A scan finds available flights on your selected routes.{% endif %}</p>
       <dl class="scan-numbers"><div><dt>Saved flights</dt><dd>{{ cache_stats.cached_flights if scope_ctx.usable else 0 }}</dd></div><div><dt>Routes in scope</dt><dd>{{ scope_ctx.pairs|length }}</dd></div></dl>
       <div class="scan-session"><span class="session-dot {% if connected %}session-saved{% endif %}" aria-hidden="true"></span>{% if connected %}Wizz session saved{% else %}Wizz setup needed{% endif %}</div>
       {% if scope_ctx.usable %}<form method="post" action="{{ url_for('run_morning_now') }}" class="scan-refresh"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-outline-light" type="submit" {% if not connected %}disabled aria-describedby="wizz-setup-help"{% endif %}>Refresh scan <span aria-hidden="true">↻</span></button></form>{% endif %}

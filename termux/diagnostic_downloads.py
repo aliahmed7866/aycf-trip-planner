@@ -61,7 +61,8 @@ def make_bundle(log_dir, root, rate_limit, events):
     latest_run = {key: status[key] for key in (
         'run_id', 'worker_revision', 'state', 'message', 'started_at', 'updated_at', 'ended_at',
         'end_reason', 'elapsed_seconds', 'pdf_run_id', 'scope_id', 'progress', 'refresh_policy',
-        'retry_at', 'retry_at_epoch', 'scan_performed') if key in status}
+        'retry_at', 'retry_at_epoch', 'scan_performed', 'unknown_checks',
+        'pending_airports', 'deferred_to_window') if key in status}
     def safe(value):
         if isinstance(value, str):
             return redact_text(value)

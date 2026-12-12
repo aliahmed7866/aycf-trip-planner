@@ -112,6 +112,24 @@ def _retry_details(*, repeated=0) -> dict:
     return {'retry_at': retry_at, 'retry_at_epoch': retry_at_epoch}
 
 
+def _partial_retry(result, repeated):
+    retry = _retry_details(repeated=repeated)
+    if not result.get('pending_airports'):
+        return retry
+    now = datetime.fromtimestamp(time.time(), timezone.utc)
+    due = datetime.fromtimestamp(retry['retry_at_epoch'], timezone.utc)
+    # One ordinary retry for a small gap. If no airport recovered, stop for
+    # this publication. A retry crossing midnight would expire the entire
+    # daily ledger and launch a full scan of yesterday's PDF.
+    if result.get('stalled_routes') or due.date() > now.date():
+        from termux.supervisor import next_publication_window
+        window = next_publication_window(result['publication_day'], now)
+        if window is not None:
+            return {'retry_at': window.isoformat(), 'retry_at_epoch': int(window.timestamp()),
+                    'deferred_to_window': True}
+    return retry
+
+
 def _service_unavailable(reason: str) -> dict:
     retry = _retry_details()
     retry_at = retry['retry_at']
@@ -259,6 +277,10 @@ def run(force: bool = False):
         if force:
             request_manual_scan()
         status = read_status()
+        if (not force and status.get('state') == 'partial' and status.get('deferred_to_window')
+                and time.time() < status.get('retry_at_epoch', 0)):
+            return {'ok': True, 'skipped': True, 'state': 'deferred',
+                    'scan_performed': False, 'reason': status.get('message', '')}
         if (not force and not status.get('fresh_reset_pending') and
                 not status.get('fresh_pending') and automatic_scan_completed_today(status)):
             message = 'A scan already completed today (UTC); next automatic scan is tomorrow. Manual reruns remain available.'
@@ -318,13 +340,19 @@ def _run_with_lock(force=False, *, locked_db=None, before_scan=None):
                 and result.get("route_day_checks") == 0
                 and previous_status.get("updated_at", 0) >= int(time.time()) - 86400):
             repeated = min(3, previous_status.get("repeated_partial_retries", 0) + 1)
-        result.update(_retry_details(repeated=repeated))
+        result.update(_partial_retry(result, repeated))
         result["repeated_partial_retries"] = repeated
-        message = f"{result['reason']} Retry after {result['retry_at']} on the next supervisor wake."
+        if result.get('deferred_to_window'):
+            when = datetime.fromtimestamp(result['retry_at_epoch'], timezone.utc).strftime('%d %b, %H:%M UTC')
+            message = f"{result['reason']} Next automatic scan from {when}. You can retry manually sooner."
+        else:
+            message = f"{result['reason']} Retry after {result['retry_at']} on the next supervisor wake."
         write_status("partial", message, scan_performed=True, unknown_checks=result["unknown_checks"],
                      retry_at=result['retry_at'], retry_at_epoch=result['retry_at_epoch'],
                      repeated_partial_retries=repeated,
-                     **{key: result[key] for key in ("pdf_run_id", "flights_found", "resumed_checks", "airport_verified", "airport_unknown") if key in result})
+                     **{key: result[key] for key in ("pdf_run_id", "flights_found", "resumed_checks",
+                         "airport_verified", "airport_unknown", "pending_airports", "deferred_to_window",
+                         "progress") if key in result})
         _check_feeders_after_scan(result)
         return result
 
