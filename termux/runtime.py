@@ -182,21 +182,35 @@ def _json_file(path: Path) -> dict:
 
 def _status():
     from termux.run_state import read_status
-    print(json.dumps({"scan": read_status(), "wizz": _json_file(STATE_DIR / "wizz-session-status.json"), "supervisor": _json_file(STATE_DIR / "supervisor-status.json")}, indent=2))
+    from termux.auth_recovery import recovery_status
+    print(json.dumps({"login_recovery": recovery_status(), "scan": read_status(), "wizz": _json_file(STATE_DIR / "wizz-session-status.json"), "supervisor": _json_file(STATE_DIR / "supervisor-status.json")}, indent=2))
 
 
-def _repair():
-    from termux.auth_recovery import refresh_timeout
-    try:
-        result = subprocess.run(["bash", str(ROOT / "termux" / "auto-refresh-wizz.sh")], cwd=str(ROOT), env=os.environ.copy(), timeout=refresh_timeout(), check=False)
-    except subprocess.TimeoutExpired:
-        raise SystemExit(124)
-    if result.returncode == 0:
-        # The supervisor recognises the fresh session and resumes unfinished
-        # work; a completed scan does not get forced into another heavy refresh.
+def _repair(*, browser=False, changed=False):
+    from termux.auth_recovery import guarded_repair, refresh_timeout
+    from termux.run_state import read_status, single_scan_lock
+    if read_status().get('state') in {'request_rejected', 'request_repair_required'}:
+        print('[AYCF] Review the request pause in System status before repairing login.')
+        raise SystemExit(5)
+    args = ["bash", str(ROOT / "termux" / "auto-refresh-wizz.sh")]
+    env = os.environ.copy()
+    if browser:
+        args.append('--browser')
+    elif changed:
+        env['AYCF_VERIFY_LOGIN'] = '1'
+    else:
+        env['AYCF_CHECK_SAVED_FIRST'] = 'manual'
+    with single_scan_lock() as acquired:
+        if not acquired:
+            print('[AYCF] Scan already in progress. No additional sign-in started.')
+            raise SystemExit(75)
+        rc = guarded_repair(lambda: subprocess.run(
+            args, cwd=str(ROOT), env=env, timeout=refresh_timeout(), check=False,
+        ).returncode, manual=True, browser=browser, changed=changed)
+    if rc == 0:
         from termux.supervisor import main as supervise
         supervise()
-    raise SystemExit(result.returncode)
+    raise SystemExit(rc)
 
 
 _runtime_prepared = False
@@ -266,6 +280,14 @@ def create_web_app():
     app.jinja_env.globals["stability_enabled"] = True
     app.jinja_env.globals["full_console_enabled"] = True
 
+    @app.context_processor
+    def pending_login():
+        from flask import request
+        from termux.auth_recovery import recovery_status
+        if request.endpoint in {"login", "system_health.page"}:
+            return {}
+        return {"login_notice": recovery_status()}
+
     @app.get("/favicon.ico")
     def favicon():
         return Response(status=204)
@@ -283,16 +305,16 @@ def create_web_app():
 
 
 def main():
-    if len(sys.argv) != 2 or sys.argv[1] not in {"web", "morning", "pending", "fresh", "status", "repair"}:
-        raise SystemExit("Usage: python termux/runtime.py web|morning|pending|fresh|status|repair")
+    if len(sys.argv) != 2 or sys.argv[1] not in {"web", "morning", "pending", "fresh", "status", "repair", "browser", "verify-login"}:
+        raise SystemExit("Usage: python termux/runtime.py web|morning|pending|fresh|status|repair|browser|verify-login")
     command = sys.argv[1]
     if command != "status" and (STATE_DIR / "planner.down").exists():
         raise SystemExit("AYCF is switched off. Start it from Admin Hub.")
     if command == "status":
         _status()
         return
-    if command == "repair":
-        _repair()
+    if command in {"repair", "browser", "verify-login"}:
+        _repair(browser=command == 'browser', changed=command == 'verify-login')
         return
 
     prepare_runtime()

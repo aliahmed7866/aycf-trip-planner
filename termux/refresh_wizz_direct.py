@@ -8,13 +8,14 @@ other interactive security challenges rather than attempting to bypass them.
 from __future__ import annotations
 
 import html
+import json
 import os
 import re
 import sys
 import time
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
 import requests
 
@@ -30,6 +31,9 @@ from termux.refresh_wizz_from_chrome import (  # noqa: E402
     RUNTIME_FILE,
     _status,
     _validate_candidate,
+    _try_saved_session,
+    _verified_state,
+    SessionCheckUnavailable,
     _auth_request,
     _rate_limited,
 )
@@ -38,11 +42,14 @@ from scanner import WizzRequestRejected
 
 CHALLENGE_RE = re.compile(
     r"captcha|verify you are human|security check|verification code|one[- ]time|"
-    r"passkey|two[- ]factor|multi[- ]factor|authenticator|enter.*code",
+    r"passkey|two[- ]factor|multi[- ]factor|authenticator|enter (?:your |the )?(?:security )?code",
     re.I,
 )
 AUTH_ERROR_RE = re.compile(
-    r"incorrect|invalid password|wrong password|login failed|invalid username|invalid email",
+    r"\b(?:incorrect|invalid|wrong) (?:password|user ?name|e-?mail(?: address)?|credentials)\b|"
+    r"\b(?:password|user ?name|e-?mail(?: address)?|credentials) (?:is |are )?(?:incorrect|invalid|wrong)\b|"
+    r"\b(?:invalid login credentials|account (?:is |has been )?(?:temporarily )?(?:locked|disabled)|"
+    r"too many (?:failed |login |sign-in )?attempts)\b",
     re.I,
 )
 
@@ -77,19 +84,26 @@ class VisibleTextParser(HTMLParser):
 
     def __init__(self):
         super().__init__()
-        self.hidden_depth = 0
+        self.hidden_tags = []
         self.parts: list[str] = []
 
     def handle_starttag(self, tag, attrs):
-        if tag.lower() in self.HIDDEN:
-            self.hidden_depth += 1
+        attrs = dict(attrs)
+        if tag in {'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link',
+                   'meta', 'param', 'source', 'track', 'wbr'}:
+            return
+        style = re.sub(r'\s+', '', attrs.get('style') or '').lower()
+        if (tag in self.HIDDEN or 'hidden' in attrs or attrs.get('aria-hidden') == 'true'
+                or 'display:none' in style or 'visibility:hidden' in style
+                or (self.hidden_tags and tag == self.hidden_tags[-1])):
+            self.hidden_tags.append(tag)
 
     def handle_endtag(self, tag):
-        if tag.lower() in self.HIDDEN and self.hidden_depth:
-            self.hidden_depth -= 1
+        if self.hidden_tags and self.hidden_tags[-1] == tag:
+            self.hidden_tags.pop()
 
     def handle_data(self, data):
-        if self.hidden_depth == 0 and str(data or "").strip():
+        if not self.hidden_tags and str(data or "").strip():
             self.parts.append(str(data))
 
 
@@ -97,7 +111,7 @@ def _visible_text(value: str) -> str:
     parser = VisibleTextParser()
     try:
         parser.feed(str(value or ""))
-        return " ".join(parser.parts)
+        return " ".join(" ".join(parser.parts).split())
     except Exception:
         return ""
 
@@ -121,7 +135,7 @@ def _looks_authenticated(response: requests.Response) -> bool:
     text = _visible_text(response.text or "")
     if CHALLENGE_RE.search(text):
         return False
-    if "private-page" in url and not _login_form(response):
+    if "private-page" in urlsplit(url).path and not _login_form(response):
         return response.status_code == 200
     return False
 
@@ -171,14 +185,50 @@ def _cookie_state(session: requests.Session) -> dict:
 def _save_runtime(runtime: dict) -> None:
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     tmp = RUNTIME_FILE.with_suffix(".tmp")
-    tmp.write_text(__import__("json").dumps(runtime, indent=2) + "\n", encoding="utf-8")
+    tmp.write_text(json.dumps(runtime, indent=2) + "\n", encoding="utf-8")
     os.chmod(tmp, 0o600)
     tmp.replace(RUNTIME_FILE)
     os.chmod(RUNTIME_FILE, 0o600)
 
 
+def _trusted_page(url):
+    try:
+        parsed = urlsplit(url)
+        host = parsed.hostname or ''
+        return (parsed.scheme == 'https' and parsed.port in (None, 443)
+                and parsed.username is None and (host == 'wizzair.com' or host.endswith('.wizzair.com')))
+    except ValueError:
+        return False
+
+
 def _main() -> int:
-    creds = CredentialVault().load()
+    saved_first = os.environ.get('AYCF_CHECK_SAVED_FIRST')
+    if not os.environ.get('AYCF_VERIFY_LOGIN') and saved_first in {'manual', 'outage'} and RUNTIME_FILE.exists():
+        try:
+            saved_runtime = json.loads(RUNTIME_FILE.read_text(encoding='utf-8'))
+            if not isinstance(saved_runtime, dict):
+                return 2
+            if _try_saved_session(saved_runtime):
+                return 18 if saved_first == 'outage' else 0
+        except SessionCheckUnavailable:
+            return 20
+        except (ValueError, OSError):
+            return 2
+    verifying = os.environ.get('AYCF_VERIFY_LOGIN') == '1'
+    try:
+        credentials = CredentialVault()
+        if verifying:
+            # The local form sends these through an anonymous pipe. Never use
+            # arguments, environment variables, temporary files or log text.
+            creds = json.loads(sys.stdin.buffer.read(8193))
+            if not isinstance(creds, dict) or not all(
+                    isinstance(creds.get(k), str) and creds[k] for k in ('username', 'password')):
+                return 25
+        else:
+            creds = credentials.load()
+    except (RuntimeError, ValueError, OSError):
+        print('[AYCF] Encrypted login unavailable. Stored data was left untouched.')
+        return 11
     if not creds:
         print("[AYCF] Direct Wizz renewal unavailable: no encrypted login credentials configured.")
         return 10
@@ -186,9 +236,12 @@ def _main() -> int:
         print("[AYCF] Direct Wizz renewal unavailable: no verified runtime template exists.")
         return 2
 
-    import json
-
-    runtime = json.loads(RUNTIME_FILE.read_text(encoding="utf-8"))
+    try:
+        runtime = json.loads(RUNTIME_FILE.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return 2
+    if not isinstance(runtime, dict) or not _trusted_page(runtime.get('availability_url') or ''):
+        return 2
     session = requests.Session()
     session.headers.update(
         {
@@ -202,20 +255,22 @@ def _main() -> int:
 
     try:
         response = _auth_request(session.get, PRIVATE_PAGE, timeout=30, allow_redirects=True)
-    except requests.RequestException as exc:
-        print(f"[AYCF] Direct Wizz renewal could not open login flow: {exc}")
+    except requests.RequestException:
+        print("[AYCF] Could not reach Wizz to check the login.")
         return 20
 
-    if _looks_authenticated(response):
-        pass
-    else:
+    if response.status_code >= 500 or response.status_code == 408:
+        return 20
+    if not _trusted_page(response.url):
+        return 13
+    if not _looks_authenticated(response):
         text = _visible_text(response.text or "")
         if CHALLENGE_RE.search(text):
             print("[AYCF] Wizz requires an interactive security challenge; Chrome/manual attention is required.")
             return 12
         form = _login_form(response)
         if not form:
-            print(f"[AYCF] Direct Wizz login form was not found ({response.url}).")
+            print("[AYCF] Direct Wizz login form was not found.")
             return 13
 
         inputs = form.get("inputs") or []
@@ -235,31 +290,46 @@ def _main() -> int:
         payload[password_name] = creds["password"]
         action = urljoin(response.url, form.get("action") or response.url)
 
+        if form['method'] != 'post' or not _trusted_page(action):
+            print('[AYCF] Unsupported login form. No credentials submitted.')
+            return 13
         try:
-            if (form.get("method") or "post").lower() == "get":
-                response = _auth_request(session.get, action, params=payload, timeout=30, allow_redirects=True)
-            else:
-                response = _auth_request(session.post, action, data=payload, timeout=30, allow_redirects=True)
-        except requests.RequestException as exc:
-            print(f"[AYCF] Direct Wizz login submission failed: {exc}")
+            # A 307/308 redirect must never replay a password. Follow ordinary
+            # redirects as GET requests with the same shared request budget.
+            response = _auth_request(session.post, action, data=payload, timeout=30, allow_redirects=False)
+            if response.status_code in (301, 302, 303):
+                target = urljoin(action, response.headers.get('Location', ''))
+                if not response.headers.get('Location') or not _trusted_page(target):
+                    return 13
+                response = _auth_request(session.get, target, timeout=30, allow_redirects=True)
+            elif response.status_code in (307, 308):
+                return 13
+        except requests.RequestException:
+            print("[AYCF] Sign-in response interrupted. The saved session is unchanged.")
             return 20
 
-        text = _visible_text(response.text or "")
-        if CHALLENGE_RE.search(text):
-            print("[AYCF] Wizz login reached an interactive security challenge; Chrome/manual attention is required.")
-            return 12
-        if AUTH_ERROR_RE.search(text):
-            print("[AYCF] Wizz rejected the encrypted credentials. Update the credential vault.")
-            return 14
-
-        if not _looks_authenticated(response):
+        for check in range(2):
+            if response.status_code >= 500 or response.status_code == 408:
+                return 20
+            if not _trusted_page(response.url):
+                return 13
+            text = _visible_text(response.text or "")
+            if CHALLENGE_RE.search(text):
+                print("[AYCF] Wizz requires interactive verification.")
+                return 12
+            if _looks_authenticated(response):
+                break
+            if (AUTH_ERROR_RE.search(text) or response.status_code == 401 or
+                    (_login_form(response) and re.search(r'\b(?:login|sign[- ]in) failed\b', text, re.I))):
+                print("[AYCF] Wizz declined sign-in. Automatic password attempts paused.")
+                return 14
+            if check or _login_form(response) or response.status_code in (401, 403):
+                print("[AYCF] Wizz did not confirm sign-in. Keeping the encrypted login.")
+                return 15
             try:
                 response = _auth_request(session.get, PRIVATE_PAGE, timeout=30, allow_redirects=True)
             except requests.RequestException:
-                pass
-        if not _looks_authenticated(response):
-            print(f"[AYCF] Direct Wizz login did not reach the authenticated wallet ({response.url}).")
-            return 15
+                return 20
 
     candidate = _cookie_state(session)
     if not candidate["cookies"]:
@@ -270,11 +340,13 @@ def _main() -> int:
         client, preflight = _validate_candidate(candidate, runtime)
     except (WizzRateLimited, WizzRequestRejected):
         raise
-    except Exception as exc:
-        print(f"[AYCF] Direct Wizz session validation failed: {exc}")
+    except Exception:
+        print("[AYCF] The new Wizz session could not verify flight access.")
         return 17
 
-    SessionVault().save(candidate)
+    SessionVault().save(_verified_state(candidate, client))
+    if verifying:
+        credentials.save(creds['username'], creds['password'])
     from route_directory import capture_from_html
     capture_from_html(response.text)
     runtime["availability_url"] = client.dynamic_url

@@ -98,5 +98,23 @@ def run(*, scan_lock_owned=False, expected_run_id=None):
         return {'state': 'error', 'message': 'Automatic fare checks could not run; saved fares are unchanged.'}
 
 
+def log_summary(result):
+    # The UI retains the previous batch while waiting. Logging that full batch
+    # on every wake made old quotes look new and crowded out scan diagnostics.
+    from datetime import datetime
+    try:
+        last = datetime.fromisoformat(result['last_batch_at'])
+        checked = datetime.fromisoformat(result['last_checked'])
+        reused = checked > last
+    except (ValueError, TypeError, KeyError):
+        reused = False
+    state = result.get('state', 'unknown')
+    if reused and state == 'complete':
+        state = 'waiting'
+    return {'fares': state, 'next_due': result.get('next_due'),
+            'free_checks': len(result.get('free_checks') or []),
+            'last_batch_at': result.get('last_batch_at')}
+
+
 if __name__ == '__main__':
-    print(json.dumps(run(), sort_keys=True))
+    print(json.dumps(log_summary(run()), sort_keys=True))

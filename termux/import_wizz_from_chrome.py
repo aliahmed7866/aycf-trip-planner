@@ -250,7 +250,7 @@ def main():
         raise SystemExit("Chrome DevTools did not expose a browser WebSocket endpoint.")
     target = _find_wizz_page()
     page_ws = target["webSocketDebuggerUrl"]
-    print(f"Found authenticated Wizz tab: {target.get('url', '')}")
+    print("Found the authenticated Wizz tab.")
     aliases = _station_aliases(page_ws)
     captured = _capture_availability_request(page_ws)
     if not captured:
@@ -291,6 +291,10 @@ def main():
     # prevents a future GET-only discovery capture from poisoning auth refresh.
     SessionVault().save(state)
     write_runtime(RUNTIME_FILE, runtime)
+    from termux.auth_recovery import verified_import
+    from termux.refresh_wizz_from_chrome import _status
+    _status(True, 'captured', 'Verified a flight search in Chrome.')
+    verified_import()
     from route_directory import save_directory
     if save_directory(_route_menu(page_ws)):
         print("[AYCF] Saved directed airport route directory from Multipass.")

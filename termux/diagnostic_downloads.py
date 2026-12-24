@@ -56,6 +56,7 @@ def installed_revision(root):
 
 def make_bundle(log_dir, root, rate_limit, events):
     from termux.run_state import read_status
+    from termux.auth_recovery import recovery_status
     from route_directory import directory_status
     status = read_status()
     latest_run = {key: status[key] for key in (
@@ -81,6 +82,7 @@ def make_bundle(log_dir, root, rate_limit, events):
             archive.writestr(name + '.txt', text)
         report = {'generated_at': datetime.now(timezone.utc).isoformat(),
                   'installed_revision': installed_revision(root),
+                  'login_recovery': recovery_status(),
                   'latest_run': latest_run, 'directory': directory_status(),
                   'logs': logs, 'rate_limit': rate_limit, 'rate_limit_events': events,
                   'notes': [

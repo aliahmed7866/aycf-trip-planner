@@ -17,7 +17,7 @@ from stability_cache import refresh_stability_cache
 import tiered_morning
 from termux.run_state import (single_scan_lock, write_status, read_status,
                              automatic_scan_completed_today, request_manual_scan)
-from termux.auth_recovery import refresh_timeout, server_session_recovery_due
+from termux.auth_recovery import guarded_repair, recovery_status, refresh_timeout, server_session_recovery_due
 from watch_service import check_watches
 from scan_observability import log as print, observed_scan
 
@@ -28,21 +28,20 @@ REFRESH = ROOT / "termux" / "auto-refresh-wizz.sh"
 def _refresh(reason: str) -> bool:
     if os.environ.get("AYCF_AUTO_REFRESH_WIZZ_SESSION", "true").lower() != "true":
         return False
-    write_status("renewing_auth", reason)
-    print(f"[AYCF] Automatic Wizz session refresh: {reason}", flush=True)
-    try:
-        result = subprocess.run(["bash", str(REFRESH)], cwd=str(ROOT), env=os.environ.copy(), timeout=refresh_timeout(), check=False)
-    except Exception as exc:
-        print(f"[AYCF] Automatic Wizz refresh could not run: {exc}", flush=True)
-        write_status("auth_failed", str(exc))
-        return False
-    if result.returncode == 0:
-        write_status("running", "Wizz session ready; continuing scan.")
+    def renew():
+        write_status("renewing_auth", reason)
+        print(f"[AYCF] Automatic Wizz session refresh: {reason}", flush=True)
+        return subprocess.run(["bash", str(REFRESH)], cwd=str(ROOT), env=os.environ.copy(),
+                              timeout=refresh_timeout(), check=False).returncode
+
+    rc = guarded_repair(renew)
+    if rc == 0:
+        write_status("running", "Wizz session ready. Continuing scan.")
         return True
     if read_status().get('state') in {'request_rejected', 'rate_limited'}:
         return False
-    print(f"[AYCF] Automatic Wizz refresh was not available (exit {result.returncode}).", flush=True)
-    write_status("auth_failed", f"Automatic Wizz renewal exited {result.returncode}.", refresh_exit_code=result.returncode)
+    print(f"[AYCF] Automatic Wizz refresh was not available (exit {rc}).", flush=True)
+    write_status("auth_failed", f"Automatic Wizz renewal exited {rc}.", refresh_exit_code=rc)
     return False
 
 
@@ -54,18 +53,17 @@ def _is_server_error(exc: requests.HTTPError) -> bool:
 def _refresh_after_server_failures() -> bool:
     """Try only validated direct renewal; ambiguous 500s never launch Chrome."""
     check_cooldown()
-    if not server_session_recovery_due():
+    if recovery_status().get("waiting") or not server_session_recovery_due():
         return False
-    print('[AYCF] Repeated HTTP 500 scan failures; testing a fresh Wizz session '
-          'with direct login (limited to once per hour). Completed checks are preserved.', flush=True)
-    write_status('renewing_auth', 'Checking whether repeated HTTP 500 failures are session-related.')
-    try:
-        rc = subprocess.run(
-            [sys.executable, str(ROOT / 'termux' / 'refresh_wizz_direct.py')],
-            cwd=str(ROOT), env=os.environ.copy(), timeout=refresh_timeout(), check=False,
-        ).returncode
-    except (OSError, subprocess.TimeoutExpired):
-        print('[AYCF] Direct session recovery could not complete; retaining outage backoff.', flush=True)
+    print('[AYCF] Repeated HTTP 500 errors. Checking saved access before any sign-in.', flush=True)
+    write_status('renewing_auth', 'Checking saved access after repeated server errors.')
+    rc = guarded_repair(lambda: subprocess.run(
+        [sys.executable, str(ROOT / 'termux' / 'refresh_wizz_direct.py')],
+        cwd=str(ROOT), env={**os.environ, 'AYCF_CHECK_SAVED_FIRST': 'outage'},
+        timeout=refresh_timeout(), check=False,
+    ).returncode)
+    if rc == 18:
+        print('[AYCF] Existing session verified. Keeping server backoff without a new login.', flush=True)
         return False
     check_cooldown()
     if rc == 6:
@@ -95,7 +93,10 @@ def _renewal_required(reason: str) -> dict:
     if status.get('state') == 'request_rejected':
         return {'ok': False, 'state': 'request_rejected', 'scan_performed': False,
                 'http_status': 418, 'message': status.get('message', reason)}
-    message = f"Wizz authentication renewal required; scan progress preserved. {reason}".strip()
+    recovery = recovery_status()
+    if recovery and not recovery['manual']:
+        return _service_unavailable('Session check interrupted.', retry_epoch=recovery['retry_at'])
+    message = recovery.get('message') or "Wizz sign-in needs attention. Scan progress is preserved."
     print(f"[AYCF] {message}", flush=True)
     write_status("attention_required", message, scan_performed=False)
     return {"ok": False, "state": "wizz_authentication_required", "scan_performed": False, "message": message}
@@ -130,8 +131,11 @@ def _partial_retry(result, repeated):
     return retry
 
 
-def _service_unavailable(reason: str) -> dict:
+def _service_unavailable(reason: str, *, retry_epoch=None) -> dict:
     retry = _retry_details()
+    if retry_epoch:
+        retry = {'retry_at_epoch': retry_epoch,
+                 'retry_at': datetime.fromtimestamp(retry_epoch, timezone.utc).isoformat()}
     retry_at = retry['retry_at']
     message = f"Wizz service is temporarily unavailable; scan progress preserved. Retry after {retry_at} on the next supervisor wake. {reason}".strip()
     print(f"[AYCF] {message}", flush=True)
@@ -197,6 +201,8 @@ def _run_once(force: bool, *, locked_db=None, before_scan=None):
             print(f"[AYCF] Wizz session renewed; resuming preserved scan progress ({recoveries}/{max_recoveries}).", flush=True)
             if read_status().get('progress'):
                 force = False
+        except (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError):
+            return _service_unavailable('Connection interrupted while fetching data. Saved flights are unchanged.')
         except requests.HTTPError as exc:
             if not _is_server_error(exc):
                 raise

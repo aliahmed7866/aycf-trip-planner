@@ -5,7 +5,7 @@
   <div>
     <div class="eyebrow mb-2">Operations console</div>
     <h1 class="h2 section-title mb-2">System status</h1>
-    <p class="muted mb-0">Live health, authentication, automation cadence and manual recovery controls for this AYCF node.</p>
+    <p class="muted mb-0">Check when flights last updated and what happens next.</p>
   </div>
   <span id="overall-pill" class="pill {% if health.ok %}success{% else %}warning{% endif %}">
     <span class="status-dot"></span>
@@ -15,17 +15,47 @@
 
 <div id="scan-guidance" class="alert alert-warning" role="status" {% if not health.guidance %}hidden{% endif %}>{{ health.guidance }}</div>
 
-<div class="surface p-3 mb-4">
-  <strong>Wizz request budget</strong>
-  <p id="wizz-budget" class="small mb-1 mt-2">{{ health.rate_limit.budget_text }}</p>
-  <p class="small muted mb-0">Our precautionary budget, not a published Wizz allowance. Includes managed scan and authentication attempts since this update; browser activity is not counted.</p>
-</div>
-
-<div class="surface p-3 mb-4">
-  <strong>Last recorded Wizz 429</strong>
-  <p class="small muted mt-2">This is the saved response preview, not a new request. Wizz's retry advice and AYCF's cooldown are recorded separately in the diagnostics download.</p>
-  <pre id="wizz-last-response" class="mono small mb-0" style="white-space:pre-wrap;max-height:300px;overflow:auto">{% if health.rate_limit.last_limit %}{{ health.rate_limit.last_limit|tojson(indent=2) }}{% else %}No detailed 429 record saved yet. Older logs may predate response capture.{% endif %}</pre>
-</div>
+<details id="wizz-login" class="surface p-3 mb-4" style="scroll-margin-top:6rem" {% if health.login_recovery.manual %}open{% endif %}>
+  <summary class="fw-bold">Wizz sign-in</summary>
+  <p class="muted small mt-3 mb-1" id="login-summary"></p>
+  <p class="small muted">Saved flights stay searchable. After verification, AYCF resumes pending work automatically.</p>
+  <div class="row g-3 align-items-start">
+    <div class="col-md-6 d-grid gap-2">
+      <form method="post" action="{{ url_for('system_health.repair_auth') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button class="btn btn-primary w-100" type="submit" data-login-action data-wizz-network-action {% if health.login_blocked %}disabled{% endif %}>Repair Wizz authentication</button>
+      </form>
+      <p class="small muted mb-0">Checks the saved session first. If it has expired, tries the saved login once.</p>
+      {% if local_login %}
+      <details class="surface-inset p-3">
+        <summary>Change saved Wizz login</summary>
+        <form method="post" action="{{ url_for('system_health.repair_auth') }}" class="d-grid gap-2 mt-3">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="action" value="verify-login">
+          <label for="wizz-user">Email or username</label>
+          <input class="form-control" id="wizz-user" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="320" required>
+          <label for="wizz-pass">Wizz password</label>
+          <input class="form-control" id="wizz-pass" name="password" type="password" autocomplete="current-password" maxlength="512" required>
+          <p class="small muted mb-1">Only saved after Wizz confirms flight access. Encrypted on this phone for automatic renewal.</p>
+          <button type="submit" class="btn btn-primary" data-login-action {% if health.login_blocked %}disabled{% endif %}>Verify and save</button>
+        </form>
+      </details>
+      {% endif %}
+    </div>
+    <div class="col-md-6">
+      {% if local_login %}
+      <form method="post" action="{{ url_for('system_health.repair_auth') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" value="browser">
+        <button class="btn btn-outline-light w-100" type="submit" data-login-action {% if health.login_blocked %}disabled{% endif %}>Use signed-in Chrome session</button>
+      </form>
+      <p class="small muted mt-2 mb-0">For verification prompts, open <a href="https://multipass.wizzair.com/en/w6/subscriptions/spa/private-page/wallets" rel="noopener noreferrer" target="_blank">Wizz Multipass</a> in Chrome and sign in first. This option needs wireless debugging paired with Termux. It never submits a password.</p>
+      {% else %}
+      <p class="small muted">Open AYCF on the phone via localhost to change a login or import a Chrome session.</p>
+      {% endif %}
+    </div>
+  </div>
+</details>
 
 <section class="surface p-3 mb-4" aria-live="polite">
   <div id="scan-progress-detail">{% set p = health.scan.get('progress', {}) %}{% if p %}{{ p.completed_groups }}/{{ p.total_groups }} groups complete · {{ p.live_requests }} requests · {{ p.flights_found }} flight records{% if health.scan.get('state') == 'running' %} · about {{ (p.eta_seconds / 60)|round|int }} minutes remaining{% endif %}{% else %}Scan progress will appear here when a scan starts.{% endif %}</div>
@@ -39,14 +69,26 @@
   <div class="col-md-6 col-xl-3"><div class="surface-flat metric h-100"><div class="d-flex align-items-center justify-content-between gap-2"><div class="metric-kicker">Morning scan</div><span class="pill">Scanner</span></div><div class="metric-value fs-4" id="scan-state">{{ health.scan.get('state', 'idle')|replace('_',' ')|title }}</div><div class="metric-label" id="scan-message">{{ health.scan.get('message', 'No scan has run since the new status system was installed.') }}</div></div></div>
 </div>
 
+<div class="surface p-3 mb-4">
+  <strong>Wizz request budget</strong>
+  <p id="wizz-budget" class="small mb-1 mt-2">{{ health.rate_limit.budget_text }}</p>
+  <p class="small muted mb-0">Our precautionary budget, not a published Wizz allowance. Includes managed scan and authentication attempts since this update; browser activity is not counted.</p>
+</div>
+
+<details class="surface p-3 mb-4" {% if health.rate_limit.notice %}open{% endif %}>
+  <summary>Last recorded Wizz 429</summary>
+  <p class="small muted mt-2">This is the saved response preview, not a new request. Wizz's retry advice and AYCF's cooldown are recorded separately in the diagnostics download.</p>
+  <pre id="wizz-last-response" class="mono small mb-0" style="white-space:pre-wrap;max-height:300px;overflow:auto">{% if health.rate_limit.last_limit %}{{ health.rate_limit.last_limit|tojson(indent=2) }}{% else %}No detailed 429 record saved yet. Older logs may predate response capture.{% endif %}</pre>
+</details>
+
 <div class="row g-3 mb-4">
   <div class="col-lg-7">
     <div class="surface p-4 h-100">
-      <div class="d-flex align-items-start justify-content-between gap-3 mb-4"><div><div class="eyebrow mb-1">Automation heartbeat</div><h2 class="h5 section-title mb-1">Supervisor cadence</h2><div class="muted small">The phone wakes roughly every 15 minutes; heavier network work is rate-limited automatically.</div></div><span class="pill success"><span class="status-dot"></span>Node online</span></div>
+      <div class="d-flex align-items-start justify-content-between gap-3 mb-4"><div><div class="eyebrow mb-1">Automatic checks</div><h2 class="h5 section-title mb-1">Recent activity</h2><div class="muted small">The phone wakes roughly every 15 minutes; heavier network work is rate-limited automatically.</div></div><span class="pill success"><span class="status-dot"></span>Node online</span></div>
       <div class="row g-3">
         <div class="col-6"><div class="surface-inset p-3 h-100"><div class="metric-kicker">Last wake</div><div class="fw-bold mt-2" id="age-wake">{% if health.ages.wake is not none %}{{ health.ages.wake }}s ago{% else %}—{% endif %}</div></div></div>
         <div class="col-6"><div class="surface-inset p-3 h-100"><div class="metric-kicker">Health check</div><div class="fw-bold mt-2" id="age-health">{% if health.ages.health is not none %}{{ health.ages.health }}s ago{% else %}—{% endif %}</div></div></div>
-        <div class="col-6"><div class="surface-inset p-3 h-100"><div class="metric-kicker">Healthy auth</div><div class="fw-bold mt-2" id="age-health-success">{% if health.ages.health_success is not none %}{{ health.ages.health_success }}s ago{% else %}—{% endif %}</div></div></div>
+        <div class="col-6"><div class="surface-inset p-3 h-100"><div class="metric-kicker">Last verified login</div><div class="fw-bold mt-2" id="age-health-success">{% if health.ages.health_success is not none %}{{ health.ages.health_success }}s ago{% else %}—{% endif %}</div></div></div>
         <div class="col-6"><div class="surface-inset p-3 h-100"><div class="metric-kicker">Scan updated</div><div class="fw-bold mt-2" id="age-scan">{% if health.ages.scan is not none %}{{ health.ages.scan }}s ago{% else %}—{% endif %}</div></div></div>
       </div>
       <div id="rate-limit-details" class="surface-inset p-3 mt-3" {% if not health.rate_limit.notice %}hidden{% endif %}>
@@ -58,11 +100,11 @@
   </div>
   <div class="col-lg-5">
     <div class="surface p-4 h-100">
-      <div class="eyebrow mb-1">Quick actions</div><h2 class="h5 section-title mb-2">Manual intervention</h2>
-      <p class="muted small mb-4">Use these only when you want to override the normal automatic flow. Shared scan locking prevents duplicate launches.</p>
+      <div class="eyebrow mb-1">Quick actions</div><h2 class="h5 section-title mb-2">Scan controls</h2>
+      <p class="muted small mb-4">AYCF resumes unfinished checks automatically. Only one scan runs at a time.</p>
       <div class="d-grid gap-2">
         <form method="post" action="{{ url_for('system_health.check_now') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-outline-light w-100" type="submit" data-wizz-network-action {% if health.rate_limit.blocked %}disabled{% endif %}>Run health check</button></form>
-        <form method="post" action="{{ url_for('system_health.repair_auth') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-outline-light w-100" type="submit" data-wizz-network-action {% if health.rate_limit.blocked %}disabled{% endif %}>Repair Wizz authentication</button></form>
+        <a class="btn btn-outline-light w-100" id="login-link" href="#wizz-login">Manage Wizz sign-in</a>
         <form method="post" action="{{ url_for('system_health.run_scan') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-primary w-100" type="submit" data-wizz-network-action {% if health.rate_limit.blocked %}disabled{% endif %}>Run AYCF morning scan</button></form>
         <p class="small muted mt-2 mb-0">Resumes unfinished checks after an interruption. Completed checks are kept; a fresh reset is not needed to retry.</p>
         <div class="surface-inset p-3 mt-2">
@@ -101,7 +143,33 @@
 {% block scripts %}
 <script>
 (function(){
-  function age(v){ return v === null || v === undefined ? '—' : `${v}s ago`; }
+  function age(v){
+    if(v == null) return '—';
+    if(v < 60) return 'Just now';
+    if(v < 3600) return Math.floor(v/60)+' min ago';
+    if(v < 86400) return Math.floor(v/3600)+'h '+Math.floor(v%3600/60)+'m ago';
+    return Math.floor(v/86400)+'d ago';
+  }
+  const login = document.getElementById('wizz-login');
+  document.getElementById('login-link').addEventListener('click', () => { login.open = true; });
+  if(location.hash === '#wizz-login') login.open = true;
+  let needsLogin = false;
+  function updateLogin(recovery, blocked, ages){
+    const summary = document.getElementById('login-summary');
+    summary.textContent = recovery.attempts ? 'Last attempt ' + age(ages.login_attempt) +
+      ' · ' + recovery.attempts + (recovery.attempts === 1 ? ' attempt' : ' attempts') :
+      (ages.health_success == null ? '' : 'Last verified ' + age(ages.health_success));
+    if(recovery.manual && !needsLogin) login.open = true;
+    needsLogin = !!recovery.manual;
+    login.querySelectorAll('[data-login-action]').forEach(button => { button.disabled = !!blocked; });
+    for(const [id, key] of [['wake','wake'],['health','health'],['health-success','health_success'],['scan','scan']]){
+      document.getElementById('age-'+id).textContent = age(ages[key]);
+    }
+  }
+  updateLogin({{ health.login_recovery|tojson }}, {{ health.login_blocked|tojson }}, {{ health.ages|tojson }});
+  login.addEventListener('submit', () => {
+    login.querySelectorAll('button').forEach(button => { button.disabled = true; });
+  });
   function title(v){ return String(v || 'unknown').replaceAll('_',' ').replace(/\b\w/g, c => c.toUpperCase()); }
   async function refreshHealth(){
     try {
@@ -126,6 +194,7 @@
       document.getElementById('rate-limit-retry').textContent = rateLimit.retry_label || 'Awaiting saved retry time';
       document.getElementById('rate-limit-interval').textContent = rateLimit.effective_request_interval ? `${rateLimit.effective_request_interval}s` : 'Slower on resume';
       document.querySelectorAll('[data-wizz-network-action]').forEach(button => { button.disabled = !!rateLimit.blocked; });
+      updateLogin(h.login_recovery || {}, h.login_blocked, h.ages);
       document.getElementById('supervisor-state').textContent = title(h.supervisor.state || 'not started');
       document.getElementById('supervisor-message').textContent = h.supervisor.message || 'No supervisor status yet.';
       document.getElementById('wizz-state').textContent = title(h.wizz.state || 'unknown');
@@ -143,10 +212,6 @@
         'Scan progress will appear here when a scan starts.';
       document.getElementById('directory-status').textContent = (h.directory || {}).message || '';
 
-      document.getElementById('age-wake').textContent = age(h.ages.wake);
-      document.getElementById('age-health').textContent = age(h.ages.health);
-      document.getElementById('age-health-success').textContent = age(h.ages.health_success);
-      document.getElementById('age-scan').textContent = age(h.ages.scan);
     } catch (_) {}
   }
   document.getElementById('fresh-scan-form').addEventListener('submit', event => {
@@ -154,7 +219,8 @@
     button.disabled = true;
     button.textContent = 'Preparing resume…';
   });
-  setInterval(refreshHealth, 10000);
+  setInterval(() => { if(!document.hidden) refreshHealth(); }, 10000);
+  document.addEventListener('visibilitychange', () => { if(!document.hidden) refreshHealth(); });
 })();
 </script>
 {% endblock %}
