@@ -4,13 +4,14 @@
 @font-face { font-family: Fraunces; src: url('fonts/display.woff') format('woff'); font-weight: 700; font-display: swap; }
 :root {
   color-scheme: light;
-  --bg: #f6f2e8; --panel: #fffdf7; --panel-2: #f6f4ea; --panel-3: #eceee1; --field: #fffefb;
-  --text: #1b362d; --muted: #53665d; --muted-2: #616b60; --line: #dcdccc; --line-strong: #adb8aa;
-  --accent: #1a614a; --accent-2: #194f3d; --tint: #e1ede3; --clay: #a34829; --sand: #f8e8cf;
-  --green: #206549; --cyan: #15646a; --amber: #8e4c0e; --red: #a1352a; --rose: #fae7df;
-  --action: #194f3d; --action-hover: #103c2f; --on-action: #fff9e8; --focus-ring: #b75220;
-  --sky: #fff1d5; --sky-ink: #153e30; --sky-wash: #fff1d5e0;
-  --shadow: 0 5px 18px #43371f0a, 0 1px 3px #43371f09; --shadow-soft: 0 2px 6px #43371f09;
+  --bg: #d7d1bf; --panel: #e8e2d0; --panel-2: #dfdac7; --panel-3: #d0d2bc; --field: #eee9da;
+  --text: #172f27; --muted: #414f44; --muted-2: #4d594d; --line: #c4bfab; --line-strong: #909b86;
+  --accent: #16553f; --accent-2: #144734; --tint: #c5d5c3; --clay: #853e23; --sand: #e6d1ac;
+  --green: #195138; --cyan: #125358; --amber: #733e0d; --red: #8d3024; --rose: #e9cbbd;
+  --action: #184936; --action-hover: #103c2f; --on-action: #f5edd7; --focus-ring: #94421d;
+  --sky: #e2d3af; --sky-ink: #143a2c; --sky-wash: #e2d3afe8;
+  --scene-light: .87; --scene-colour: .94;
+  --shadow: 0 5px 18px #43371f0d, 0 1px 3px #43371f0a; --shadow-soft: 0 2px 6px #43371f0d;
   --radius-xl: 22px; --radius-lg: 17px; --radius-md: 12px;
   --display: Fraunces, Georgia, serif;
   --bs-body-font-family: 'DM Sans', system-ui, sans-serif;
@@ -20,12 +21,13 @@
 }
 :root[data-theme="night"] {
   color-scheme: dark;
-  --bg: #0e1e1b; --panel: #182b25; --panel-2: #20362f; --panel-3: #294338; --field: #11221d;
-  --text: #fff6de; --muted: #bfcebf; --muted-2: #acbdaf; --line: #364e42; --line-strong: #627e6d;
-  --accent: #a3ddbb; --accent-2: #caebc2; --tint: #254738; --clay: #ffb18c; --sand: #433323;
-  --green: #a2e2b8; --cyan: #95ded9; --amber: #ffcc86; --red: #ffafa3; --rose: #422a26;
-  --action: #acdcb5; --action-hover: #c3ebc9; --on-action: #122f24; --focus-ring: #ffba82;
-  --sky: #10271f; --sky-ink: #fff2d2; --sky-wash: #10271feb;
+  --bg: #0c1a17; --panel: #152620; --panel-2: #1c3029; --panel-3: #263d33; --field: #101f1b;
+  --text: #e9e0c8; --muted: #b3c1b3; --muted-2: #a6b5a8; --line: #32483e; --line-strong: #597362;
+  --accent: #94cba9; --accent-2: #b4dcb3; --tint: #213f32; --clay: #e7a27f; --sand: #3d3021;
+  --green: #95d0a8; --cyan: #89c8c5; --amber: #e6b879; --red: #ec9d93; --rose: #3c2622;
+  --action: #91be9d; --action-hover: #a9d2ae; --on-action: #0c271c; --focus-ring: #eeaa73;
+  --sky: #0e211b; --sky-ink: #ebddbb; --sky-wash: #0e211bed;
+  --scene-light: .57; --scene-colour: .86;
   --shadow: 0 5px 18px #0002; --shadow-soft: 0 3px 8px #0002;
 }
 html { background: var(--bg); -webkit-text-size-adjust: 100%; scroll-padding-block: 90px; }
@@ -131,12 +133,12 @@ pre { color: var(--text); }
 .postcard-art { object-fit: cover; object-position: 65% 54%; z-index: -3; }
 .postcard::before { content: ""; z-index: -2; background: linear-gradient(90deg,var(--sky) 0%,var(--sky-wash) 31%,transparent 60%); }
 .postcard::after { content: ""; z-index: -1; box-shadow: inset 0 0 0 1px #52371d48; border-radius: inherit; background: url('landscapes/paper.svg'); mix-blend-mode: multiply; opacity: .18; }
-[data-theme=night] :is(.postcard-art,.trip-shortcut img) { filter: brightness(.65) saturate(.85); }
+.postcard-art, .trip-shortcut img, .login-landscape { filter: brightness(var(--scene-light)) saturate(var(--scene-colour)); }
 .postcard h1 { font-size: clamp(2rem,4.4vw,3.3rem); letter-spacing: -.04em; margin: 0; max-width: 14ch; }
 .postcard .eyebrow { margin-bottom: 8px; }
 .scene-caption, .scene-picker {
   display: flex; align-items: center; position: absolute; right: 14px; bottom: 14px; gap: 6px;
-  background: #10372ee8; color: #fff8e8; border-radius: 999px; border: 1px solid #fffff84d;
+  background: #10372ee8; color: #eee5cc; border-radius: 999px; border: 1px solid #fffff84d;
   font-size: .76rem; font-weight: 700; line-height: 1.2; padding: 7px 12px;
 }
 .scene-caption svg, .scene-picker svg { width: 15px; height: 15px; }

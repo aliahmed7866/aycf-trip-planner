@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400">
+<title>A sandstone arch above layered canyons in the American Southwest</title>
+<defs>
+<linearGradient id="sky" x1="0" y1="0" x2=".12" y2=".7"><stop stop-color="#485769"/><stop offset=".65" stop-color="#db8c71"/><stop offset="1" stop-color="#f6c38b"/></linearGradient>
+<g id="cloud"><path fill="#ffebce" d="M0 0Q12-5 35-5Q41-16 54-13Q79-46 111-19Q129-24 139-10Q167-9 180 0Z" opacity=".57"/></g>
+<g id="birds"><path fill="#274045" d="M0 0q9-3 18 4q6-8 16-7q-12 5-15 13Q14 3 0 0m41-22q8-2 13 2q7-6 13-5q-11 6-12 10q-6-5-14-7m27 23q8-1 12 3q6-7 13-6q-9 4-12 11q-6-6-13-8" opacity=".83"/></g>
+<g id="tree"><path fill="currentColor" d="M-3 0l1-29Q-19-27-18-40Q-26-50-16-58Q-14-76-7-76Q3-97 10-75Q24-70 19-56Q33-36 16-33Q12-26 2-29L4 0Z"/><path fill="#ffd678" d="M-2-31Q-22-32-18-43Q-25-55-16-58Q-13-74-6-76Q2-98 11-74Q1-77 0-60L-8-65L-3-51Q-15-47-2-31" opacity=".29"/></g>
+<g id="sprig"><path fill="currentColor" d="M0 0q3-48 43-87Q22-75 27-95Q7-89 18-66Q2-76-1-91Q-8-70 12-56Q-1-57-18-72Q-13-53 7-46Q0-21-4 0ZM20-57q16-25 46-15Q51-57 20-57M8-36q5-20 39-12Q29-31 8-36M2-21q8-16 27-9Q22-21 2-21M-1-17Q-25-15-31-41Q-5-36-1-17M35-82Q32-108 55-118Q56-98 35-82"/></g>
+</defs>
+<rect width="1200" height="400" fill="url(#sky)"/>
+<circle cx="741" cy="132" r="80" fill="#ffd477" opacity="0.14"/>
+<circle cx="741" cy="132" r="72" fill="#ffd477" opacity="1"/>
+<use href="#cloud" transform="translate(581 146) scale(0.92)"/>
+<use href="#cloud" transform="translate(426 103) scale(1.12)"/>
+<use href="#cloud" transform="translate(1000 141) scale(1.22)"/>
+<use href="#cloud" transform="translate(807 88) scale(0.57)"/>
+<use href="#birds" transform="translate(1021 94) scale(0.91)"/>
+<g transform="translate(587 261) scale(0.84)"><path fill="#dd8355" d="M-95 0L-66-17-54-54-42-62-41-128-26-132-23-145 47-144 55-127 60-123 67-42 81-21 100-14 126 0Z"/><path fill="#aa5d59" d="M-12-144L48-144 56-124 61-120 67-42 81-21 100-14 126 0H-15L-8-18-24-24-13-40-19-45-8-56-5-112-12-124Z"/><path fill="#ffd171" d="M-42-127L-26-132-23-145 47-144 48-140-10-138-15-124-20-124-23-65-24-125-33-122-39-60ZM-49-53L-15-58-45-48ZM-69-16L-43-26-40-43-39-23Z"/><path fill="#2f1f2c" d="M10-123h27l-17 5-4 27zM-8-53l55-6-51 10zm17 23 57-4 17 22-43-7z" opacity=".28"/></g>
+<g transform="translate(1035 266) scale(1)"><path fill="#ec8b55" d="M-95 0L-66-17-54-54-42-62-41-128-26-132-23-145 47-144 55-127 60-123 67-42 81-21 100-14 126 0Z"/><path fill="#b05140" d="M-12-144L48-144 56-124 61-120 67-42 81-21 100-14 126 0H-15L-8-18-24-24-13-40-19-45-8-56-5-112-12-124Z"/><path fill="#ffb163" d="M-42-127L-26-132-23-145 47-144 48-140-10-138-15-124-20-124-23-65-24-125-33-122-39-60ZM-49-53L-15-58-45-48ZM-69-16L-43-26-40-43-39-23Z"/><path fill="#2f1f2c" d="M10-123h27l-17 5-4 27zM-8-53l55-6-51 10zm17 23 57-4 17 22-43-7z" opacity=".28"/></g>
+<path fill="#774a50" d="M0 251L460 187L585 220L712 212L902 254L1200 223V400H0Z"/>
+<path fill="#bc6547" d="M0 313L600 242L670 277L791 243L923 258L1200 225V400H0Z"/>
+<path fill="#faab5e" d="M468 301L600 260 763 268 802 293 944 279 873 312Z"/>
+<path fill="#a44432" d="M673 306L741 261L768 216L765 186L789 124L825 91L877 74L921 77L956 97L966 126L960 150L967 220L985 245L1046 290L936 303L911 244L913 176Q910 120 864 135Q814 160 840 218L850 246L818 283L780 300Z"/>
+<path fill="#ec8046" d="M673 306L741 261L768 216L765 186L789 124L825 91L877 74L921 77L951 96L910 87L844 111L805 168L798 198L804 222L772 241L805 239L772 268ZM907 160L929 177L927 229L949 276L936 303L911 244L913 176Z"/>
+<path fill="#692f30" d="M823 133L849 107L910 94L945 113L946 137L935 156Q903 98 856 146L834 189L840 218L823 198L814 168ZM906 94L876 112L903 111ZM924 191L950 178L927 180ZM730 292L843 236L824 279L804 279L774 312Z"/>
+<path fill="#773731" d="M0 309Q653 335 852 266L1200 321V400H0Z"/>
+<path fill="#422a33" d="M0 335Q376 233 759 367Q1064 255 1200 265V400H0Z"/>
+<use href="#tree" transform="translate(1048 306) scale(1)" color="#202932"/><use href="#tree" transform="translate(1076 306) scale(0.71)" color="#202932"/><use href="#tree" transform="translate(1104 306) scale(0.96)" color="#202932"/><use href="#tree" transform="translate(1133 306) scale(0.67)" color="#202932"/><use href="#tree" transform="translate(1161 306) scale(0.92)" color="#202932"/><use href="#tree" transform="translate(1189 306) scale(1.17)" color="#202932"/>
+<path fill="#202932" d="M0 292Q128 275 236 317T440 365L674 400H0ZM1200 277L1152 305Q1108 309 1063 351L824 400H1200Z"/>
+<use href="#sprig" transform="translate(1098 405) scale(0.76)" color="#412f3e"/>
+<use href="#sprig" transform="translate(1138 403) scale(0.55)" color="#db8c71"/>
+<use href="#sprig" transform="translate(99 402) scale(1)" color="#db8c71"/>
+</svg>

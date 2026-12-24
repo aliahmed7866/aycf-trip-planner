@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400">
+<title>Sunset over sandstone cliffs and a Saudi Arabian oasis</title>
+<defs>
+<linearGradient id="sky" x1="0" y1="0" x2=".12" y2=".7"><stop stop-color="#274c59"/><stop offset=".65" stop-color="#b18a7a"/><stop offset="1" stop-color="#eeb777"/></linearGradient>
+<g id="cloud"><path fill="#ffebce" d="M0 0Q12-5 35-5Q41-16 54-13Q79-46 111-19Q129-24 139-10Q167-9 180 0Z" opacity=".57"/></g>
+<g id="birds"><path fill="#274045" d="M0 0q9-3 18 4q6-8 16-7q-12 5-15 13Q14 3 0 0m41-22q8-2 13 2q7-6 13-5q-11 6-12 10q-6-5-14-7m27 23q8-1 12 3q6-7 13-6q-9 4-12 11q-6-6-13-8" opacity=".83"/></g>
+<g id="palm"><path fill="#553631" d="M-4 2Q1-44-6-82L-2-86Q5-46 5 2Z"/><path fill="currentColor" d="M-3-79Q-35-87-48-54Q-47-80-33-84L-29-81-30-86Q-17-89-11-87Q-33-98-44-88Q-40-99-25-98L-26-94-21-98Q-11-97-4-90Q-5-105-25-112Q-6-114 0-94Q9-111 25-110Q10-104 5-93Q28-105 41-91Q17-93 5-83Q32-88 42-59L23-73 20-79 21-73Q11-80 3-80Q15-70 6-50Q7-73-4-78Q-15-71-21-47Q-27-68-8-78Z"/><path fill="#ffdb7c" d="M-46-63Q-33-89-6-82Q-33-91-46-63M-6-88Q-27-108-44-88Q-27-101-6-88M4-88Q28-102 40-91Q22-99 4-88" opacity=".45"/></g>
+<g id="sprig"><path fill="currentColor" d="M0 0q3-48 43-87Q22-75 27-95Q7-89 18-66Q2-76-1-91Q-8-70 12-56Q-1-57-18-72Q-13-53 7-46Q0-21-4 0ZM20-57q16-25 46-15Q51-57 20-57M8-36q5-20 39-12Q29-31 8-36M2-21q8-16 27-9Q22-21 2-21M-1-17Q-25-15-31-41Q-5-36-1-17M35-82Q32-108 55-118Q56-98 35-82"/></g>
+</defs>
+<rect width="1200" height="400" fill="url(#sky)"/>
+<circle cx="699" cy="148" r="87" fill="#ffc378" opacity="0.14"/>
+<circle cx="699" cy="148" r="79" fill="#ffc378" opacity="1"/>
+<use href="#cloud" transform="translate(539 162) scale(0.92)"/>
+<use href="#cloud" transform="translate(426 103) scale(1.12)"/>
+<use href="#cloud" transform="translate(1000 141) scale(1.22)"/>
+<use href="#cloud" transform="translate(807 88) scale(0.57)"/>
+<use href="#birds" transform="translate(606 116) scale(0.83)"/>
+<path fill="#ac7761" d="M0 206L480 143L691 163L754 122L1200 192V400H0Z"/>
+<g transform="translate(511 238) scale(1.08)"><path fill="#e5985c" d="M-95 0L-66-17-54-54-42-62-41-128-26-132-23-145 47-144 55-127 60-123 67-42 81-21 100-14 126 0Z"/><path fill="#ae6546" d="M-12-144L48-144 56-124 61-120 67-42 81-21 100-14 126 0H-15L-8-18-24-24-13-40-19-45-8-56-5-112-12-124Z"/><path fill="#ffc476" d="M-42-127L-26-132-23-145 47-144 48-140-10-138-15-124-20-124-23-65-24-125-33-122-39-60ZM-49-53L-15-58-45-48ZM-69-16L-43-26-40-43-39-23Z"/><path fill="#2f1f2c" d="M10-123h27l-17 5-4 27zM-8-53l55-6-51 10zm17 23 57-4 17 22-43-7z" opacity=".28"/></g>
+<g transform="translate(1104 265) scale(1.4)"><path fill="#de8546" d="M-95 0L-66-17-54-54-42-62-41-128-26-132-23-145 47-144 55-127 60-123 67-42 81-21 100-14 126 0Z"/><path fill="#ac4f31" d="M-12-144L48-144 56-124 61-120 67-42 81-21 100-14 126 0H-15L-8-18-24-24-13-40-19-45-8-56-5-112-12-124Z"/><path fill="#edaf56" d="M-42-127L-26-132-23-145 47-144 48-140-10-138-15-124-20-124-23-65-24-125-33-122-39-60ZM-49-53L-15-58-45-48ZM-69-16L-43-26-40-43-39-23Z"/><path fill="#2f1f2c" d="M10-123h27l-17 5-4 27zM-8-53l55-6-51 10zm17 23 57-4 17 22-43-7z" opacity=".28"/></g>
+<path fill="#745152" d="M0 210L395 228L537 211L711 255L1200 182V400H0Z"/>
+<g transform="translate(876 271) scale(1.26)"><path fill="#dc743b" d="M-95 0L-66-17-54-54-42-62-41-128-26-132-23-145 47-144 55-127 60-123 67-42 81-21 100-14 126 0Z"/><path fill="#8b412f" d="M-12-144L48-144 56-124 61-120 67-42 81-21 100-14 126 0H-15L-8-18-24-24-13-40-19-45-8-56-5-112-12-124Z"/><path fill="#ffbc63" d="M-42-127L-26-132-23-145 47-144 48-140-10-138-15-124-20-124-23-65-24-125-33-122-39-60ZM-49-53L-15-58-45-48ZM-69-16L-43-26-40-43-39-23Z"/><path fill="#2f1f2c" d="M10-123h27l-17 5-4 27zM-8-53l55-6-51 10zm17 23 57-4 17 22-43-7z" opacity=".28"/></g>
+<g transform="translate(970 276) scale(0.84)"><path fill="#bb5a35" d="M-95 0L-66-17-54-54-42-62-41-128-26-132-23-145 47-144 55-127 60-123 67-42 81-21 100-14 126 0Z"/><path fill="#873529" d="M-12-144L48-144 56-124 61-120 67-42 81-21 100-14 126 0H-15L-8-18-24-24-13-40-19-45-8-56-5-112-12-124Z"/><path fill="#f49f5d" d="M-42-127L-26-132-23-145 47-144 48-140-10-138-15-124-20-124-23-65-24-125-33-122-39-60ZM-49-53L-15-58-45-48ZM-69-16L-43-26-40-43-39-23Z"/><path fill="#2f1f2c" d="M10-123h27l-17 5-4 27zM-8-53l55-6-51 10zm17 23 57-4 17 22-43-7z" opacity=".28"/></g>
+<path fill="#e69a4c" d="M0 325Q400 167 815 272Q940 290 1200 239V400H0Z"/>
+<path fill="#a7462a" d="M437 222Q958 270 996 339Q706 291 437 222Z"/>
+<path fill="#b86638" d="M0 367Q749 201 1200 350V400H0Z"/>
+<path fill="#f1a356" d="M0 400Q508 382 765 313Q911 272 1200 302V400H0Z"/>
+<path fill="#8c4230" d="M0 403Q929 323 1200 363V400H0Z"/>
+<use href="#palm" transform="translate(588 305) scale(0.78)" color="#374351"/><use href="#palm" transform="translate(615 305) scale(0.55)" color="#374351"/><use href="#palm" transform="translate(642 305) scale(0.74)" color="#374351"/><use href="#palm" transform="translate(670 305) scale(0.52)" color="#374351"/><use href="#palm" transform="translate(697 305) scale(0.71)" color="#374351"/><use href="#palm" transform="translate(724 305) scale(0.9)" color="#374351"/><use href="#palm" transform="translate(751 305) scale(0.68)" color="#374351"/>
+<use href="#palm" transform="translate(994 301) scale(1.39)" color="#162c35"/><use href="#palm" transform="translate(1035 301) scale(0.99)" color="#162c35"/><use href="#palm" transform="translate(1076 301) scale(1.33)" color="#162c35"/><use href="#palm" transform="translate(1118 301) scale(0.93)" color="#162c35"/><use href="#palm" transform="translate(1159 301) scale(1.28)" color="#162c35"/><use href="#palm" transform="translate(1200 301) scale(1.62)" color="#162c35"/>
+<use href="#palm" transform="translate(1080 328) scale(1.78)" color="#162c35"/>
+<use href="#palm" transform="translate(499 293) scale(2.2)" color="#162c35"/>
+<path fill="#162c35" d="M0 292Q128 275 236 317T440 365L674 400H0ZM1200 277L1152 305Q1108 309 1063 351L824 400H1200Z"/>
+<use href="#sprig" transform="translate(1098 405) scale(0.76)" color="#374351"/>
+<use href="#sprig" transform="translate(1138 403) scale(0.55)" color="#b18a7a"/>
+<use href="#sprig" transform="translate(99 402) scale(1)" color="#b18a7a"/>
+</svg>

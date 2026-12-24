@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400">
+<title>Atlantic swells below Irish sea cliffs and a lookout tower</title>
+<defs>
+<linearGradient id="sky" x1="0" y1="0" x2=".12" y2=".7"><stop stop-color="#30575d"/><stop offset=".65" stop-color="#8eae9e"/><stop offset="1" stop-color="#ead297"/></linearGradient>
+<g id="cloud"><path fill="#ffebce" d="M0 0Q12-5 35-5Q41-16 54-13Q79-46 111-19Q129-24 139-10Q167-9 180 0Z" opacity=".57"/></g>
+<g id="birds"><path fill="#274045" d="M0 0q9-3 18 4q6-8 16-7q-12 5-15 13Q14 3 0 0m41-22q8-2 13 2q7-6 13-5q-11 6-12 10q-6-5-14-7m27 23q8-1 12 3q6-7 13-6q-9 4-12 11q-6-6-13-8" opacity=".83"/></g>
+<g id="sprig"><path fill="currentColor" d="M0 0q3-48 43-87Q22-75 27-95Q7-89 18-66Q2-76-1-91Q-8-70 12-56Q-1-57-18-72Q-13-53 7-46Q0-21-4 0ZM20-57q16-25 46-15Q51-57 20-57M8-36q5-20 39-12Q29-31 8-36M2-21q8-16 27-9Q22-21 2-21M-1-17Q-25-15-31-41Q-5-36-1-17M35-82Q32-108 55-118Q56-98 35-82"/></g>
+</defs>
+<rect width="1200" height="400" fill="url(#sky)"/>
+<circle cx="733" cy="146" r="79" fill="#ffd974" opacity="0.14"/>
+<circle cx="733" cy="146" r="71" fill="#ffd974" opacity="1"/>
+<use href="#cloud" transform="translate(573 160) scale(0.92)"/>
+<use href="#cloud" transform="translate(426 103) scale(1.12)"/>
+<use href="#cloud" transform="translate(1000 141) scale(1.22)"/>
+<use href="#cloud" transform="translate(807 88) scale(0.57)"/>
+<use href="#birds" transform="translate(760 91) scale(0.87)"/>
+<path fill="#7c9080" d="M0 213L460 148L595 143L790 208L961 192L1089 121L1200 64V400H0Z"/>
+<path fill="#377675" d="M0 201H1200V400H0Z"/>
+<path fill="#37636b" d="M0 201H693L512 230L608 236L357 391H0ZM1200 201H891L993 214L942 223L1200 380Z" opacity=".46"/>
+<path fill="#f8d095" d="M488 206l19 -1-16 3h-18zM655 247l50 -1-16 3h-18zM822 288l81 -1-16 3h-18zM989 329l35 -1-16 3h-18zM1156 370l66 -1-16 3h-18zM651 215l20 -1-16 3h-18zM818 256l51 -1-16 3h-18zM985 297l82 -1-16 3h-18zM1152 338l36 -1-16 3h-18zM647 379l67 -1-16 3h-18zM814 224l21 -1-16 3h-18zM981 265l52 -1-16 3h-18zM1148 306l83 -1-16 3h-18zM643 347l37 -1-16 3h-18zM810 388l68 -1-16 3h-18zM977 233l22 -1-16 3h-18zM1144 274l53 -1-16 3h-18zM639 315l84 -1-16 3h-18zM806 356l38 -1-16 3h-18zM973 397l69 -1-16 3h-18zM1140 242l23 -1-16 3h-18zM635 283l54 -1-16 3h-18zM802 324l85 -1-16 3h-18zM969 365l39 -1-16 3h-18zM1136 210l70 -1-16 3h-18zM631 251l24 -1-16 3h-18zM798 292l55 -1-16 3h-18zM965 333l86 -1-16 3h-18z" opacity=".38"/>
+<path fill="#f8d095" d="M683 205h52l-21 3h-44zM692 215h79l-21 3h-44zM701 225h76l-21 3h-44zM710 235h73l-21 3h-44zM719 245h70l-21 3h-44zM728 255h67l-21 3h-44zM737 265h64l-21 3h-44zM688 275h61l-21 3h-44zM697 285h58l-21 3h-44z" opacity=".61"/>
+<path fill="#275558" d="M136 119L499 145L693 186L679 225L630 223L639 218L527 207L0 242Z"/>
+<path fill="#efddba" d="M664 274L787 254L745 260L760 251L945 240L1050 280L947 293L1036 312L780 293L901 288L728 265Z"/>
+<path fill="#383e45" d="M794 258L782 189L800 172L799 154L1006 153L1004 266L925 296L909 281L869 276L839 260Z"/>
+<path fill="#856151" d="M795 243L782 189L803 170L814 225L818 189L814 154L898 178L908 244L888 208L883 222L871 210L866 180L860 243L845 219L848 254L834 213L826 225L816 241Z"/>
+<path fill="#456d41" d="M780 190L802 151L949 125L1200 137V200L961 171L823 180Z"/>
+<g transform="translate(860 156) scale(0.53)"><path fill="#d0b181" d="M-17 0L-14-95H14L19 0Z"/><path fill="#563d34" d="M5-95H14L19 0H5ZM-9-81h5v11h-5zm7 27h4v9h-4zM-9-25h4v8h-4z"/><path fill="#593d33" d="M-18-91v-12h6v6h6v-6h5v6h6v-6h5v6h4v-6h5v12z"/></g>
+<path fill="#15393a" d="M930 324L902 213L942 159L1200 105V400H1003L982 359Z"/>
+<path fill="#56735c" d="M930 324L906 213L944 160L990 188L991 290L968 236L960 295L948 230L937 255Z"/>
+<path fill="#92a04f" d="M896 210L928 155L1200 113V187L1082 173L1008 199Z"/>
+<path fill="#d4b668" d="M880 143L945 121L1085 152L1017 155L935 134Z"/>
+<path fill="#ebce92" d="M603 329L655 304L619 328L733 320L726 323L598 337Z"/>
+<path fill="#133532" d="M0 292Q128 275 236 317T440 365L674 400H0ZM1200 277L1152 305Q1108 309 1063 351L824 400H1200Z"/>
+<use href="#sprig" transform="translate(1098 405) scale(0.76)" color="#275550"/>
+<use href="#sprig" transform="translate(1138 403) scale(0.55)" color="#8eae9e"/>
+<use href="#sprig" transform="translate(99 402) scale(1)" color="#8eae9e"/>
+</svg>

@@ -126,7 +126,10 @@ def test_illustrations_and_night_mode_preserve_the_route_form(home_server, brows
     expect(picker).to_have_value('lucerne')
     destination = page.get_by_label('Go to', exact=True)
     destination.fill('Athens')
-    for scene in ['lucerne', 'samarkand', 'warsaw', 'manchester']:
+    scenes = picker.locator('option[data-art]').evaluate_all('items => items.map(item => item.value)')
+    assert len(set(scenes)) == 24
+    assert set(scenes) == {file.stem for file in (ROOT / 'static/landscapes').glob('*.svg') if file.stem != 'paper'}
+    for scene in scenes:
         picker.select_option(scene)
         expect(picture).to_have_attribute('src', '/static/landscapes/' + scene + '.svg')
         picture.evaluate('img => img.decode()')
@@ -134,6 +137,9 @@ def test_illustrations_and_night_mode_preserve_the_route_form(home_server, brows
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         status = page.locator('.scan-indicator').bounding_box()
         assert status['x'] + status['width'] <= picker.bounding_box()['x']
+        assert picker.bounding_box()['height'] >= 44
+        assert page.locator('#scene-name').inner_text() in picker.locator('option:checked').inner_text()
+    picker.select_option('manchester')
     toggle.click()
     expect(destination).to_have_value('Athens')
     expect(page.locator('#search-days')).to_have_value('4')
@@ -148,6 +154,32 @@ def test_illustrations_and_night_mode_preserve_the_route_form(home_server, brows
     expect(toggle).to_have_attribute('aria-pressed', 'false')
     expect(picker).to_have_value('lucerne')
     expect(picture).to_have_attribute('src', '/static/landscapes/lucerne.svg')
+    page.close()
+
+
+def test_daily_landscape_uses_local_midnight_and_respects_a_fixed_choice(home_server, browser):
+    from datetime import datetime, timezone
+    from playwright.sync_api import expect
+    page = browser.new_page(timezone_id='Europe/London')
+    # Start at 23:59 UK summer time, one hour ahead of UTC.
+    page.clock.install(time=datetime(2026, 7, 3, 22, 59, tzinfo=timezone.utc))
+    page.goto(home_server)
+    picker = page.get_by_label('Choose landscape')
+    picture = page.locator('#home-landscape')
+    picker.select_option('daily')
+    first = picture.get_attribute('src')
+    page.reload()
+    expect(picker).to_have_value('daily')
+    expect(picture).to_have_attribute('src', first)
+    page.get_by_label('Go to', exact=True).fill('Budapest')
+    page.clock.fast_forward(62000)
+    expect(picture).not_to_have_attribute('src', first)
+    expect(page.get_by_label('Go to', exact=True)).to_have_value('Budapest')
+    picker.select_option('morocco')
+    page.clock.fast_forward(86400000)
+    expect(picture).to_have_attribute('src', '/static/landscapes/morocco.svg')
+    page.reload()
+    expect(picker).to_have_value('morocco')
     page.close()
 
 
@@ -290,10 +322,12 @@ def test_offline_screen_recovers_without_storing_searches(home_app, browser):
     with _serve_home(home_app) as port:
         url = f'http://127.0.0.1:{port}'
         page.goto(url)
+        page.get_by_role('button', name='Night mode').click()
         page.evaluate('navigator.serviceWorker.ready')
         page.wait_for_function("navigator.serviceWorker.controller?.state === 'activated'")
     page.goto(url + '/?state=partial')
     expect(page.get_by_role('heading', name='AYCF is offline')).to_be_visible()
+    expect(page.locator('html')).to_have_attribute('data-theme', 'night')
     assert page.locator('img').evaluate('img => img.naturalWidth > 0')
     assert page.evaluate("""async () => {
         const names = (await caches.keys()).filter(key => key.startsWith('aycf-pwa-'));
@@ -302,6 +336,7 @@ def test_offline_screen_recovers_without_storing_searches(home_app, browser):
     }""")
     with _serve_home(home_app, port):
         expect(page.locator('.scan-indicator')).to_contain_text('Scan incomplete', timeout=12000)
+        expect(page.locator('html')).to_have_attribute('data-theme', 'night')
     page.close()
 
 

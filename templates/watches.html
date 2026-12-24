@@ -9,7 +9,7 @@
 {% endblock %}
 {% block content %}
 {% from "_illustrations.html" import postcard %}
-{{ postcard('lucerne', 'Flight watches', 'Availability alerts') }}
+{{ postcard('anatolia', 'Flight watches', 'Availability alerts') }}
 <p class="hero-subtitle mb-4">Track a route for one date, a range, or indefinitely. Any-date watches stay enabled until you pause or delete them and alert when the route appears on any scanned AYCF date.</p>
 <div class="watch-actions"><form method="post" action="{{ url_for('watches.test_notification') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-outline-light" type="submit">🔔 Test notification</button></form><form method="post" action="{{ url_for('watches.check_now') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-outline-light" type="submit">↻ Check now</button></form></div>
 

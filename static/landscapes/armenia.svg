@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400">
+<title>A hilltop church and an apricot grove in Armenia</title>
+<defs>
+<linearGradient id="sky" x1="0" y1="0" x2=".12" y2=".7"><stop stop-color="#485769"/><stop offset=".65" stop-color="#db8c71"/><stop offset="1" stop-color="#f6c38b"/></linearGradient>
+<g id="cloud"><path fill="#ffebce" d="M0 0Q12-5 35-5Q41-16 54-13Q79-46 111-19Q129-24 139-10Q167-9 180 0Z" opacity=".57"/></g>
+<g id="birds"><path fill="#274045" d="M0 0q9-3 18 4q6-8 16-7q-12 5-15 13Q14 3 0 0m41-22q8-2 13 2q7-6 13-5q-11 6-12 10q-6-5-14-7m27 23q8-1 12 3q6-7 13-6q-9 4-12 11q-6-6-13-8" opacity=".83"/></g>
+<g id="tree"><path fill="currentColor" d="M-3 0l1-29Q-19-27-18-40Q-26-50-16-58Q-14-76-7-76Q3-97 10-75Q24-70 19-56Q33-36 16-33Q12-26 2-29L4 0Z"/><path fill="#ffd678" d="M-2-31Q-22-32-18-43Q-25-55-16-58Q-13-74-6-76Q2-98 11-74Q1-77 0-60L-8-65L-3-51Q-15-47-2-31" opacity=".29"/></g>
+<g id="poplar"><path fill="currentColor" d="M-2 0v-12Q-22-14-3-96L0-112Q25-8 2-12L3 0Z"/><path fill="#fed780" d="M-2-16Q-18-22 0-111L-2-58 3-62-2-44Z" opacity=".26"/></g>
+<g id="sprig"><path fill="currentColor" d="M0 0q3-48 43-87Q22-75 27-95Q7-89 18-66Q2-76-1-91Q-8-70 12-56Q-1-57-18-72Q-13-53 7-46Q0-21-4 0ZM20-57q16-25 46-15Q51-57 20-57M8-36q5-20 39-12Q29-31 8-36M2-21q8-16 27-9Q22-21 2-21M-1-17Q-25-15-31-41Q-5-36-1-17M35-82Q32-108 55-118Q56-98 35-82"/></g>
+</defs>
+<rect width="1200" height="400" fill="url(#sky)"/>
+<circle cx="1004" cy="139" r="80" fill="#ffd477" opacity="0.14"/>
+<circle cx="1004" cy="139" r="72" fill="#ffd477" opacity="1"/>
+<use href="#cloud" transform="translate(844 153) scale(0.92)"/>
+<use href="#cloud" transform="translate(426 103) scale(1.12)"/>
+<use href="#cloud" transform="translate(1000 141) scale(1.22)"/>
+<use href="#cloud" transform="translate(807 88) scale(0.57)"/>
+<use href="#birds" transform="translate(550 99) scale(0.98)"/>
+<g transform="translate(727 75) scale(1.55)"><path fill="#af7381" d="M-214 174L-94 69-80 70-45 28-32 35-12 7 0 0 32 32 41 34 63 63 99 49 141 110 231 174Z"/><path fill="#774964" d="M0 0L32 32 41 34 64 63 99 49 86 72 116 94 127 120 201 172 64 174 47 128 5 107 39 165-88 174-12 79-3 55-15 63Z"/><path fill="#ffe0b6" d="M-154 123L-94 69-80 70-45 28-32 35-12 7 0 0 32 32 41 34 65 65 34 49 23 41 25 58 1 24-17 67-11 39-40 73-31 50-55 55-47 40-85 87-84 80-119 111-99 88ZM69 76L99 49 141 110 98 69 101 81 92 73Z"/><path fill="#ffe0b6" d="M-32 63L-72 119-89 121-124 149-79 126ZM-16 81L-46 143-17 103-24 102ZM18 60L59 112 45 80ZM113 96L142 146 122 110Z" opacity=".38"/></g>
+<g transform="translate(1092 125) scale(1.1)"><path fill="#b57769" d="M-214 174L-94 69-80 70-45 28-32 35-12 7 0 0 32 32 41 34 63 63 99 49 141 110 231 174Z"/><path fill="#9d5a55" d="M0 0L32 32 41 34 64 63 99 49 86 72 116 94 127 120 201 172 64 174 47 128 5 107 39 165-88 174-12 79-3 55-15 63Z"/><path fill="#eccb9e" d="M-154 123L-94 69-80 70-45 28-32 35-12 7 0 0 32 32 41 34 65 65 34 49 23 41 25 58 1 24-17 67-11 39-40 73-31 50-55 55-47 40-85 87-84 80-119 111-99 88ZM69 76L99 49 141 110 98 69 101 81 92 73Z"/><path fill="#eccb9e" d="M-32 63L-72 119-89 121-124 149-79 126ZM-16 81L-46 143-17 103-24 102ZM18 60L59 112 45 80ZM113 96L142 146 122 110Z" opacity=".38"/></g>
+<path fill="#844649" d="M0 230L379 169L682 278L841 242L1200 191V400H0Z"/>
+<path fill="#b26639" d="M0 320L498 298L793 231L997 209L1200 239V400H0Z"/>
+<g transform="translate(915 234) scale(1)"><path fill="#e39b63" d="M-81 0V-52H-33V-95H-25V-130H26V-95H35V-51H72V0Z"/><path fill="#964a38" d="M0 0V-136H25V-99H36V-54H76V0ZM-70-47H-26V0H-70Z"/><path fill="#4a3337" d="M-95-48L-47-76L-25-75L-24-95L0-112L28-95H22L26-72L91-50H22L0-74L-24-48ZM-38-128L0-183L39-128Z"/><path fill="#412b2b" d="M-9 0v-33q9-17 19 0V0ZM-19-115v-8h6v8zm30 0v-8h6v8zM32-28v-10h6v10zm22 0v-10h6v10zm-108 0v-10h6v10zm53-153v-22h2v22zm-6-17h14v2H-7z"/></g>
+<use href="#poplar" transform="translate(981 248) scale(0.79)" color="#412f3e"/><use href="#poplar" transform="translate(1014 248) scale(0.57)" color="#412f3e"/><use href="#poplar" transform="translate(1047 248) scale(0.76)" color="#412f3e"/><use href="#poplar" transform="translate(1080 248) scale(0.53)" color="#412f3e"/><use href="#poplar" transform="translate(1113 248) scale(0.73)" color="#412f3e"/><use href="#poplar" transform="translate(1146 248) scale(0.92)" color="#412f3e"/>
+<use href="#tree" transform="translate(680 280) scale(0.59)" color="#7b4736"/><use href="#tree" transform="translate(704 272) scale(0.42)" color="#7b4736"/><use href="#tree" transform="translate(728 264) scale(0.56)" color="#7b4736"/><use href="#tree" transform="translate(751 255) scale(0.39)" color="#7b4736"/><use href="#tree" transform="translate(775 247) scale(0.54)" color="#7b4736"/><use href="#tree" transform="translate(799 239) scale(0.68)" color="#7b4736"/>
+<path fill="#cb8244" d="M0 379Q475 329 763 267L977 218L1200 293V400H0Z"/>
+<path fill="#f7b45b" d="M900 232c153 23-67 31-6 47s217 6 128 65h-147c183-50 76-33 0-60s142-32 25-52z" opacity=".77"/>
+<use href="#tree" transform="translate(961 292) scale(0.86)" color="#9f582e"/><use href="#tree" transform="translate(996 301) scale(0.62)" color="#9f582e"/><use href="#tree" transform="translate(1031 310) scale(0.83)" color="#9f582e"/><use href="#tree" transform="translate(1066 319) scale(0.58)" color="#9f582e"/><use href="#tree" transform="translate(1101 327) scale(0.79)" color="#9f582e"/><use href="#tree" transform="translate(1136 336) scale(1)" color="#9f582e"/><use href="#tree" transform="translate(1171 345) scale(0.76)" color="#9f582e"/>
+<use href="#tree" transform="translate(556 383) scale(1.04)" color="#ac652d"/><use href="#tree" transform="translate(598 378) scale(0.74)" color="#ac652d"/><use href="#tree" transform="translate(640 373) scale(0.99)" color="#ac652d"/><use href="#tree" transform="translate(682 369) scale(0.7)" color="#ac652d"/><use href="#tree" transform="translate(724 364) scale(0.95)" color="#ac652d"/><use href="#tree" transform="translate(766 359) scale(1.21)" color="#ac652d"/><use href="#tree" transform="translate(808 354) scale(0.91)" color="#ac652d"/>
+<path fill="#202932" d="M0 292Q128 275 236 317T440 365L674 400H0ZM1200 277L1152 305Q1108 309 1063 351L824 400H1200Z"/>
+<use href="#sprig" transform="translate(1098 405) scale(0.76)" color="#412f3e"/>
+<use href="#sprig" transform="translate(1138 403) scale(0.55)" color="#db8c71"/>
+<use href="#sprig" transform="translate(99 402) scale(1)" color="#db8c71"/>
+</svg>

@@ -3,7 +3,7 @@
 {% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='trip-notebook.css', v='20261224-travel') }}">{% endblock %}
 {% block content %}
 {% from "_illustrations.html" import postcard %}
-{{ postcard('warsaw', 'Saved trips', 'Your shortlist') }}
+{{ postcard('riviera', 'Saved trips', 'Your shortlist') }}
 <div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
   <p class="hero-subtitle mb-0">Keep the good options. Compare them when you’re ready.</p>
   <a class="btn btn-outline-light" href="{{ url_for('index') }}">Find another trip →</a>
