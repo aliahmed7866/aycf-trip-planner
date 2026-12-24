@@ -3,10 +3,13 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#fffdf7">
+  <meta name="theme-color" content="#e8e2d0">
   <script>
     try {
-      if (localStorage.getItem('aycf.theme') === 'night') document.documentElement.dataset.theme = 'night';
+      if (localStorage.getItem('aycf.theme') === 'night') {
+        document.documentElement.dataset.theme = 'night';
+        document.querySelector('meta[name="theme-color"]').content = '#152620';
+      }
     } catch { /* Day colours without browser storage. */ }
   </script>
   <link rel="icon" href="{{ url_for('static', filename='icon-192.svg') }}" type="image/svg+xml">
@@ -18,9 +21,9 @@
   <link rel="apple-touch-icon" href="{{ url_for('static', filename='icon-192.png') }}">
   <title>{% block title %}AYCF Flight OS{% endblock %}</title>
   <link href="{{ url_for('static', filename='vendor/bootstrap.min.css', v='5.3.3') }}" rel="stylesheet">
-  <link rel="stylesheet" href="{{ url_for('static', filename='suite.css', v='20261224-travel') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='suite.css', v='20261224-dusk') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='navigation.css', v='20261224-travel') }}">
-  <script defer src="{{ url_for('static', filename='appearance.js', v='20261224-travel') }}"></script>
+  <script defer src="{{ url_for('static', filename='appearance.js', v='20261224-dusk') }}"></script>
   {% block head %}{% endblock %}
 </head>
 <body class="{% block body_class %}{% endblock %}">

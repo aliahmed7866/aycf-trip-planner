@@ -1,4 +1,4 @@
-const CACHE = "aycf-pwa-travel-v2";
+const CACHE = "aycf-pwa-travel-v3";
 const ASSETS = [
   "/static/pwa.js", "/static/icon-192.png", "/static/icon-512.png",
   "/static/icon-192.svg", "/static/icon-512.svg", "/static/landscapes/lucerne.svg"
@@ -21,13 +21,24 @@ function offline() {
 <html lang="en-GB">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#f6f2e8">
+<meta name="theme-color" content="#d7d1bf">
 <title>Reconnecting · AYCF</title>
 <style>
-body{margin:10vh auto;padding:0 18px;max-width:540px;text-align:center;font:1rem/1.55 system-ui;background:#f6f2e8;color:#153e30}
-img{width:100%;border-radius:18px}h1{font:700 2rem/1.1 Georgia,serif}
-a{display:inline-block;padding:14px 28px;background:#194f3d;color:#fff9e8;border-radius:12px;text-decoration:none;font-weight:700}
+body{margin:10vh auto;padding:0 18px;max-width:540px;text-align:center;font:1rem/1.55 system-ui;background:#d7d1bf;color:#153e30}
+img{filter:brightness(.87);width:100%;border-radius:18px}h1{font:700 2rem/1.1 Georgia,serif}
+a{display:inline-block;padding:14px 28px;background:#194f3d;color:#f5edd7;border-radius:12px;text-decoration:none;font-weight:700}
+[data-theme=night] body{background:#0c1a17;color:#e9e0c8}
+[data-theme=night] img{filter:brightness(.57)}
+[data-theme=night] a{background:#91be9d;color:#0c271c}
 </style>
+<script>
+  try {
+    if (localStorage.getItem('aycf.theme') === 'night') {
+      document.documentElement.dataset.theme = 'night';
+      document.querySelector('meta[name="theme-color"]').content = '#0c1a17';
+    }
+  } catch { /* Use the default colours. */ }
+</script>
 <img src="/static/landscapes/lucerne.svg" alt="">
 <h1>AYCF is offline</h1>
 <p>We’ll reconnect when the planner is back. If it stays offline, open the Admin Hub and check that AYCF is running.</p>

@@ -2,10 +2,14 @@
 .planner-welcome { min-height: clamp(182px,22vw,267px); }
 .planner-welcome h1 { font-size: clamp(2.65rem,6.2vw,4.9rem); line-height: 1.06; margin-bottom: 18px; }
 .planner-welcome .eyebrow { font-size: .77rem; letter-spacing: .2em; }
-.scene-picker { gap: 0; padding: 0; }
-.scene-picker svg { position: absolute; left: 12px; pointer-events: none; }
+.scene-picker { padding: 0 30px 0 33px; min-height: 46px; max-width: 48%; }
+.scene-picker :is(.scene-pin, .scene-rotate) { position: absolute; left: 12px; pointer-events: none; }
+.scene-picker:not(.daily) .scene-rotate, .scene-picker.daily .scene-pin { display: none; }
 .scene-picker::after { content: ""; width: 7px; height: 7px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); position: absolute; right: 15px; top: 38%; pointer-events: none; }
-#scene-picker { appearance: none; border: 0; color: inherit; font: inherit; border-radius: inherit; padding: 6px 30px 6px 33px; min-height: 44px; cursor: pointer; background: transparent; }
+.scene-picker:focus-within { outline: 3px solid var(--focus-ring); outline-offset: 2px; }
+/* The native menu shows country names. The button needs room for just the caption. */
+#scene-picker { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; font-size: 16px; cursor: pointer; }
+#scene-name { overflow-wrap: anywhere; }
 .scan-indicator { display: inline-flex; align-items: center; gap: 9px; padding: 8px 14px; min-height: 44px; background: var(--panel); color: var(--green); border-radius: 40px; border: 1px solid var(--line); font-size: .83rem; font-weight: 700; box-shadow: var(--shadow-soft); }
 .scan-indicator > span:first-child { width: 7px; height: 7px; background: currentColor; border-radius: 50%; }
 .scan-indicator-pending { color: var(--amber); }
@@ -150,10 +154,9 @@ details[open] > summary .picker-chevron { transform: rotate(225deg); margin-top:
   .home-search { padding: 13px; }
   .destination-entry button { padding-inline: 10px; }
   .destination-entry input { padding-inline: 8px; }
-  .scene-picker { right: 9px; bottom: 10px; }
-  #scene-picker { padding: 6px 24px 6px 26px; }
+  .scene-picker { right: 9px; bottom: 10px; padding: 0 24px 0 26px; }
   .scene-picker::after { right: 11px; }
-  .scene-picker svg { left: 8px; }
+  .scene-picker :is(.scene-pin, .scene-rotate) { left: 8px; }
   .scan-indicator { padding-inline: 8px; gap: 5px; }
   .trip-shortcut { gap: 10px; padding-right: 10px; }
   .trip-shortcut h3 { font-size: 1.08rem; }

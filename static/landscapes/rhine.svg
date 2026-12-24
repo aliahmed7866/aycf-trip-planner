@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400">
+<title>A castle and vineyards above a bend in the Rhine in Germany</title>
+<defs>
+<linearGradient id="sky" x1="0" y1="0" x2=".12" y2=".7"><stop stop-color="#486467"/><stop offset=".65" stop-color="#c7b285"/><stop offset="1" stop-color="#f4d799"/></linearGradient>
+<g id="cloud"><path fill="#ffebce" d="M0 0Q12-5 35-5Q41-16 54-13Q79-46 111-19Q129-24 139-10Q167-9 180 0Z" opacity=".57"/></g>
+<g id="birds"><path fill="#274045" d="M0 0q9-3 18 4q6-8 16-7q-12 5-15 13Q14 3 0 0m41-22q8-2 13 2q7-6 13-5q-11 6-12 10q-6-5-14-7m27 23q8-1 12 3q6-7 13-6q-9 4-12 11q-6-6-13-8" opacity=".83"/></g>
+<g id="fir"><path fill="currentColor" d="M-3 0v-17l-18 4 8-8-14 3 11-10-7 2 10-12-8 4 12-15-13 6 14-18-8 3 10-13-6 2 9-15-4 2 7-28 6 25-3-1 9 18-7-4 10 15-7-2 11 16-12-5 16 15-10-2 9 12-7-2 11 11-12-3 9 9-19-6V0Z"/></g>
+<g id="tree"><path fill="currentColor" d="M-3 0l1-29Q-19-27-18-40Q-26-50-16-58Q-14-76-7-76Q3-97 10-75Q24-70 19-56Q33-36 16-33Q12-26 2-29L4 0Z"/><path fill="#ffd678" d="M-2-31Q-22-32-18-43Q-25-55-16-58Q-13-74-6-76Q2-98 11-74Q1-77 0-60L-8-65L-3-51Q-15-47-2-31" opacity=".29"/></g>
+<g id="sprig"><path fill="currentColor" d="M0 0q3-48 43-87Q22-75 27-95Q7-89 18-66Q2-76-1-91Q-8-70 12-56Q-1-57-18-72Q-13-53 7-46Q0-21-4 0ZM20-57q16-25 46-15Q51-57 20-57M8-36q5-20 39-12Q29-31 8-36M2-21q8-16 27-9Q22-21 2-21M-1-17Q-25-15-31-41Q-5-36-1-17M35-82Q32-108 55-118Q56-98 35-82"/></g>
+</defs>
+<rect width="1200" height="400" fill="url(#sky)"/>
+<circle cx="742" cy="159" r="83" fill="#ffb865" opacity="0.14"/>
+<circle cx="742" cy="159" r="75" fill="#ffb865" opacity="1"/>
+<use href="#cloud" transform="translate(582 173) scale(0.92)"/>
+<use href="#cloud" transform="translate(426 103) scale(1.12)"/>
+<use href="#cloud" transform="translate(1000 141) scale(1.22)"/>
+<use href="#cloud" transform="translate(807 88) scale(0.57)"/>
+<use href="#birds" transform="translate(1020 106) scale(0.87)"/>
+<path fill="#ad9572" d="M0 164L293 120L543 218L685 148L770 199L912 126L978 177L1092 113L1200 179V400H0Z"/>
+<path fill="#807b55" d="M0 232Q122 144 410 224L592 194L681 208L758 186L873 237Q1015 182 1200 201V400H0Z"/>
+<path fill="#58643f" d="M0 234L490 205L760 245L1200 177V400H0Z"/>
+<path fill="#70a09b" d="M470 225Q866 228 791 273L1137 400H400L565 340Q581 300 694 266Q795 236 470 225Z"/>
+<path fill="#e8cb84" d="M564 233Q739 233 747 256Q734 244 564 233ZM692 305L745 279L733 289L766 293Z"/>
+<path fill="#304b39" d="M783 277L843 213L947 193L1200 210V400L1045 342Z"/>
+<g transform="translate(918 217) scale(0.81)"><path fill="#ecbf7b" d="M-80 0V-56H-18V-78H58V-64H89V0Z"/><path fill="#3a4241" d="M-92-50L-66-81H-32L3-51Z M-27-72L-5-97H44L70-72Z"/><path fill="#633e35" d="M-68 -35h5v13h-5zM-54 -35h5v13h-5zM-40 -35h5v13h-5zM-26 -35h5v13h-5zM-12 -35h5v13h-5zM2 -35h5v13h-5zM16 -35h5v13h-5zM30 -35h5v13h-5zM44 -35h5v13h-5zM58 -35h5v13h-5z"/><g transform="translate(-64 0) scale(0.97)"><path fill="#ecbf7b" d="M-17 0L-14-95H14L19 0Z"/><path fill="#563d34" d="M5-95H14L19 0H5ZM-9-81h5v11h-5zm7 27h4v9h-4zM-9-25h4v8h-4z"/><path fill="#3a4241" d="M-21-92L-8-111L0-147L8-111L21-92Z"/><path fill="#242d32" d="M0-147L8-111L21-92H6Z" opacity=".57"/><path fill="#3a4241" d="M-1-145v-13h2v13z"/></g><g transform="translate(-14 0) scale(1.26)"><path fill="#ecbf7b" d="M-17 0L-14-95H14L19 0Z"/><path fill="#563d34" d="M5-95H14L19 0H5ZM-9-81h5v11h-5zm7 27h4v9h-4zM-9-25h4v8h-4z"/><path fill="#3a4241" d="M-21-92L-8-111L0-147L8-111L21-92Z"/><path fill="#242d32" d="M0-147L8-111L21-92H6Z" opacity=".57"/><path fill="#3a4241" d="M-1-145v-13h2v13z"/></g><g transform="translate(39 0) scale(0.92)"><path fill="#ecbf7b" d="M-17 0L-14-95H14L19 0Z"/><path fill="#563d34" d="M5-95H14L19 0H5ZM-9-81h5v11h-5zm7 27h4v9h-4zM-9-25h4v8h-4z"/><path fill="#3a4241" d="M-21-92L-8-111L0-147L8-111L21-92Z"/><path fill="#242d32" d="M0-147L8-111L21-92H6Z" opacity=".57"/><path fill="#3a4241" d="M-1-145v-13h2v13z"/></g><g transform="translate(77 0) scale(0.75)"><path fill="#ecbf7b" d="M-17 0L-14-95H14L19 0Z"/><path fill="#563d34" d="M5-95H14L19 0H5ZM-9-81h5v11h-5zm7 27h4v9h-4zM-9-25h4v8h-4z"/><path fill="#3a4241" d="M-21-92L-8-111L0-147L8-111L21-92Z"/><path fill="#242d32" d="M0-147L8-111L21-92H6Z" opacity=".57"/><path fill="#3a4241" d="M-1-145v-13h2v13z"/></g></g>
+<use href="#fir" transform="translate(1041 262) scale(1.17)" color="#475b3f"/><use href="#fir" transform="translate(1059 262) scale(0.84)" color="#475b3f"/><use href="#fir" transform="translate(1076 262) scale(1.13)" color="#475b3f"/><use href="#fir" transform="translate(1094 262) scale(0.79)" color="#475b3f"/><use href="#fir" transform="translate(1112 262) scale(1.08)" color="#475b3f"/><use href="#fir" transform="translate(1129 262) scale(1.37)" color="#475b3f"/><use href="#fir" transform="translate(1147 262) scale(1.03)" color="#475b3f"/><use href="#fir" transform="translate(1165 262) scale(1.32)" color="#475b3f"/><use href="#fir" transform="translate(1182 262) scale(0.98)" color="#475b3f"/><use href="#fir" transform="translate(1200 262) scale(1.27)" color="#475b3f"/>
+<use href="#tree" transform="translate(754 282) scale(0.78)" color="#3f613e"/><use href="#tree" transform="translate(786 277) scale(0.55)" color="#3f613e"/><use href="#tree" transform="translate(819 271) scale(0.74)" color="#3f613e"/><use href="#tree" transform="translate(851 266) scale(0.52)" color="#3f613e"/><use href="#tree" transform="translate(884 261) scale(0.71)" color="#3f613e"/><use href="#tree" transform="translate(916 255) scale(0.9)" color="#3f613e"/><use href="#tree" transform="translate(948 250) scale(0.68)" color="#3f613e"/><use href="#tree" transform="translate(981 244) scale(0.87)" color="#3f613e"/><use href="#tree" transform="translate(1013 239) scale(0.65)" color="#3f613e"/>
+<path fill="#c18c3b" d="M762 251Q924 219 1200 331V400H1092Z"/>
+<path fill="#80502c" d="M793 254q134 27 249 133l-6 5q-122-114-243-138ZM818 256q134 27 249 133l-6 5q-122-114-243-138ZM843 258q134 27 249 133l-6 5q-122-114-243-138ZM868 260q134 27 249 133l-6 5q-122-114-243-138ZM893 262q134 27 249 133l-6 5q-122-114-243-138ZM918 264q134 27 249 133l-6 5q-122-114-243-138ZM943 266q134 27 249 133l-6 5q-122-114-243-138ZM968 268q134 27 249 133l-6 5q-122-114-243-138ZM993 270q134 27 249 133l-6 5q-122-114-243-138ZM1018 272q134 27 249 133l-6 5q-122-114-243-138Z"/>
+<path fill="#475b3f" d="M332 342L588 308L677 315L606 344L432 384Z"/>
+<use href="#tree" transform="translate(461 335) scale(0.93)" color="#b86d32"/><use href="#tree" transform="translate(488 331) scale(0.66)" color="#b86d32"/><use href="#tree" transform="translate(515 327) scale(0.89)" color="#b86d32"/><use href="#tree" transform="translate(542 324) scale(0.63)" color="#b86d32"/><use href="#tree" transform="translate(569 320) scale(0.86)" color="#b86d32"/><use href="#tree" transform="translate(596 316) scale(1.08)" color="#b86d32"/><use href="#tree" transform="translate(623 312) scale(0.82)" color="#b86d32"/>
+<path fill="#183c32" d="M0 292Q128 275 236 317T440 365L674 400H0ZM1200 277L1152 305Q1108 309 1063 351L824 400H1200Z"/>
+<use href="#sprig" transform="translate(1098 405) scale(0.76)" color="#475b3f"/>
+<use href="#sprig" transform="translate(1138 403) scale(0.55)" color="#c7b285"/>
+<use href="#sprig" transform="translate(99 402) scale(1)" color="#c7b285"/>
+</svg>

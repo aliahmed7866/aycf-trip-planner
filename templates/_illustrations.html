@@ -4,6 +4,7 @@
 {% elif name == 'short_trips.page' %}<rect x="3" y="6" width="18" height="14" rx="3"/><path d="M9 6V3h6v3M8 6v14M16 6v14"/>
 {% elif name == 'all_flights' %}<path d="M21 3c-1-1-3 .1-4 1l-5 5-8-1-2 2 7 3.5-3.5 4-2.5-.3-1 1L6 22l1-1-.2-2.5 4-3.5 3.5 7 2-2-1-8 5-5c1-1.2 1.7-3 0-4Z"/>
 {% elif name == 'watches.watchlist' %}<path d="M18 9a6 6 0 0 0-12 0c0 6-3 6-3 8h18c0-2-3-2-3-8ZM10 20q2 3 4 0M12 2v1"/>
+{% elif name == 'rotate' %}<path d="M3 12a9 9 0 0 1 15-6l3 3M21 4v5h-5m5 3a9 9 0 0 1-15 6l-3-3M3 20v-5h5"/>
 {% elif name == 'pin' %}<path d="M20 10c0 5-8 12-8 12S4 15 4 10a8 8 0 0 1 16 0Z"/><circle cx="12" cy="10" r="2.7"/>
 {% elif name == 'bookmark' %}<path d="M5 21V5q0-2 2-2h10q2 0 2 2v16l-7-5Z"/>
 {% elif name == 'sun' %}<circle cx="12" cy="12" r="4"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/>
@@ -13,16 +14,37 @@
 </svg>
 {%- endmacro %}
 
+{# Country, short caption for phones, accessible description. #}
 {% set landscapes = {
-  'lucerne': ('Lake Lucerne', 'Sailboats and fir trees beneath the Swiss Alps'),
-  'samarkand': ('Samarkand', 'Turquoise domes and tiled minarets in Samarkand'),
-  'warsaw': ('Warsaw', 'Autumn leaves and the roofs of Warsaw above the Vistula'),
-  'manchester': ('Manchester', 'A narrowboat beside a brick viaduct in Castlefield, Manchester')
+  'armenia': ('Armenia', 'Hill church', 'A hilltop church and an apricot grove in Armenia'),
+  'alpine': ('Austria', 'Alpine lake', 'An Austrian lakeside village and church spire at dusk'),
+  'mostar': ('Bosnia and Herzegovina', 'Mostar', 'The arched stone bridge and riverside houses of Mostar in Bosnia and Herzegovina'),
+  'tallinn': ('Estonia', 'Tallinn', 'The medieval walls and red roofs of Tallinn in Estonia'),
+  'provence': ('France', 'Provence', 'Lavender in bloom around a farmhouse in southern France'),
+  'caucasus': ('Georgia', 'Caucasus', 'Stone towers in the mountain meadows of Georgia'),
+  'rhine': ('Germany', 'Rhine Valley', 'A castle and vineyards above a bend in the Rhine in Germany'),
+  'danube': ('Hungary', 'Danube', 'Spired rooftops and a suspension bridge across the Danube in Hungary'),
+  'ireland': ('Ireland', 'Atlantic cliffs', 'Atlantic swells below Irish sea cliffs and a lookout tower'),
+  'riviera': ('Italy', 'Liguria', 'A terraced Italian fishing village on the Ligurian coast'),
+  'steppe': ('Kazakhstan', 'Steppe', 'Felt yurts on the open steppe of Kazakhstan'),
+  'morocco': ('Morocco', 'Palm oasis', 'An earthen kasbah and a palm grove at sunset in Morocco'),
+  'holland': ('Netherlands', 'Tulip fields', 'Windmill over a Dutch canal and rows of spring tulips'),
+  'warsaw': ('Poland', 'Warsaw', 'Warsaw Old Town above the Vistula, Poland'),
+  'carpathians': ('Romania', 'Transylvania', 'A Transylvanian hill castle and pine forests in Romania'),
+  'arabia': ('Saudi Arabia', 'Sandstone', 'Sunset over sandstone cliffs and a Saudi Arabian oasis'),
+  'tatras': ('Slovakia', 'High Tatras', 'A mountain cabin by a glacial lake in the High Tatras of Slovakia'),
+  'andalusia': ('Spain', 'Andalusia', 'A hillside village and orchards in southern Spain'),
+  'lucerne': ('Switzerland', 'Lake Lucerne', 'Sails and chalets on Lake Lucerne, Switzerland'),
+  'pamir': ('Tajikistan', 'Pamir lake', 'An evening lake in the Pamir mountains of Tajikistan'),
+  'anatolia': ('Türkiye', 'Cappadocia', 'Hot air balloons and Cappadocia’s rock formations in Türkiye'),
+  'manchester': ('United Kingdom', 'Manchester', 'A narrowboat at Castlefield, Manchester'),
+  'utah': ('United States', 'Utah', 'A sandstone arch above layered canyons in the American Southwest'),
+  'samarkand': ('Uzbekistan', 'Samarkand', 'Turquoise domes and courtyard gardens of Samarkand, Uzbekistan')
 } %}
 {% macro postcard(scene, title, kicker) %}
 <header class="postcard">
-  <img class="postcard-art" src="{{ url_for('static', filename='landscapes/' ~ scene ~ '.svg') }}" alt="{{ landscapes[scene][1] }}">
+  <img class="postcard-art" src="{{ url_for('static', filename='landscapes/' ~ scene ~ '.svg') }}" alt="{{ landscapes[scene][2] }}">
   <div><p class="eyebrow">{{ kicker }}</p><h1>{{ title }}</h1></div>
-  <span class="scene-caption">{{ icon('pin') }} {{ landscapes[scene][0] }}</span>
+  <span class="scene-caption">{{ icon('pin') }} {{ landscapes[scene][1] }}</span>
 </header>
 {% endmacro %}

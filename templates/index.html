@@ -1,23 +1,27 @@
 {% extends "base.html" %}
 {% block title %}Plan a trip · AYCF{% endblock %}
 {% block body_class %}planner-home{% endblock %}
-{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='planner-home.css', v='20261224-travel') }}">{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='planner-home.css', v='20261224-dusk') }}">{% endblock %}
 {% block content %}
 {% set system = navigation_items|default([])|selectattr('endpoint', 'equalto', 'system_health.page')|first %}
 {% set short_trips = navigation_items|default([])|selectattr('endpoint', 'equalto', 'short_trips.page')|first %}
 {% set feeders = navigation_items|default([])|selectattr('endpoint', 'equalto', 'feeders.page')|first %}
 {% from "_illustrations.html" import icon, landscapes %}
 <header class="postcard planner-welcome">
-  <img class="postcard-art" id="home-landscape" src="{{ url_for('static', filename='landscapes/lucerne.svg') }}" alt="{{ landscapes.lucerne[1] }}" fetchpriority="high">
+  <img class="postcard-art" id="home-landscape" src="{{ url_for('static', filename='landscapes/lucerne.svg') }}" alt="{{ landscapes.lucerne[2] }}" fetchpriority="high">
   <div>
     <p class="eyebrow">Trip planner</p>
     <h1>Where next?</h1>
     {% if not login_notice %}<a class="scan-indicator {% if not scope_ctx.ready %}scan-indicator-pending{% endif %}" href="#scan-overview"><span aria-hidden="true"></span>{% if scope_ctx.deferred_scan %}{{ scope_ctx.deferred_scan.unknown_checks }} pending{% elif scope_ctx.partial %}Scan incomplete{% elif scope_ctx.ready %}Scan complete{% else %}Scan needed{% endif %}<span aria-hidden="true">↗</span></a>{% endif %}
   </div>
-  <label class="scene-picker" hidden>{{ icon('pin') }}
+  <label class="scene-picker" hidden>
+    <span class="scene-pin">{{ icon('pin') }}</span><span class="scene-rotate">{{ icon('rotate') }}</span>
+    <span id="scene-name" aria-hidden="true">Lake Lucerne</span>
     <select id="scene-picker" aria-label="Choose landscape">
-      {% for name, details in landscapes.items() %}
-      <option value="{{ name }}" data-art="{{ url_for('static', filename='landscapes/' ~ name ~ '.svg') }}" data-description="{{ details[1] }}">{{ details[0] }}</option>
+      <option value="daily">Change daily</option>
+      {% for name, (country, caption, description) in landscapes.items() %}
+      <option value="{{ name }}" data-art="{{ url_for('static', filename='landscapes/' ~ name ~ '.svg') }}"
+              data-caption="{{ caption }}" data-description="{{ description }}" {% if name == 'lucerne' %}selected{% endif %}>{{ country }} · {{ caption }}</option>
       {% endfor %}
     </select>
   </label>
