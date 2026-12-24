@@ -1,4 +1,5 @@
 """Planner home behavior: real browser forms, responsive navigation and setup states."""
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import threading
@@ -42,16 +43,23 @@ def home_app():
     return app
 
 
-@pytest.fixture
-def home_server(home_app):
-    server = make_server('127.0.0.1', 0, home_app)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+@contextmanager
+def _serve_home(home_app, port=0):
+    server = make_server('127.0.0.1', port, home_app)
+    thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .05}, daemon=True)
     thread.start()
     try:
-        yield f'http://127.0.0.1:{server.server_port}'
+        yield server.server_port
     finally:
         server.shutdown()
         thread.join(timeout=5)
+        server.server_close()
+
+
+@pytest.fixture
+def home_server(home_app):
+    with _serve_home(home_app) as port:
+        yield f'http://127.0.0.1:{port}'
 
 
 @pytest.fixture
@@ -274,14 +282,17 @@ def test_install_worker_does_not_reload_search_form(home_server, browser):
     page.close()
 
 
-def test_offline_screen_recovers_without_storing_searches(home_server, browser):
+def test_offline_screen_recovers_without_storing_searches(home_app, browser):
     from playwright.sync_api import expect
     page = browser.new_page()
-    page.goto(home_server)
-    page.evaluate('navigator.serviceWorker.ready')
-    page.wait_for_function('navigator.serviceWorker.controller !== null')
-    page.context.set_offline(True)
-    page.goto(home_server + '/?state=partial')
+    # Browser network emulation can leave a service worker connected. Stop the
+    # local service itself, then bring it back on the same port as on Termux.
+    with _serve_home(home_app) as port:
+        url = f'http://127.0.0.1:{port}'
+        page.goto(url)
+        page.evaluate('navigator.serviceWorker.ready')
+        page.wait_for_function("navigator.serviceWorker.controller?.state === 'activated'")
+    page.goto(url + '/?state=partial')
     expect(page.get_by_role('heading', name='AYCF is offline')).to_be_visible()
     assert page.locator('img').evaluate('img => img.naturalWidth > 0')
     assert page.evaluate("""async () => {
@@ -289,8 +300,8 @@ def test_offline_screen_recovers_without_storing_searches(home_server, browser):
         const entries = await Promise.all(names.map(async key => (await caches.open(key)).keys()));
         return entries.flat().every(req => new URL(req.url).pathname.startsWith('/static/'));
     }""")
-    page.context.set_offline(False)
-    expect(page.locator('.scan-indicator')).to_contain_text('Scan incomplete', timeout=12000)
+    with _serve_home(home_app, port):
+        expect(page.locator('.scan-indicator')).to_contain_text('Scan incomplete', timeout=12000)
     page.close()
 
 
