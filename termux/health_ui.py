@@ -395,6 +395,18 @@ def _local_login():
         return False
 
 
+@bp.post("/system/start-hub")
+def start_hub():
+    if not _local_login() or not _csrf_ok():
+        abort(403)
+    from termux.ensure_admin import ensure
+    ok, detail = ensure()
+    if ok:
+        return redirect(f"http://127.0.0.1:{int(os.environ.get('AYCF_ADMIN_PORT', '8079'))}/", code=303)
+    flash(detail, "warning")
+    return redirect(url_for("system_health.page"), code=303)
+
+
 @bp.post("/system/repair-auth")
 def repair_auth():
     if not _csrf_ok():

@@ -133,7 +133,7 @@ wait_healthy() {
 if [ "$TARGET" = "$CURRENT" ] && [ ! -e "$PENDING" ] && ! "$manual"; then
   stage=configuration
   reconcile_admin
-  if ! services_healthy admin && ! python termux/checkout_processes.py "$APP_DIR" --running admin; then
+  if python termux/service_health.py admin --missing && ! python termux/checkout_processes.py "$APP_DIR" --running admin; then
     start_admin
   fi
   if ! services_healthy web && ! python termux/checkout_processes.py "$APP_DIR" --running web; then
@@ -198,8 +198,9 @@ if [ -n "${PREFIX:-}" ] && [ -f "$APP_DIR/termux/hub_services.py" ]; then
   python "$APP_DIR/termux/hub_services.py" stop-for-update
 fi
 python "$APP_DIR/termux/checkout_processes.py" "$APP_DIR" web admin
-start_web
+# Preserve the control panel even if the planner fails to start.
 start_admin
+start_web
 if wait_healthy; then
   rm -f "$PENDING"
   status "healthy $TARGET $(date -u +%FT%TZ)"

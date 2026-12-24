@@ -102,19 +102,42 @@ The local Flask UI can launch the same `termux/runtime.py morning` path. The sam
 
 ## Updating the deployment
 
-The live deployment branch is `deploy/termux`:
+On the existing `deploy/termux` installation, use **Pull latest & restart**
+in Admin Hub. If the Hub is unavailable, run this once in Termux.
 
 ```bash
-cd ~/aycf-trip-planner
-git checkout deploy/termux
-git pull --ff-only origin deploy/termux
-bash termux/finish-full-deployment.sh
+cd ~/aycf-trip-planner && bash termux/auto-deploy.sh --restart
 ```
 
-The handoff launches AYCF and Admin Hub directly and disables the legacy
-`aycf`, `aycf-admin`, and `aycf-deploy` runit services. Use
-`bash termux/finish-full-deployment.sh` (or `bash termux/aycf restart`) for subsequent restarts too;
-`sv restart aycf` does not restart this deployment. The handoff checks the configured planner and Admin Hub health URLs.
+The updater checks the branch and tracked changes, defers during a scan and
+checks both local services after startup. Reopen Admin Hub once while it is
+online to replace any old offline screen. The usual address is
+[Admin Hub](http://127.0.0.1:8079/).
+
+### If Admin Hub goes offline
+
+Keep the screen open during an update. It reconnects to the same page once
+the local Hub answers. You can switch to another app and return to retry
+immediately. The installed Hub stores only public assets for this screen.
+
+- While the planner is running, it checks whether the Hub process still owns
+  its startup lock about once a minute. Failed starts back off to 15 minutes.
+- The scheduled Termux wake also checks the Hub, even with the planner
+  switched off. This works independently of fetching updates or signing in.
+- For immediate recovery, use **More → System status → Start Admin Hub** in
+  AYCF. The button is available only on the local phone. If both apps are
+  down, open Termux and use the following command.
+
+```bash
+cd ~/aycf-trip-planner && bash termux/aycf hub
+```
+
+This prints the actual address and checks the Hub identity on the configured
+port. It leaves scans, saved flights and credentials alone. If another app
+owns that port, check the port settings. Startup output stays in
+`$AYCF_STATE_DIR/logs/admin.log` (normally under `~/.local/share/aycf`).
+If Android stops Termux completely, the browser cannot start it. Reopen
+Termux to allow local services and scheduled jobs to run again.
 
 Validate proposed changes with isolated test databases before merging. Repository
 CI cannot confirm the phone's checked-out commit, Wizz authentication, runtime,

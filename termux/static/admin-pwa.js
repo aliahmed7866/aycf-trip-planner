@@ -1,6 +1,15 @@
 (() => {
   const standalone = window.matchMedia("(display-mode: standalone)").matches || window.navigator.standalone === true;
-  if (standalone) return;
+  const register = () => navigator.serviceWorker.register("/service-worker.js", {
+    scope: "/", updateViaCache: "none"
+  });
+  // Installed apps also need updates to their offline recovery screen.
+  if (standalone) {
+    if ("serviceWorker" in navigator && window.isSecureContext) {
+      register().catch(() => {});
+    }
+    return;
+  }
 
   let promptEvent = null;
   let registration = null;
@@ -27,7 +36,7 @@
       return;
     }
     try {
-      registration = await navigator.serviceWorker.register("/service-worker.js", { scope: "/" });
+      registration = await register();
       await navigator.serviceWorker.ready;
       // The worker claims this tab on activation. Do not reload active controls
       // or discard a search while native installation becomes available.

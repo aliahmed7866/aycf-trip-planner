@@ -1,5 +1,6 @@
 """Bounded startup checks with endpoint and launcher failure details."""
 import argparse
+from http.client import HTTPConnection, HTTPException
 import json
 import os
 from pathlib import Path
@@ -8,9 +9,43 @@ from urllib.error import HTTPError, URLError
 from urllib.request import urlopen
 
 
+def admin_probe():
+    """Only a refused loopback connection permits unattended startup."""
+    try:
+        port = int(os.environ.get('AYCF_ADMIN_PORT', '8079'))
+        if not 1 <= port <= 65535:
+            raise ValueError
+    except ValueError:
+        return 'blocked', 'Invalid AYCF_ADMIN_PORT in the AYCF configuration.'
+    address = f'http://127.0.0.1:{port}/'
+    connection = HTTPConnection('127.0.0.1', port, timeout=2)
+    try:
+        try:
+            connection.connect()
+        except ConnectionRefusedError:
+            return 'missing', f'Admin Hub is offline on port {port}.'
+        connection.request('GET', '/health')
+        response = connection.getresponse()
+        if response.status != 200:
+            return 'blocked', f'Port {port} returned HTTP {response.status}.'
+        data = json.loads(response.read(8192))
+        if not isinstance(data, dict) or data.get('service') != 'aycf-admin':
+            return 'blocked', f'Port {port} belongs to another app or an older process.'
+        if data.get('ok') is not True:
+            return 'blocked', f'Admin Hub reports a problem on port {port}.'
+        return 'ready', f'Admin Hub ready at {address}'
+    except (OSError, HTTPException, ValueError, RecursionError) as exc:
+        return 'blocked', f'Could not verify Admin Hub on port {port} ({type(exc).__name__}).'
+    finally:
+        connection.close()
+
+
 def check(service):
-    port = os.environ.get("PORT", "8080") if service == "web" else os.environ.get("AYCF_ADMIN_PORT", "8079")
-    identity = "aycf" if service == "web" else "aycf-admin"
+    if service == 'admin':
+        status, detail = admin_probe()
+        return status == 'ready', detail
+    port = os.environ.get("PORT", "8080")
+    identity = "aycf"
     url = f"http://127.0.0.1:{port}/health"
     try:
         with urlopen(url, timeout=2) as response:
@@ -53,7 +88,12 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("service", nargs="?", choices=["all", "web", "admin"], default="all")
     parser.add_argument("--wait", action="store_true")
+    parser.add_argument("--missing", action="store_true", help="Only succeed when the Admin Hub port refuses connections")
     args = parser.parse_args()
+    if args.missing:
+        if args.service != 'admin' or args.wait:
+            parser.error('Use admin --missing to check whether startup is safe')
+        return 0 if admin_probe()[0] == 'missing' else 1
     root = Path(os.environ.get("AYCF_APP_DIR", str(Path(__file__).resolve().parent.parent)))
     state = Path(os.environ.get("AYCF_STATE_DIR", str(Path.home() / ".local/share/aycf")))
     services = []

@@ -1,1 +1,41 @@
-const CACHE="admin-hub-pwa-v1";const ASSETS=["/static/admin-pwa.js","/static/admin-icon-192.png","/static/admin-icon-512.png","/static/admin-icon-192.svg","/static/admin-icon-512.svg"];self.addEventListener("install",event=>{event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(ASSETS)));self.skipWaiting();});self.addEventListener("activate",event=>event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(key=>key!==CACHE).map(key=>caches.delete(key)))).then(()=>self.clients.claim())));self.addEventListener("fetch",event=>{if(event.request.method!=="GET")return;const url=new URL(event.request.url);if(url.origin!==self.location.origin)return;if(event.request.mode==="navigate"){event.respondWith(fetch(event.request).catch(()=>new Response("<!doctype html><meta name=viewport content='width=device-width'><meta name=theme-color content='#070b14'><style>body{font:18px system-ui;background:#070b14;color:#fff;padding:12vh 24px;text-align:center}p{color:#94a0b3}</style><h1>Admin Hub is offline</h1><p>Open Termux:Services and start the Admin Hub service.</p>",{headers:{"Content-Type":"text/html"}})));return;}if(url.pathname.startsWith("/static/"))event.respondWith(fetch(event.request).then(response=>{if(response.ok){const copy=response.clone();caches.open(CACHE).then(cache=>cache.put(event.request,copy));}return response;}).catch(()=>caches.match(event.request)));});
+const PREFIX = "admin-hub-pwa-";
+const CACHE = PREFIX + "v2";
+const OFFLINE = "/static/admin-offline.html";
+const ASSETS = [
+  OFFLINE, "/static/admin-pwa.js", "/static/admin-icon-192.png",
+  "/static/admin-icon-512.png", "/static/admin-icon-192.svg", "/static/admin-icon-512.svg"
+];
+
+self.addEventListener("install", event => {
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE);
+    await cache.addAll(ASSETS.map(path => new Request(path, {cache: "reload"})));
+    await self.skipWaiting();
+  })());
+});
+
+self.addEventListener("activate", event => {
+  event.waitUntil((async () => {
+    const keys = await caches.keys();
+    await Promise.all(keys.filter(key => key.startsWith(PREFIX) && key !== CACHE)
+      .map(key => caches.delete(key)));
+    await self.clients.claim();
+  })());
+});
+
+self.addEventListener("fetch", event => {
+  if (event.request.method !== "GET") return;
+  const url = new URL(event.request.url);
+  if (url.origin !== self.location.origin) return;
+  // Never store live pages, controls, status responses or user actions.
+  if (event.request.mode==="navigate") {
+    event.respondWith(fetch(event.request).catch(async () => {
+      const shell = await caches.match(OFFLINE, {cacheName: CACHE});
+      return shell || new Response("Admin Hub is unavailable. Reopen it when Termux is running.",
+        {status: 503, headers: {"Content-Type": "text/plain; charset=utf-8"}});
+    }));
+  } else if (ASSETS.includes(url.pathname)) {
+    event.respondWith(fetch(event.request).catch(() =>
+      caches.match(url.pathname, {cacheName: CACHE})));
+  }
+});
