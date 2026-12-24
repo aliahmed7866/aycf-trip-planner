@@ -323,9 +323,10 @@ class ScanCacheDB:
                 scan = db.execute("SELECT * FROM scan_runs WHERE pdf_run_id=? ORDER BY id DESC LIMIT 1", (pdf["run_id"],)).fetchone()
             condition = " WHERE pdf_run_id=?" if pdf_run_id is not None else ""
             params = (pdf_run_id,) if pdf_run_id is not None else ()
-            checks = db.execute("SELECT COUNT(*) c FROM route_checks" + condition + (" AND" if condition else " WHERE") + " complete=1", params).fetchone()["c"]
+            verified = db.execute("SELECT COUNT(*) c, MAX(fetched_at) latest FROM route_checks" + condition +
+                                  (" AND" if condition else " WHERE") + " complete=1", params).fetchone()
             flights = db.execute("SELECT COUNT(*) c FROM route_flights" + condition, params).fetchone()["c"]
-        result = {"pdf": dict(pdf) if pdf else None, "scan": dict(scan) if scan else None, "cached_checks": checks, "cached_flights": flights, "db_path": os.path.abspath(self.path)}
+        result = {"pdf": dict(pdf) if pdf else None, "scan": dict(scan) if scan else None, "cached_checks": verified["c"], "latest_verified_at": verified["latest"], "cached_flights": flights, "db_path": os.path.abspath(self.path)}
         if result["pdf"] and result["pdf"].get("scope_json"):
             try:
                 result["pdf"]["scope"] = json.loads(result["pdf"]["scope_json"])

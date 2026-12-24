@@ -15,6 +15,8 @@ from pathlib import Path
 
 from flask import Blueprint, Response, abort, flash, jsonify, redirect, render_template, request, send_file, session, url_for
 
+from diagnostic_text import redact_text
+from termux.auth_recovery import recovery_status
 from termux.diagnostic_downloads import LOG_FILES, log_export, make_bundle
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -50,6 +52,8 @@ def _tail_log(name: str, lines: int = 60) -> dict:
     if not path.exists():
         return {"name": name, "exists": False, "updated_at": None, "age": None, "lines": []}
     try:
+        if path.is_symlink() or not path.is_file():
+            raise OSError('Not a regular log')
         with path.open("rb") as handle:
             handle.seek(0, os.SEEK_END)
             start = max(0, handle.tell() - 64 * 1024)
@@ -57,7 +61,7 @@ def _tail_log(name: str, lines: int = 60) -> dict:
             data = handle.read(64 * 1024)
             if start:
                 data = data.partition(b"\n")[2]  # Drop the partial first line.
-            text = data.decode("utf-8", errors="replace").splitlines()[-max(1, min(200, lines)):]
+            text = redact_text(data.decode("utf-8", errors="replace")).splitlines()[-max(1, min(200, lines)):]
         updated = int(path.stat().st_mtime)
         return {
             "name": name,
@@ -187,8 +191,8 @@ def _browser_bridge(supervisor: dict, wizz: dict) -> dict:
     if repair_rc == 21:
         return {
             "state": "pairing_lost",
-            "label": "ADB pairing lost",
-            "detail": "Wireless debugging is enabled, but Termux cannot reach a paired ADB endpoint. Re-pair this phone with Termux.",
+            "label": "Last import unavailable",
+            "detail": "Termux could not reach a paired phone. Wireless debugging is only used for a Chrome import.",
             "severity": "warning",
         }
     if repair_rc == 22:
@@ -228,7 +232,15 @@ def _snapshot(include_logs: bool = False) -> dict:
     wizz = _json_file("wizz-session-status.json")
     supervisor = _json_file("supervisor-status.json")
     rate_limit = rate_limit_summary(scan, supervisor)
+    recovery = recovery_status()
+    blocked = rate_limit['blocked'] or scan.get('state') in {'request_rejected', 'request_repair_required'}
+    if blocked:
+        recovery = {}
     bridge = _browser_bridge(supervisor, wizz)
+    if recovery:
+        wizz = dict(wizz, ok=False, state=recovery['reason'], detail=recovery['message'])
+        bridge = {'state': 'manual_only', 'label': 'On request only', 'severity': 'neutral',
+                  'detail': 'Automatic checks leave Chrome and wireless debugging alone.'}
     if rate_limit['notice']:
         bridge = {'state': 'not_needed', 'label': 'Session retained', 'severity': 'neutral',
                   'detail': 'HTTP 429 is a request limit. Browser authentication repair does not clear the cooldown.'}
@@ -244,12 +256,20 @@ def _snapshot(include_logs: bool = False) -> dict:
     label = 'All systems operational' if health_ok and not needs_attention else 'Attention required'
     if deferred and health_ok and supervisor.get('state') in {'idle', 'healthy', 'scan_retry_pending'}:
         label = 'Partial scan · search available'
+    if recovery:
+        label = ('Sign-in paused' if recovery['manual'] else
+                 'Checking Wizz' if recovery['reason'] == 'checking' else 'Waiting to retry')
+    elif supervisor.get('state') == 'health_retry_pending' or scan.get('state') == 'service_unavailable':
+        label = 'Waiting to retry'
     result = {
+        "login_recovery": recovery,
+        "login_blocked": blocked or recovery.get("reason") == "checking",
         "directory": directory_status(),
         "ok": health_ok and not needs_attention,
-        "status_label": rate_limit['label'] if rate_limit['notice'] else label,
+        "status_label": rate_limit['label'] if rate_limit['notice'] and not recovery else label,
         "rate_limit": rate_limit,
-        "guidance": rate_limit['guidance'] or {
+        "guidance": recovery.get('message') or rate_limit['guidance'] or (
+            supervisor.get('message') if supervisor.get('state') == 'health_retry_pending' else '') or {
             "request_rejected": "Automatic requests are paused after Wizz rejected a request. Check availability in your normal Wizz browser, then deliberately retry the scan when ready.",
             "request_repair_required": "Automatic requests are paused because the captured request did not verify availability. Recapture a successful availability request in Chrome, then run the scan again.",
             "partial": (scan.get("message") if deferred else
@@ -262,6 +282,7 @@ def _snapshot(include_logs: bool = False) -> dict:
         "supervisor": supervisor,
         "browser_bridge": bridge,
         "ages": {
+            "login_attempt": _age(recovery.get("updated_at")),
             "scan": _age(scan.get("updated_at")),
             "wizz": _age(wizz.get("updated_at")),
             "supervisor": _age(supervisor.get("updated_at")),
@@ -294,7 +315,9 @@ def _spawn(label: str, args: list[str], log_name: str, *, allow_local_reset: boo
 
 @bp.get("/system")
 def page():
-    return render_template("system_health.html", health=_snapshot(include_logs=True))
+    return render_template("system_health.html", health=_snapshot(include_logs=True),
+                           local_login=_local_login()), 200, {"Cache-Control": "no-store",
+                                                             "X-Frame-Options": "DENY"}
 
 
 @bp.get("/system/status.json")
@@ -359,17 +382,55 @@ def fresh_scan():
     return redirect(url_for("system_health.page"))
 
 
+def _local_login():
+    from app import _is_loopback_host
+    from urllib.parse import urlsplit
+    try:
+        return (_is_loopback_host(os.environ.get('AYCF_BIND_HOST', '127.0.0.1'))
+                and _is_loopback_host(request.remote_addr)
+                and _is_loopback_host(urlsplit(request.host_url).hostname)
+                and request.headers.get('Origin', request.host_url.rstrip('/')) == request.host_url.rstrip('/')
+                and request.headers.get('Sec-Fetch-Site', 'same-origin') in {'same-origin', 'none'})
+    except ValueError:
+        return False
+
+
 @bp.post("/system/repair-auth")
 def repair_auth():
     if not _csrf_ok():
         flash("Your form expired. Please try again.", "warning")
         return redirect(url_for("system_health.page"))
-    _spawn(
-        "Wizz authentication repair",
-        [sys.executable, str(ROOT / "termux" / "runtime.py"), "repair"],
-        "auth-repair.log",
-    )
-    return redirect(url_for("system_health.page"))
+    command = request.form.get('action', 'repair')
+    if command not in {'repair', 'browser', 'verify-login'}:
+        abort(400)
+    if command != 'repair' and not _local_login():
+        abort(403)
+    snapshot = _snapshot()
+    if snapshot['login_blocked']:
+        flash(snapshot['guidance'] or 'A session check is already in progress.', 'warning')
+    elif command == 'verify-login':
+        username = request.form.get('username', '').strip()
+        password = request.form.get('password', '')
+        if not username or not password or len(username) > 320 or len(password) > 512:
+            flash('Enter your Wizz email and password.', 'warning')
+        else:
+            payload = json.dumps({'username': username, 'password': password}, ensure_ascii=False).encode()
+            LOG_DIR.mkdir(parents=True, exist_ok=True)
+            try:
+                with (LOG_DIR / 'auth-repair.log').open('ab', buffering=0) as log:
+                    child = subprocess.Popen(
+                        [sys.executable, str(ROOT / 'termux/runtime.py'), command],
+                        cwd=str(ROOT), env=os.environ.copy(), stdin=subprocess.PIPE,
+                        stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+                    with child.stdin as pipe:
+                        pipe.write(payload)
+                flash('Checking flight access. Your login will only be replaced after verification.', 'info')
+            except OSError:
+                flash('Could not start the login check. Try again once the current scan finishes.', 'warning')
+    else:
+        _spawn("Chrome session import" if command == 'browser' else "Wizz authentication repair",
+               [sys.executable, str(ROOT / "termux/runtime.py"), command], "auth-repair.log")
+    return redirect(url_for("system_health.page", _anchor="wizz-login"))
 
 
 @bp.post("/system/check-now")

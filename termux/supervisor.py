@@ -26,7 +26,7 @@ load_termux_env()
 
 from termux.run_state import (read_status, single_scan_lock, write_status, process_lock,
                              automatic_scan_completed_today)
-from termux.auth_recovery import refresh_timeout
+from termux.auth_recovery import guarded_repair, recovery_status, refresh_timeout, verified_import
 from scanner import WizzRequestRejected
 from wizz_rate_limit import WizzRateLimited, rate_limit_status, rate_limit_message, record_rate_limit
 
@@ -113,7 +113,7 @@ def _run(command: list[str], timeout: int) -> int:
         return 125
 
 
-def _saved_session_health() -> bool:
+def _saved_session_health() -> bool | None:
     """Validate/repair the encrypted saved session without browser login."""
     try:
         from termux.refresh_wizz_from_chrome import RUNTIME_FILE, _try_saved_session
@@ -127,8 +127,8 @@ def _saved_session_health() -> bool:
         write_status('request_rejected', str(exc), scan_performed=False, http_status=418)
         return False
     except Exception as exc:
-        print(f"[AYCF] Supervisor session health check failed: {exc}", flush=True)
-        return False
+        print(f"[AYCF] Saved access could not be checked ({type(exc).__name__}). No login attempted.", flush=True)
+        return None
 
 
 def main() -> int:
@@ -155,6 +155,12 @@ def _defer_rate_limit(sup, *, exc=None):
                  resume_scan=bool(sup.get('scan_pending')), **details)
     _save({**sup, 'state': 'rate_limited', 'message': message, **details})
     return True
+
+
+def _hold_repair(sup, recovery):
+    sup.update(health_ok=False, message=recovery['message'],
+               state='attention_required' if recovery['manual'] else 'auth_retry_pending')
+    _save(sup)
 
 
 def _run_cycle() -> int:
@@ -241,8 +247,20 @@ def _run_cycle() -> int:
         last_health = wizz_at
         sup["last_health_at"] = wizz_at
         sup["last_health_success_at"] = wizz_at
+        sup.pop("health_retry_at", None)
+        sup.pop("health_failures", None)
+        if sup.get('state') in {'attention_required', 'auth_retry_pending', 'health_retry_pending'}:
+            sup.update(state='healthy', message='Wizz access verified.')
+            sup.pop('last_scan_attempt_at', None)
     sup["health_ok"] = health_ok
-    if now - last_health >= health_every:
+    recovery = recovery_status(now=now)
+    if recovery.get('waiting'):
+        _hold_repair(sup, recovery)
+        return 0
+    if now < int(sup.get('health_retry_at') or 0) and not health_ok:
+        _save(sup)
+        return 0
+    if now - last_health >= health_every or sup.get('health_retry_at'):
         try:
             health_ok = _saved_session_health()
         except WizzRateLimited as exc:
@@ -254,9 +272,21 @@ def _run_cycle() -> int:
             _save({**sup, 'state': 'request_rejected', 'scan_pending': False,
                    'message': read_status().get('message', 'Wizz rejected the health probe.')})
             return 0
+        if health_ok is None:
+            delay = min(21600, scan_retry * 2 ** min(5, int(sup.get('health_failures') or 0)))
+            due = datetime.fromtimestamp(now + delay, timezone.utc).strftime('%d %b, %H:%M UTC')
+            sup.update(state='health_retry_pending', health_ok=False, health_retry_at=now + delay,
+                       health_failures=min(6, int(sup.get('health_failures') or 0) + 1),
+                       message=f'Could not verify Wizz access. Saved flights are available. Next check after {due}.')
+            _save(sup)
+            return 0
+        sup.pop('health_retry_at', None)
+        sup.pop('health_failures', None)
         sup["last_health_at"] = now
         sup["health_ok"] = health_ok
         if health_ok:
+            if recovery:
+                verified_import()
             sup["last_health_success_at"] = now
             sup["state"] = "healthy"
             sup["message"] = "Encrypted Wizz session validated."
@@ -267,12 +297,19 @@ def _run_cycle() -> int:
 
     if not health_ok:
         last_repair = int(sup.get("last_repair_attempt_at") or 0)
+        if os.environ.get('AYCF_AUTO_REFRESH_WIZZ_SESSION', 'true').lower() != 'true':
+            _save({**sup, 'state': 'attention_required', 'message': 'Automatic Wizz renewal is switched off.'})
+            return 0
         if now - last_repair >= repair_cooldown:
             sup["last_repair_attempt_at"] = now
             sup["state"] = "repairing_auth"
             sup["message"] = "Attempting automatic Wizz authentication repair."
             _save(sup)
-            rc = _run(["bash", str(REFRESH)], timeout=refresh_timeout())
+            args = ["bash", str(REFRESH)]
+            if recovery and recovery.get('retry_at'):
+                # A timed-out worker may have saved a valid session before exit.
+                args.append('--check-saved')
+            rc = guarded_repair(lambda: _run(args, timeout=refresh_timeout()))
             if _defer_rate_limit(sup):
                 return 0
             if read_status().get('state') == 'request_rejected':
@@ -288,8 +325,11 @@ def _run_cycle() -> int:
                 sup["message"] = "Wizz authentication repaired automatically."
                 health_ok = True
             else:
-                sup["state"] = "attention_required"
-                sup["message"] = f"Automatic Wizz renewal needs attention (exit {rc})."
+                recovery = recovery_status()
+                if recovery:
+                    _hold_repair(sup, recovery)
+                    return 0
+                sup.update(state='auth_retry_pending', message='Wizz session check pending.')
             _save(sup)
 
     if not sup.get("scan_pending"):
@@ -337,6 +377,10 @@ def _run_cycle() -> int:
     else:
         sup["scan_pending"] = True
         sup["last_scan_failure"] = outcome
+        recovery = recovery_status()
+        if recovery.get('waiting'):
+            _hold_repair(sup, recovery)
+            return 0
         if outcome.get("state") in {"auth_failed", "attention_required"}:
             sup["health_ok"] = False
         sup["state"] = "scan_retry_pending"

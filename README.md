@@ -273,7 +273,7 @@ bash termux/aycf repair
 bash termux/aycf logs
 ```
 
-The renewal order is deliberately browser-independent: reuse/validate the encrypted session, repair a rotated endpoint, perform direct HTTP login from the encrypted credential vault, and use Android Chrome/ADB only for initial capture, unsupported login changes, or interactive security challenges such as CAPTCHA/MFA/passkeys.
+AYCF checks the saved session and repairs a rotated endpoint before renewing expired access from the encrypted vault. Scheduled checks never launch Chrome or restart ADB. Sign-in rejections and verification challenges stop unattended attempts across restarts. To check a saved login, verify a replacement or import an existing Chrome session, open **More → System status → Wizz sign-in**. See [phone recovery](TERMUX.md#if-the-planner-shows-a-sign-in-pause).
 
 All Termux scan entry points share a single-run lock and persistent status. Scheduled, manual, and web-triggered scans cannot overlap; duplicate launches return cleanly instead of spawning more workers. Runtime state is written under `~/.local/share/aycf/`, including `scan-status.json`, `wizz-session-status.json`, the SQLite cache, and logs. See `TERMUX.md` for details.
 
@@ -502,12 +502,10 @@ errors still take precedence.
 Other partial scans and service pauses preserve results and display a next-retry time
 (15 minutes by default). The supervisor waits for that deadline without launching
 authentication repair. If two scan attempts within six hours stop with HTTP 500,
-the scanner tests a fresh session using direct HTTP login and the encrypted
-credentials, at most once an hour across process restarts. This covers Wizz
-sessions that fail with 500 instead of an explicit authentication error. A
-validated renewal immediately resumes unfinished work with new clients; saved
-successful checks are retained. Failed renewal or continued 500s keep the normal
-service backoff. This diagnostic never launches Chrome/ADB, respects the shared
+the scanner checks the existing encrypted session at most once an hour across
+process restarts. A successful probe or a temporary connection problem keeps
+the server backoff. Only expired or missing access allows a fresh sign-in.
+A validated renewal resumes unfinished work and retains successful checks. This diagnostic never launches Chrome/ADB, respects the shared
 request budget and cooldown, and is disabled by
 `AYCF_AUTO_REFRESH_WIZZ_SESSION=false`. Other server errors retain outage handling.
 HTTP 418 during direct renewal pauses requests without browser fallback.

@@ -15,7 +15,8 @@ Then use the unified runtime commands:
 ```bash
 python termux/runtime.py morning   # normal scheduled/manual scan
 python termux/runtime.py status    # current scan + Wizz session state
-python termux/runtime.py repair    # force Wizz session repair only
+python termux/runtime.py repair    # check saved access once, then resume pending work
+python termux/runtime.py browser   # import an already signed-in Chrome session
 python termux/runtime.py web       # launch the local web UI
 ```
 
@@ -34,10 +35,17 @@ The scanner is intentionally browser-independent during normal operation.
 1. A normal scan uses the encrypted saved Wizz session.
 2. If the saved availability endpoint has rotated, the scanner first tries to rediscover it using the saved authenticated session.
 3. If authentication has actually expired, `termux/refresh_wizz_direct.py` follows the live Wizz login redirects/forms using the encrypted credential vault and saves a newly validated encrypted cookie session.
-4. Android Chrome/ADB is only a fallback for first-time capture, changed/unsupported login flows, or interactive Wizz security challenges such as CAPTCHA/MFA/passkeys.
-5. Ordinary network failures do not restart Chrome; the scan exits cleanly and a later run can retry.
+4. Scheduled repairs never start ADB or launch Chrome. If Wizz declines the login or requests verification, AYCF pauses unattended sign-in across restarts. Two unconfirmed sign-ins also pause renewal. A network failure keeps the scan pending with increasing delays from 15 minutes to six hours. Android may delay a wake further.
+5. A successful repair resumes unfinished work, even outside the morning window. A completed daily scan stays complete. The existing HTTP 418 pause and HTTP 429 cooldown take priority.
 
-The browser fallback deliberately does not bypass Wizz security challenges.
+### If the planner shows a sign-in pause
+
+Open **More → System status → Wizz sign-in** on the phone. The latest reason and the last successful check are shown separately. Cached flight searches stay available.
+
+- If the account details still work on Wizz, choose **Repair Wizz authentication** once. AYCF checks the encrypted session before attempting a new sign-in.
+- If the details changed, use **Change saved Wizz login → Verify and save** on the local phone. The encrypted login is replaced only after a flight access check succeeds. The app never displays the stored password.
+- If Wizz requires verification, complete it on the Wizz Multipass page in Android Chrome. Leave the page open and choose **Use signed-in Chrome session**. Only this import needs the paired wireless debugging connection. If setting up a phone with no captured request, use `bash termux/connect-wizz-chrome.sh` for the initial capture.
+- If a retry time is shown, let the supervisor retry. A full rescan is unnecessary for sign-in or connectivity problems.
 
 ## Persistent status
 
@@ -46,6 +54,8 @@ Runtime status lives under:
 ```text
 ~/.local/share/aycf/scan-status.json
 ~/.local/share/aycf/wizz-session-status.json
+~/.local/share/aycf/login-recovery.json
+~/.local/share/aycf/supervisor-status.json
 ```
 
 Typical scan states are:
@@ -104,19 +114,11 @@ bash termux/finish-full-deployment.sh
 The handoff launches AYCF and Admin Hub directly and disables the legacy
 `aycf`, `aycf-admin`, and `aycf-deploy` runit services. Use
 `bash termux/finish-full-deployment.sh` (or `bash termux/aycf restart`) for subsequent restarts too;
-`sv restart aycf` does not restart this deployment. The handoff also checks
-Sunscape health on port 8081.
+`sv restart aycf` does not restart this deployment. The handoff checks the configured planner and Admin Hub health URLs.
 
 Validate proposed changes with isolated test databases before merging. Repository
 CI cannot confirm the phone's checked-out commit, Wizz authentication, runtime,
 live database readiness, or Android notifications.
-
-## When manual attention is genuinely required
-
-Manual action should now be exceptional. Check `python termux/runtime.py status` if a scan does not complete. Manual browser attention is only expected when Wizz presents CAPTCHA/MFA/passkey/security verification, credentials have changed, the initial request template has never been captured, or Android Wireless Debugging is required for the exceptional Chrome fallback and is disabled.
-
-Do not manually cycle `adb forward`, kill Chrome, or probe `/json/version` during normal operation; those are diagnostic steps, not part of the routine workflow.
-
 
 ## Refinement notes
 

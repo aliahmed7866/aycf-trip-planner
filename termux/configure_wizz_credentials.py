@@ -31,7 +31,7 @@ def main() -> int:
     save_credentials(username, password)
     path = CredentialVault().path
     print(f"[AYCF] Encrypted Wizz credentials saved locally to {path}.")
-    print("[AYCF] Run `bash termux/auto-refresh-wizz.sh` to validate unattended renewal.")
+    print("[AYCF] Run `bash termux/aycf repair` to validate unattended renewal.")
     return 0
 
 

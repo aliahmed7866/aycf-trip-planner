@@ -49,6 +49,7 @@
     .nav-pillbar{flex-wrap:wrap;justify-content:flex-end}.nav-pillbar a{padding:8px 10px}
     .topbar-inner{padding-block:10px}.admin-strip{display:none!important}
     a:focus-visible,summary:focus-visible,button:focus-visible{outline:2px solid var(--cyan);outline-offset:3px}
+    .pill.warning .status-dot{background:var(--amber);box-shadow:none}
     .skip-link{position:fixed;left:12px;top:-100px;z-index:2000;background:var(--panel);padding:12px}.skip-link:focus{top:8px}
     .nav-more{position:relative;min-width:0}.nav-more summary{list-style:none;cursor:pointer;user-select:none}.nav-more summary::-webkit-details-marker{display:none}.nav-more summary::marker{content:""}.nav-more summary::after{content:none}
     .nav-more-menu{position:absolute;bottom:calc(100% + 12px);right:0;width:min(260px,calc(100vw - 36px));max-height:65vh;overflow:auto;background:var(--panel);border:1px solid var(--line-strong);border-radius:16px;padding:8px;box-shadow:var(--shadow)}
@@ -81,6 +82,12 @@
 </header>
 <main class="app-wrap" id="main-content" tabindex="-1">
   {% with messages = get_flashed_messages(with_categories=true) %}{% if messages %}<div class="mb-3">{% for category,message in messages %}<div class="alert alert-{{ category }} mb-2">{{ message }}</div>{% endfor %}</div>{% endif %}{% endwith %}
+  {% if login_notice and login_notice.reason != 'checking' %}
+  <a class="surface-inset d-flex align-items-center justify-content-between gap-2 px-3 py-2 mb-3 text-decoration-none" style="min-height:48px;color:var(--amber)" href="{{ url_for('system_health.page', _anchor='wizz-login') }}">
+    <span class="small fw-bold">{% if login_notice.manual %}Wizz sign-in paused{% else %}Flight refresh delayed{% endif %}</span>
+    <span class="small">{% if login_notice.manual %}Review sign-in{% else %}See next retry{% endif %} →</span>
+  </a>
+  {% endif %}
   {% block content %}{% endblock %}
 </main>
 {% set mobile_items = navigation_items|default([]) %}

@@ -104,6 +104,8 @@ def _find_or_open_wizz(browser_ws: str):
     try:
         return _find_wizz_page()
     except SystemExit:
+        if os.environ.get('AYCF_IMPORT_CHROME_ONLY'):
+            raise RuntimeError('Open your signed-in Wizz page in Chrome first.')
         try:
             check_cooldown()
             _cdp_call(browser_ws, "Target.createTarget", {"url": PRIVATE_PAGE})
@@ -159,7 +161,7 @@ def _validate_candidate(candidate: dict, runtime: dict) -> tuple[CapturedRequest
         if not preflight.get("ok") or not preflight.get("availability_verified", True):
             raise RuntimeError(str(preflight.get("reason") or "AYCF preflight did not validate"))
         return client, preflight
-    except (WizzSessionExpired, WizzRequestRejected, WizzRateLimited):
+    except (WizzSessionExpired, WizzRequestRejected, WizzRateLimited, requests.Timeout, requests.ConnectionError):
         raise
     except Exception as first_exc:
         # A missing template and a stale endpoint can happen together. The old
@@ -178,7 +180,7 @@ def _validate_candidate(candidate: dict, runtime: dict) -> tuple[CapturedRequest
             raise first_exc
 
         if endpoint != old_endpoint:
-            print(f"[AYCF] Saved AYCF endpoint appears stale; rediscovered {endpoint}")
+            print("[AYCF] Rediscovered the current AYCF endpoint.")
         if repaired:
             print("[AYCF] Rebuilt the AYCF request template as canonical POST/JSON after endpoint rediscovery.")
 
@@ -186,6 +188,45 @@ def _validate_candidate(candidate: dict, runtime: dict) -> tuple[CapturedRequest
         if not preflight.get("ok") or not preflight.get("availability_verified", True):
             raise RuntimeError(str(preflight.get("reason") or "rediscovered AYCF endpoint did not validate"))
         return client, preflight
+
+
+def _verified_state(candidate, client):
+    """Retain Wizz cookies rotated by successful flight verification.
+
+    Preserve browser attributes, origins and path-specific cookies. Never
+    import a different domain, nor persist anything from a failed probe.
+    """
+    jar = getattr(getattr(client, 'http', None), 'cookies', None)
+    if not isinstance(jar, requests.cookies.RequestsCookieJar):
+        return candidate
+    def identity(item):
+        return (item.get('name'), (item.get('domain') or '').lstrip('.').lower(),
+                item.get('path') or '/')
+    rows = [dict(item) for item in candidate.get('cookies', [])]
+    known = {identity(item): item for item in rows}
+    for cookie in jar:
+        domain = (cookie.domain or '').lstrip('.').lower()
+        if domain != 'wizzair.com' and not domain.endswith('.wizzair.com'):
+            continue
+        if not cookie.value or cookie.is_expired():
+            continue
+        key = cookie.name, domain, cookie.path or '/'
+        row = known.get(key)
+        if row is None:
+            row = dict(name=cookie.name, domain=cookie.domain, path=key[2],
+                       httpOnly=cookie.has_nonstandard_attr('HttpOnly'), secure=cookie.secure,
+                       sameSite='Lax', expires=-1)
+            rows.append(row)
+            known[key] = row
+        if row.get('value') != cookie.value or cookie.expires is not None:
+            row.update(value=cookie.value, expires=cookie.expires or -1)
+            if cookie.secure:
+                row['secure'] = True
+    return {**candidate, 'cookies': rows}
+
+
+class SessionCheckUnavailable(Exception):
+    """The saved session could not be tested. Expiry has not been established."""
 
 
 def _try_saved_session(runtime: dict, *, refresh_directory=False) -> bool:
@@ -205,13 +246,18 @@ def _try_saved_session(runtime: dict, *, refresh_directory=False) -> bool:
         print(f"[AYCF] Saved encrypted Wizz session has expired: {exc}")
         return False
     except Exception as exc:
-        print(f"[AYCF] Saved encrypted Wizz session could not self-repair: {exc}")
-        return False
+        print(f"[AYCF] Saved session check inconclusive ({type(exc).__name__}).")
+        raise SessionCheckUnavailable from exc
 
     runtime["availability_url"] = client.dynamic_url
     if refresh_directory:
         from route_directory import refresh_if_due
         refresh_if_due(client)
+    refreshed = _verified_state(saved, client)
+    if refreshed != saved:
+        vault = SessionVault()
+        if vault.load() == saved:  # Do not replace a newer manual import.
+            vault.save(refreshed)
     runtime["saved_session_validated_at"] = int(time.time())
     _write_runtime(runtime)
     _status(True, "saved_session_reused", f"Saved encrypted session validated ({preflight.get('response')}).")
@@ -246,8 +292,10 @@ def _main() -> int:
     # Fast path: existing encrypted cookies can usually validate the request or
     # rediscover a rotated availability UUID directly from the wallet page.
     try:
-        if _try_saved_session(runtime):
+        if not os.environ.get("AYCF_IMPORT_CHROME_ONLY") and _try_saved_session(runtime):
             return 0
+    except SessionCheckUnavailable:
+        return 20
     except WizzRequestRejected as exc:
         _status(False, 'request_rejected', str(exc))
         from termux.run_state import write_status
@@ -267,9 +315,9 @@ def _main() -> int:
         result = _cdp_call(browser_ws, "Storage.getCookies")
     except WizzRateLimited:
         raise
-    except Exception as exc:
-        _status(False, "chrome_unavailable", str(exc)[:240])
-        print(f"[AYCF] Automatic Wizz refresh could not access Chrome: {exc}")
+    except Exception:
+        _status(False, "chrome_unavailable", "Open the Wizz wallet in Chrome and try importing again.")
+        print("[AYCF] Wizz is unavailable in Chrome.")
         return 3
 
     cookies = []
@@ -299,18 +347,18 @@ def _main() -> int:
         _status(False, "login_required", str(exc)[:240])
         print(f"[AYCF] Chrome Wizz session requires authentication: {exc}")
         return 4
-    except Exception as exc:
-        _status(False, "validation_failed", str(exc)[:240])
-        print(f"[AYCF] Chrome cookies were captured, but AYCF validation failed without an auth redirect: {exc}")
-        print("[AYCF] Existing encrypted session was left untouched; retry later or recapture the request template if this persists.")
-        return 5
+    except Exception:
+        _status(False, "validation_failed", "Could not verify flight access in Chrome.")
+        print("[AYCF] Could not verify flight access in Chrome.")
+        print("[AYCF] Existing encrypted session was left untouched. Verify the Wizz page before reimporting.")
+        return 17
 
     # Only replace the vault after the fresh Chrome cookie set proves it can
     # replay the verified AYCF request template successfully.
-    SessionVault().save(candidate)
+    SessionVault().save(_verified_state(candidate, client))
     runtime["availability_url"] = client.dynamic_url
     runtime["session_refreshed_at"] = int(time.time())
-    runtime["session_refreshed_from"] = str(target.get("url") or "")
+    runtime["session_refreshed_from"] = "manual-chrome-import"
     _write_runtime(runtime)
     _status(True, "refreshed", f"Validated and encrypted {len(cookies)} Wizz cookies from Chrome.")
     print(f"[AYCF] Wizz session refreshed and validated automatically ({len(cookies)} encrypted cookies; {preflight.get('response')}).")
