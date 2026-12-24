@@ -27,7 +27,7 @@
 
 </div></details>
 <div class="manchester-stats" id="manchester-stats">
-  <a href="#connections"><strong>{{ total_matches }}</strong> priced</a>
+  <a href="#missing-fares"><strong>{{ hubs|length }}</strong> airport{{ '' if hubs|length == 1 else 's' }}</a>
   <a href="#missing-fares"><strong>{{ missing_count }}</strong> need a fare</a>
   <a href="#ryanair-status"><span class="feed-indicator {{ 'running' if free_plan.enabled }}">{{ 'Ryanair on' if free_plan.enabled else 'Ryanair off' }}</span></a>
 </div>
@@ -35,7 +35,7 @@
 {% if report.incomplete or report.limited %}<p class="manchester-small muted">Onward coverage is incomplete or limited. Only observed flights can form connections.</p>{% endif %}
 <section id="connections" class="manchester-section" aria-labelledby="matches-title">
   <div class="manchester-heading"><div><h2 id="matches-title">{{ total_matches }} priced connection{{ '' if total_matches == 1 else 's' }}</h2></div></div>
-  <p class="manchester-small muted">Outbound opportunities · separate tickets. Recheck fares and seats. Return flights are not checked.</p>
+  {% if matches %}<p class="manchester-small muted">Outbound opportunities · separate tickets. Recheck fares and seats. Return flights are not checked.</p>{% endif %}
   {% if total_matches > matches|length %}<p class="manchester-small muted">Showing the first {{ matches|length }} matches. Narrow the date or country to explore more.</p>{% endif %}
   <div class="manchester-results">{% for trip in matches %}
   <article class="manchester-trip surface-flat">
@@ -93,7 +93,7 @@
     {% if target.windows %}{% set first = target.windows[0] %}
       <div class="manchester-deadline"><span>For {{ first.destination }} · arrive at {{ target.hub }} by</span>
         <strong>{{ first.latest|manchester_time }}</strong>
-        <span>Earliest arrival {{ first.earliest|manchester_time }}</span>
+        <span>Window starts {{ first.earliest|manchester_time }}</span>
         <span>Wizz leaves {{ first.wizz_departure|manchester_time }}</span></div>
     {% endif %}
     <div class="manchester-actions">
@@ -112,7 +112,7 @@
       <a class="manchester-enter" href="#manual-fare" data-enter-hub="{{ target.hub }}" data-day="{{ target.date }}">Add a fare</a>
     </div>
     <details><summary>Arrival windows and options</summary>
-      <p class="manchester-small muted">Onward to {{ target.destinations|sort|join(', ') }}. Arrive at the exact airport between these local times.</p>
+      <p class="manchester-small muted">Onward to {{ target.destinations|sort|join(', ') }}. These local windows assume a 1–8 hour flight from Manchester on the selected date. Actual times must meet your transfer limits.</p>
       <ul class="manchester-windows">{% for window in target.windows %}<li><strong>{{ window.destination }}</strong>
         <span>{{ window.earliest|manchester_time }} to {{ window.latest|manchester_time }}</span>
         <small>{{ window.flights }} AYCF flight{{ '' if window.flights == 1 else 's' }}</small></li>{% endfor %}</ul>
@@ -136,6 +136,7 @@
   <p id="fare-help" class="manchester-small muted" role="status">Choose Add a fare on an airport card first to set the date.</p>
 </div><div class="manchester-option-grid">
 <div><label for="fare-hub">Arrive at</label><select class="form-select" id="fare-hub" name="hub">{% for code,name in hubs %}<option value="{{ code }}">{{ name }} {{ code }}</option>{% endfor %}</select></div><div><label for="fare-airline">Airline</label><select class="form-select" id="fare-airline" name="airline"><option>Ryanair</option><option>easyJet</option></select></div><div><label for="fare-number">Flight number</label><input class="form-control" id="fare-number" name="flight_number" placeholder="FR1234 / U21234" maxlength="16" required></div><div><label for="fare-departure">Departure · Manchester local time</label><input class="form-control" type="datetime-local" id="fare-departure" name="departure" required></div><div><label for="fare-arrival">Arrival · hub local time</label><input class="form-control" type="datetime-local" id="fare-arrival" name="arrival" required></div><div><label for="fare-price">Fare in GBP · less than £40</label><input class="form-control" type="number" min="0.01" max="39.99" step="0.01" id="fare-price" name="price_gbp" required></div></div><label class="d-flex gap-2 align-items-center my-3"><input type="checkbox" name="checked_now" value="yes" required><span>I have just checked this fare and these flight times.</span></label><button class="btn btn-primary">Save fare and match</button></form></details>{% endif %}
+{% if not matches %}<p class="manchester-small muted">Outbound opportunities · separate tickets. Recheck fares and seats. Return flights are not checked.</p>{% endif %}
 <section class="manchester-check" id="ryanair-status" aria-label="Automatic Ryanair fares" data-endpoint="{{ url_for('feeders.ryanair', **values) }}">
   <div class="manchester-auto-copy"><span class="pill {{ 'success' if free_plan.enabled else '' }}" data-auto-badge>{{ 'Automatic · free' if free_plan.enabled else 'Automatic checks paused' }}</span><h2>Ryanair fares, kept up to date</h2><p data-auto-message role="status" aria-live="polite">{{ free_plan.message }}</p><p class="manchester-small" data-auto-timing>{% if free_plan.checked_at %}Last checked <time datetime="{{ free_plan.checked_at }}">{{ free_plan.checked_at|manchester_time }} UTC</time>. {% endif %}{% if free_plan.enabled and free_plan.next_due %}Next eligible check <time datetime="{{ free_plan.next_due }}">{{ free_plan.next_due|manchester_time }} UTC</time>.{% endif %}</p></div>
   <div class="manchester-auto-controls"><form method="post" data-auto-toggle><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="{{ 'free_pause' if free_plan.enabled else 'free_resume' }}"><button class="btn btn-outline-light btn-sm">{{ 'Pause Ryanair checks' if free_plan.enabled else 'Resume Ryanair checks' }}</button></form><form method="post" data-fare-check><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="refresh_free"><button class="btn btn-outline-light btn-sm" data-free-check {% if not free_plan.due_dates %}disabled{% endif %}>Check now</button></form></div>

@@ -177,3 +177,20 @@ def test_ryanair_mixed_response_preserves_good_row_and_old_price_time():
     result, _ = fetch(data)
     assert result['partial']
     assert result['offers'][0]['observed_at'] == old.isoformat()
+
+
+def test_card_arrival_window_intersects_uk_departure_day_and_transfer_limits():
+    from manchester_planner import build_targets
+    from tests.test_feeder_ranking import opportunity
+    opts = [dict(opportunity(), wizz_legs=1)]
+    rows = build_targets({'opportunities': opts}, now=NOW)
+    windows = {r['date']:r['windows'][0] for r in rows}
+    # The earliest arrival cannot precede departure from Manchester. On
+    # the previous date the 8h feeder cap also tightens the latest arrival.
+    assert windows[DAY]['earliest'] == '2026-09-17T02:00:00+02:00'
+    assert windows[DAY]['latest'] == '2026-09-17T14:00:00+02:00'
+    assert windows['2026-09-16']['latest'] == '2026-09-17T08:59:00+02:00'
+    # British summer time finishes on the 25th, making a 25-hour UK day.
+    dst = dict(opportunity(departure='2026-10-26T14:00Z', dates=['2026-10-25']), wizz_legs=1)
+    card = build_targets({'opportunities':[dst]}, now=NOW)[0]
+    assert card['windows'][0]['latest'] == '2026-10-26T08:59:00+01:00'

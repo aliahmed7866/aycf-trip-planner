@@ -1,9 +1,9 @@
 """Present current onward options and matched Manchester journeys for the planner."""
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone, time, date
+from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
-from feeder_google import search_url, skyscanner_url
 
+from feeder_google import search_url, skyscanner_url
 from feeder_ranking import rank_feeder_targets, _eligible_dates
 from short_trips import airport_zone, UK_ZONE, leg_evidence
 
@@ -27,20 +27,31 @@ def build_targets(report, *, now=None):
         # Prioritise dates admitting a daytime departure over technically
         # possible pairs requiring a departure in the middle of the night.
         day = date.fromisoformat(item['date'])
-        morning = max(now, datetime.combine(day, time(5), UK_ZONE).astimezone(timezone.utc))
+        # Intersect the transfer limits with the same one-to-eight-hour
+        # feeder estimate used by ranking. Use local midnights on clock changes.
+        first = max(now, datetime.combine(day, time.min, UK_ZONE).astimezone(timezone.utc))
+        last = datetime.combine(day + timedelta(days=1), time.min, UK_ZONE).astimezone(timezone.utc)
+        morning = max(first, datetime.combine(day, time(5), UK_ZONE).astimezone(timezone.utc))
         evening = datetime.combine(day, time(22, 30), UK_ZONE).astimezone(timezone.utc)
         item['daytime'] = False
         for option in options:
-            departure = datetime.fromisoformat(option['first_departure'])
+            departure = datetime.fromisoformat(option['first_departure']).astimezone(timezone.utc)
+            earliest = max(first + timedelta(hours=1), departure - timedelta(minutes=maximum))
+            latest = min(last + timedelta(hours=8) - timedelta(minutes=1), departure - timedelta(minutes=minimum))
+            if earliest > latest:
+                continue
             if max(morning, departure - timedelta(minutes=maximum, hours=8)) <= min(
                     evening, departure - timedelta(minutes=minimum, hours=1)):
                 item['daytime'] = True
             windows.append({'destination':option['destination_name'],
-                            'earliest':(departure-timedelta(minutes=maximum)).astimezone(zone).isoformat(),
-                            'latest':(departure-timedelta(minutes=minimum)).astimezone(zone).isoformat(),
+                            'earliest':earliest.astimezone(zone).isoformat(),
+                            'latest':latest.astimezone(zone).isoformat(),
                             'wizz_departure':departure.astimezone(zone).isoformat(),
                             'flights':option['wizz_legs']})
-        item['windows'] = sorted(windows, key=lambda x:(x['latest'],x['destination']))[:8]
+        if not windows:
+            continue
+        item['windows'] = sorted(windows, key=lambda x: (
+            datetime.fromisoformat(x['latest']), x['destination']))[:8]
         item['search_url'] = search_url(item['hub'], item['date'])
         item['skyscanner_url'] = skyscanner_url(item['hub'], item['date'])
         targets.append(item)
