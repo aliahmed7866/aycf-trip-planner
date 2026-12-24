@@ -133,3 +133,82 @@
   renderPlan(JSON.parse(initial.textContent));
   schedule(350);
 })();
+
+// Parsing stays on the phone. Only confirmed form fields are sent to AYCF.
+(() => {
+  const box = document.getElementById('fare-paste-box');
+  if (!box) return;
+  box.hidden = false;
+  const field = name => document.getElementById('fare-' + name);
+  const help = field('help');
+  let day = '';
+  document.addEventListener('click', event => {
+    const link = event.target.closest('[data-enter-hub]');
+    if (!link) return;
+    const manual = document.getElementById('manual-fare');
+    if (!manual) return;
+    const form = manual.querySelector('form');
+    if (field('number').value || field('price').value || field('text').value) {
+      if (!window.confirm('Replace the current fare details with this airport and date?')) {
+        event.preventDefault();
+        return;
+      }
+    }
+    form.reset();
+    day = link.dataset.day;
+    field('hub').value = link.dataset.enterHub;
+    manual.open = true;
+    help.textContent = 'MAN → ' + field('hub').value + ' · ' + day + '. Paste one result or fill in the times below.';
+    field('text').focus({preventScroll:true});
+  });
+
+  function clock(match) {
+    let hour = Number(match[1]);
+    if (match[3]) {
+      if (hour < 1 || hour > 12) return '';
+      hour = hour % 12 + (match[3].toLowerCase() === 'pm' ? 12 : 0);
+    }
+    return String(hour).padStart(2, '0') + ':' + match[2];
+  }
+
+  field('read').addEventListener('click', () => {
+    const text = field('text').value.replace(/\s+/g, ' ').trim();
+    const hub = field('hub').value;
+    const travelDay = day || field('departure').value.slice(0, 10);
+    const route = text.match(/\b([A-Z]{3})\s*(?:→|->|–|—|-|to)\s*([A-Z]{3})\b/i);
+    const times = [...text.matchAll(/\b([01]?\d|2[0-3]):([0-5]\d)\s*(am|pm)?\b/gi)];
+    const prices = [...text.matchAll(/(?:£|GBP)\s*(\d+(?:\.\d{1,2})?)(?![\d.,])/gi)];
+    const numbers = [...text.matchAll(/\b(FR|RK|RR|AL|OE|U2|EC|DS)\s*(\d{1,4})\b/gi)];
+    const fail = message => { help.textContent = message; };
+    if (!travelDay) return fail('Choose Add a fare on the airport card to set your Manchester departure date.');
+    const dates = text.match(/\b\d{4}-\d{2}-\d{2}\b/g) || [];
+    if (dates.length && dates[0] !== travelDay) return fail('The pasted departure date does not match ' + travelDay + '.');
+    if (route && (route[1].toUpperCase() !== 'MAN' || route[2].toUpperCase() !== hub)) {
+      return fail('The pasted airports do not match MAN → ' + hub + '.');
+    }
+    if (/\b[1-9]\d*\s*stops?\b|layover|self.transfer|round.trip|\+\s*[2-9]\b/i.test(text)) {
+      return fail('Use a single direct one-way flight.');
+    }
+    if (times.length !== 2 || !times.every(clock) || Boolean(times[0][3]) !== Boolean(times[1][3]) || prices.length !== 1 || numbers.length > 1) {
+      return fail('Paste just one flight with two times and one £ price, or enter the details below.');
+    }
+    const amount = Number(prices[0][1]);
+    if (amount <= 0 || amount >= 40) return fail('This fare is outside the under-£40 budget.');
+    const number = numbers[0];
+    if (number && ((/easy\s*jet/i.test(text) && !/^(U2|EC|DS)$/i.test(number[1])) ||
+        (/ryanair/i.test(text) && /^(U2|EC|DS)$/i.test(number[1])))) return fail('Check the airline and flight number.');
+    const airline = number ? (/^(U2|EC|DS)$/i.test(number[1]) ? 'easyJet' : 'Ryanair')
+      : (/easy\s*jet/i.test(text) ? 'easyJet' : /ryanair/i.test(text) ? 'Ryanair' : '');
+    if (!airline) return fail('Check the airline and fill in the details below.');
+    const arrival = new Date(travelDay + 'T12:00:00Z');
+    if (/\+\s*1\b|next day/i.test(text)) arrival.setUTCDate(arrival.getUTCDate() + 1);
+    field('departure').value = travelDay + 'T' + clock(times[0]);
+    field('arrival').value = arrival.toISOString().slice(0,10) + 'T' + clock(times[1]);
+    field('airline').value = airline;
+    field('number').value = number ? number[1].toUpperCase() + number[2] : '';
+    field('price').value = amount.toFixed(2);
+    box.closest('form').querySelector('[name="checked_now"]').checked = false;
+    help.textContent = (number ? '' : 'Enter the flight number. ') +
+      'Check MAN → ' + hub + ', the local dates, times and price below before saving.';
+  });
+})();

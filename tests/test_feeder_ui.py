@@ -360,3 +360,93 @@ def test_snapshot_revision_changes_when_a_saved_fare_expires(page_app, monkeypat
     assert after['revision'] != before['revision']
     assert after['due_dates'] == before['due_dates']
     assert '0 priced connections' in client.get('/feeder-trips').text
+
+
+def test_free_google_and_combined_checks_require_current_exact_targets(page_app, monkeypatch):
+    from unittest.mock import Mock
+    from copy import deepcopy
+    from feeder_google import PageError
+    lookup = Mock(side_effect=PageError('blocked'))
+    monkeypatch.setattr('feeder_google.fetch_google', lookup)
+    client = page_app.test_client()
+    day = page_app.config['FEEDER_TEST_DAY']
+    form = dict(action='google_page', hub='BUD', date=day)
+    client.get('/feeder-trips')
+    assert client.post('/feeder-trips', data=form).status_code == 400
+    form['csrf_token'] = 'valid'
+    assert client.post('/feeder-trips', data=dict(form, hub='WMI')).status_code == 400
+    assert client.post('/feeder-trips', data=dict(form, date='2025-01-01')).status_code == 400
+    lookup.assert_not_called()
+    result = client.post('/feeder-trips', data=form, follow_redirects=True)
+    assert 'Google needs a browser' in result.text and 'skyscanner.net/transport/flights/man/bud' in result.text
+    assert 'Check Google · free' not in result.text
+    lookup.assert_called_once()
+    store = page_app.config['FEEDER_TEST_STORE']
+    assert store.usage()['usage_24h'] == 0
+    monkeypatch.setenv('AYCF_SERPAPI_KEY', 'hidden-secret')
+    refresh = Mock(return_value=dict(message='checked'))
+    monkeypatch.setattr(store, 'refresh', refresh)
+    form.update(action='compare', airports=['BUD', 'WAW'])
+    assert client.post('/feeder-trips', data=form).status_code == 400
+    refresh.assert_not_called()
+    options = page_app.config['FEEDER_TEST_REPORT']['opportunities']
+    second = deepcopy(options[0])
+    second.update(id='two', hub='WAW', hub_name='Warsaw')
+    second['legs'][0]['origin'] = 'WAW'
+    options.append(second)
+    result = client.get('/feeder-trips')
+    assert 'Compare 2 airports' in result.text and 'hidden-secret' not in result.text
+    assert client.post('/feeder-trips', data=form).status_code == 302
+    refresh.assert_called_once_with(('BUD','WAW'), day, 'hidden-secret')
+
+
+def test_manchester_phone_paste_confirms_and_matches_without_retyping_date(page_app, monkeypatch):
+    import threading
+    from werkzeug.serving import make_server
+    from feeder_free_store import FreeFareFeed
+    playwright = pytest.importorskip('playwright.sync_api')
+    store = page_app.config['FEEDER_TEST_STORE']
+    FreeFareFeed(store).set_enabled(False)
+    server = make_server('127.0.0.1', 0, page_app, threaded=True)
+    worker = threading.Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    day = page_app.config['FEEDER_TEST_DAY']
+    try:
+        with playwright.sync_playwright() as p:
+            browser = p.chromium.launch()
+            page = browser.new_page(viewport={'width':320, 'height':750})
+            page.set_default_timeout(6000)
+            page.goto(f'http://127.0.0.1:{server.server_port}/feeder-trips')
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            page.locator('[data-enter-hub]').click()
+            text = page.locator('#fare-text')
+            read = page.locator('#fare-read')
+            text.fill('MAN → WMI 07:00 – 11:30 Ryanair FR1234 £30')
+            read.click()
+            assert 'do not match' in page.locator('#fare-help').inner_text()
+            text.fill('MAN → BUD 07:00 – 11:30 Ryanair FR1234 £40')
+            read.click()
+            assert 'outside' in page.locator('#fare-help').inner_text()
+            text.fill('MAN → BUD 9:30 PM – 1:05 AM +1 easyJet U2123 £30.50')
+            read.click()
+            tomorrow = (datetime.fromisoformat(day) + timedelta(days=1)).date().isoformat()
+            assert page.locator('#fare-arrival').input_value() == tomorrow+'T01:05'
+            text.fill('MAN → BUD · 07:00 – 10:30 · easyJet U2 1234 · £33.95')
+            read.click()
+            assert page.locator('#fare-hub').input_value() == 'BUD'
+            assert page.locator('#fare-airline').input_value() == 'easyJet'
+            assert page.locator('#fare-number').input_value() == 'U21234'
+            assert page.locator('#fare-departure').input_value() == day+'T07:00'
+            assert page.locator('#fare-price').input_value() == '33.95'
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            assert not store.list_offers()
+            page.get_by_role('checkbox').check()
+            page.get_by_role('button', name='Save fare and match').click()
+            playwright.expect(page.get_by_role('heading', name='1 priced connection')).to_be_visible()
+            assert len(store.list_offers()) == 1
+            assert 'MAN → BUD → KUT' in page.locator('#connections').inner_text()
+            browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(timeout=5)

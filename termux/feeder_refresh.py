@@ -79,7 +79,7 @@ def run(*, scan_lock_owned=False, expected_run_id=None):
                     'message': failure['message'] if failure else (
                         'Free Ryanair fares checked and matched to the saved AYCF scan.' if completed else plan['message']),
                     'free_checks': free_results, 'next_due': plan['next_due']}
-        result = run_auto_checks(store, report, key)
+        result = run_auto_checks(store, report, key, bundle=True)
         if free_results:
             result['free_checks'] = free_results
         return result

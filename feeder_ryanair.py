@@ -107,14 +107,24 @@ def fetch_ryanair_day(travel_date, *, session=None, now=None):
                 raise ValueError
             if dep <= now:
                 continue
+            quote_time = observed
+            # The response can be fresh while a specific fare is hours old.
+            updated = flight.get('priceUpdated')
+            if updated is not None:
+                if type(updated) is not int or updated < 1_000_000_000_000:
+                    raise ValueError
+                price_time = datetime.fromtimestamp(updated / 1000, UTC)
+                if price_time > now + timedelta(minutes=5):
+                    raise ValueError
+                quote_time = min(price_time, datetime.fromisoformat(observed)).isoformat()
             offers.append(normalize_offer({'origin':'MAN', 'destination':hub, 'airline':'Ryanair',
                 'flight_number':number, 'departure':dep.isoformat(), 'arrival':arr.isoformat(),
-                'price_gbp':str(amount), 'currency':'GBP', 'observed_at':observed, 'source':SOURCE,
+                'price_gbp':str(amount), 'currency':'GBP', 'observed_at':quote_time, 'source':SOURCE,
                 'booking_url':booking_url(hub, travel_date)}, now=now))
-        except (ValueError, TypeError, KeyError, InvalidOperation, OverflowError):
+        except (ValueError, TypeError, KeyError, InvalidOperation, OverflowError, OSError):
             invalid += 1
     # Preserve old observations if the response cannot be interpreted reliably.
-    if invalid:
+    if invalid and not offers:
         raise FreeFeedError()
-    return {'offers':offers, 'partial':bool(payload.get('nextPage')),
+    return {'offers':offers, 'partial':bool(invalid or payload.get('nextPage')),
             'message':'Cheapest returned fares only; other flight times may be missing.'}

@@ -1,4 +1,36 @@
-# Manchester connections: free data research and rebuild
+# Manchester connections and fare coverage
+
+## Update on 24 December 2026
+
+- The on-demand reader checks the public Google Flights page for one exact
+  airport pair and date. It reads inline JSON without executing scripts. The
+  [fli search-page notes](https://github.com/punitarani/fli/blob/main/CLAUDE.md)
+  and its [captured public page data](https://github.com/punitarani/fli/blob/main/tests/search/fixtures/search_page_jfk_lhr_nonstop_ds1.html)
+  helped verify the layout. The adapter checks the price block for GBP and
+  pence, so rounded prices alone cannot create a match. No additional runtime
+  dependencies, login cookies, proxies or challenge handling are used.
+- On a MAN–BUD request for 27 December the service redirected to Google
+  consent. The check stopped. Live UK public-page pricing remains unverified.
+  The reader shares a two-hour cache per route and date, one concurrent
+  request, eight requests per rolling day and a six-hour pause after refusal.
+  Missing or unreadable results preserve existing fares.
+- [SerpApi's Google Flights parameters](https://serpapi.com/google-flights-api)
+  support multiple arrival airports. The existing key can cover up to five
+  useful airports per day query. Each airport is matched separately. A
+  partial combined response cannot clear a missing airport's previous quote.
+  No account credits were used for validation.
+- [Skyscanner's partner criteria](https://www.partners.skyscanner.net/contact/travel-api)
+  restrict its API. Its dated links are for manual comparison. Use **Add a
+  fare** on a hub to select the date and paste a result into the local form.
+- Anonymous Ryanair checks for 26, 27 and 28 December returned valid JSON.
+  The original reader recognised seven fares across the three dates before
+  applying the new individual price-update timestamps. This is a transport
+  and parsing check only. No personal Wizz scan or live connection was verified.
+- The page now leads with journeys. Local times, separate ticket prices,
+  transfer limits, later Wizz windows and missing fares are shown together.
+  Six airport cards are shown per page. Existing stored settings are retained.
+
+## Original research
 
 Checked **29 November 2026**. The requirement remains a Ryanair/easyJet flight
 from Manchester for one adult **strictly below £40**, followed by up to two

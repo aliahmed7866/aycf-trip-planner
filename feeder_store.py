@@ -175,16 +175,29 @@ class FeederStore:
         with self._connection() as connection:
             return self._usage(connection, _utc_now(now).timestamp())
 
+    def search_statuses(self, pairs):
+        """Read the current page or ranked batch in one database connection."""
+        keys = {_query(hub, day)[2]: (hub, day) for hub, day in pairs}
+        statuses = {pair: {"state": "unsearched", "checked_at": None, "checked_epoch": None,
+                           "offers": 0, "lease_until": None, "message": "No fare check has been requested."}
+                    for pair in keys.values()}
+        names = list(keys)
+        with self._connection() as db:
+            for start in range(0, len(names), 400):
+                batch = names[start:start + 400]
+                placeholders = ','.join('?' for _ in batch)
+                rows = db.execute(f"""
+                    SELECT query_key, state, checked_at, message, checked_epoch, lease_until,
+                    (SELECT COUNT(*) FROM offers WHERE provider_query_key=searches.query_key) AS offers
+                    FROM searches WHERE query_key IN ({placeholders})
+                """, batch)
+                for row in rows:
+                    item = dict(row)
+                    statuses[keys[item.pop('query_key')]] = item
+        return statuses
+
     def search_status(self, hub, travel_date):
-        _, _, query_key = _query(hub, travel_date)
-        with self._connection() as connection:
-            row = connection.execute("SELECT * FROM searches WHERE query_key = ?", (query_key,)).fetchone()
-            offers = connection.execute("SELECT COUNT(*) FROM offers WHERE provider_query_key = ?", (query_key,)).fetchone()[0]
-        if row is None:
-            return {"state": "unsearched", "checked_at": None, "checked_epoch": None, "offers": offers,
-                    "lease_until": None, "message": "No fare check has been requested."}
-        return {"state": row["state"], "checked_at": row["checked_at"], "message": row["message"],
-                "checked_epoch": row['checked_epoch'], "lease_until": row['lease_until'], "offers": offers}
+        return self.search_statuses([(hub, travel_date)])[(hub, travel_date)]
 
     @staticmethod
     def _result(connection, query_key, state, message, cached=False):
@@ -192,24 +205,40 @@ class FeederStore:
         return {"state": state, "message": message, "offers": count, "cached": cached}
 
     def refresh(self, hub, travel_date, api_key, fetcher=None, now=None, automatic=False):
-        """Reserve and check one route/date without retries, within shared limits."""
-        hub, travel_date, query_key = _query(hub, travel_date)
+        """One quota reservation covers a day and up to five explicit airports.
+
+        Each airport retains its own lease and cache. Remove cached or in-flight
+        targets under the write lock before deciding whether to use a credit.
+        """
+        requested = hub if isinstance(hub, tuple) else (hub,)
+        if not 1 <= len(requested) <= 5:
+            raise ValueError("Choose one to five Manchester arrival airports.")
+        queries = [_query(code, travel_date) for code in requested]
         current = _utc_now(now)
         timestamp = current.timestamp()
         token = uuid.uuid4().hex
+        active = {}
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            row = connection.execute("SELECT * FROM searches WHERE query_key = ?", (query_key,)).fetchone()
-            if row:
-                if row["state"] == "running" and (row["lease_until"] or 0) > timestamp:
-                    return self._result(connection, query_key, "running", "A fare check is already running.", True)
-                age = timestamp - row["checked_epoch"] if row["checked_epoch"] is not None else None
-                ttl = CACHE_SECONDS if row["state"] == "complete" else ERROR_COOLDOWN_SECONDS
-                if automatic:
-                    count = connection.execute("SELECT COUNT(*) FROM offers WHERE provider_query_key = ?", (query_key,)).fetchone()[0]
-                    ttl = AUTOMATIC_EMPTY_SECONDS if row['state'] == 'complete' and not count else AUTOMATIC_CACHE_SECONDS
-                if row["state"] in {"complete", "error"} and age is not None and 0 <= age < ttl:
-                    return self._result(connection, query_key, row["state"], row["message"], True)
+            for code, travel_date, key in queries:
+                row = connection.execute("SELECT * FROM searches WHERE query_key = ?", (key,)).fetchone()
+                if row:
+                    if row['state'] == 'running' and (row['lease_until'] or 0) > timestamp:
+                        cached = self._result(connection, key, 'running', 'A fare check is already running.', True)
+                        continue
+                    age = timestamp - row["checked_epoch"] if row["checked_epoch"] is not None else None
+                    ttl = CACHE_SECONDS if row["state"] == "complete" else ERROR_COOLDOWN_SECONDS
+                    if automatic:
+                        count = connection.execute("SELECT COUNT(*) FROM offers WHERE provider_query_key = ?", (key,)).fetchone()[0]
+                        ttl = AUTOMATIC_EMPTY_SECONDS if row['state'] == 'complete' and not count else AUTOMATIC_CACHE_SECONDS
+                    if row["state"] in {"complete", "error"} and age is not None and 0 <= age < ttl:
+                        cached = self._result(connection, key, row["state"], row["message"], True)
+                        continue
+                active[code] = key
+            if not active:
+                return cached
+            hub = next(iter(active))
+            query_key = active[hub]
             if not api_key or not str(api_key).strip():
                 return self._result(connection, query_key, "unconfigured", "Add AYCF_SERPAPI_KEY to enable optional fare checks.")
             usage = self._usage(connection, timestamp)
@@ -225,8 +254,9 @@ class FeederStore:
                         lease_token=NULL, lease_until=NULL
                 """, (query_key, hub, travel_date, message))
                 return self._result(connection, query_key, "blocked", message)
+            request_id = f"MAN:{','.join(active)}:{travel_date}"
             connection.execute("INSERT INTO requests(query_key, reserved_at, automatic) VALUES (?, ?, ?)",
-                               (query_key, timestamp, int(bool(automatic))))
+                               (request_id, timestamp, int(bool(automatic))))
             if automatic:
                 # Commit the batch clock with its first quota reservation, so a
                 # killed worker cannot immediately start a duplicate batch.
@@ -234,18 +264,18 @@ class FeederStore:
                     UPDATE automation SET last_batch_epoch = ? WHERE id = 1
                     AND (last_batch_epoch IS NULL OR last_batch_epoch <= ?)
                 ''', (timestamp, timestamp - AUTOMATIC_CACHE_SECONDS))
-            connection.execute("""
+            connection.executemany("""
                 INSERT INTO searches(query_key, hub, travel_date, state, message, lease_token, lease_until)
                 VALUES (?, ?, ?, 'running', 'Checking available feeder fares.', ?, ?)
                 ON CONFLICT(query_key) DO UPDATE SET state='running', message=excluded.message,
                     lease_token=excluded.lease_token, lease_until=excluded.lease_until
-            """, (query_key, hub, travel_date, token, timestamp + LEASE_SECONDS))
+            """, [(key, code, travel_date, token, timestamp + LEASE_SECONDS) for code, key in active.items()])
 
         try:
             if fetcher is None:
                 from feeder_provider import fetch_serpapi_offers
                 fetcher = fetch_serpapi_offers
-            raw_offers = fetcher(hub, travel_date, api_key, now=current)
+            raw_offers = fetcher(tuple(active) if len(active) > 1 else hub, travel_date, api_key, now=current)
             if not isinstance(raw_offers, list):
                 raise ValueError("The fare provider returned an unexpected response.")
             unique_offers = {}
@@ -253,10 +283,10 @@ class FeederStore:
                 if not raw.get("observed_at"):
                     raise ValueError("The fare observation time is missing.")
                 offer = normalize_offer({**raw, "source": PROVIDER_SOURCE}, now=current)
-                if (offer["origin"] != "MAN" or offer["destination"] != hub
+                if (offer["origin"] != "MAN" or offer["destination"] not in active
                         or _departure_date(offer) != travel_date):
                     raise ValueError("The fare does not match the requested journey.")
-                identity = _offer_id(offer, query_key)
+                identity = _offer_id(offer, active[offer["destination"]])
                 previous = unique_offers.get(identity)
                 if previous is None or Decimal(offer["price_gbp"]) < Decimal(previous["price_gbp"]):
                     unique_offers[identity] = offer
@@ -282,15 +312,30 @@ class FeederStore:
         finished = current if now is not None else _utc_now()
         with self._connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            row = connection.execute("SELECT lease_token FROM searches WHERE query_key = ?", (query_key,)).fetchone()
-            if row is None or row["lease_token"] != token:
+            saved = 0
+            for code, key in active.items():
+                row = connection.execute("SELECT lease_token FROM searches WHERE query_key = ?", (key,)).fetchone()
+                if row is None or row["lease_token"] != token:
+                    continue
+                note = message
+                if offers is not None:
+                    subset = [offer for offer in offers if offer['destination'] == code]
+                    # Grouped results may omit a hub. Only a dedicated search
+                    # supersedes all its earlier observations.
+                    if len(active) == 1:
+                        connection.execute("DELETE FROM offers WHERE provider_query_key = ?", (key,))
+                    else:
+                        note = f"Combined search returned {len(subset)} qualifying fare(s) to {code}. Coverage may be partial."
+                    for offer in subset:
+                        self._put_offer(connection, offer, key)
+                connection.execute("""
+                    UPDATE searches SET state=?, checked_at=?, checked_epoch=?, message=?,
+                        lease_token=NULL, lease_until=NULL WHERE query_key=? AND lease_token=?
+                """, (state, finished.isoformat(), finished.timestamp(), note, key, token))
+                saved += 1
+            if not saved:
                 return self._result(connection, query_key, "running", "A newer fare check has taken over this request.", True)
-            if offers is not None:
-                connection.execute("DELETE FROM offers WHERE provider_query_key = ?", (query_key,))
-                for offer in offers:
-                    self._put_offer(connection, offer, query_key)
-            connection.execute("""
-                UPDATE searches SET state=?, checked_at=?, checked_epoch=?, message=?,
-                    lease_token=NULL, lease_until=NULL WHERE query_key=? AND lease_token=?
-            """, (state, finished.isoformat(), finished.timestamp(), message, query_key, token))
-            return self._result(connection, query_key, state, message)
+            if len(active) == 1:
+                return self._result(connection, query_key, state, message)
+            return dict(state=state, message=f"{', '.join(active)} · {message}",
+                        offers=len(offers or []), cached=False)
