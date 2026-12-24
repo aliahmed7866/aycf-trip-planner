@@ -1,12 +1,10 @@
 {% extends "base.html" %}
 {% block title %}Manchester connections · AYCF{% endblock %}
-{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='manchester.css', v='20261224-four-days') }}">{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='manchester.css', v='20261224-travel') }}">{% endblock %}
 {% block content %}
-<header class="manchester-header">
-  <div><p class="eyebrow">MAN · One way</p><h1>Manchester connections</h1>
-    <p class="muted">Ryanair or easyJet under £40, timed to meet your AYCF flights.</p></div>
-  <div class="manchester-mark" aria-hidden="true"><span>MAN</span><span class="manchester-route-line"></span><span>AYCF</span></div>
-</header>
+{% from "_illustrations.html" import postcard %}
+{{ postcard('manchester', 'Manchester connections', 'MAN · One way') }}
+<p class="muted small mb-3">Ryanair or easyJet under £40, timed to meet your AYCF flights.</p>
 {% for error in errors %}<div class="alert alert-warning" role="alert">{{ error }}</div>{% endfor %}
 <nav class="manchester-sections" aria-label="Manchester planner sections">
   <a href="#connections">Journeys</a><a href="#missing-fares">Find fares</a><a href="#ryanair-status">Auto checks</a><a href="#data-sources">Sources</a>

@@ -1,8 +1,13 @@
 {% extends 'base.html' %}
 {% block title %}Saved trips · AYCF{% endblock %}
-{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='trip-notebook.css', v='20261128') }}">{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='trip-notebook.css', v='20261224-travel') }}">{% endblock %}
 {% block content %}
-<header class="page-header"><div><div class="eyebrow mb-2">Your shortlist</div><h1 class="hero-title mb-2">Saved trips</h1><p class="hero-subtitle mb-0">Keep the good options. Compare them when you’re ready.</p></div><a class="btn btn-outline-light" href="{{ url_for('index') }}">Find another trip →</a></header>
+{% from "_illustrations.html" import postcard %}
+{{ postcard('warsaw', 'Saved trips', 'Your shortlist') }}
+<div class="d-flex align-items-center justify-content-between flex-wrap gap-2 mb-3">
+  <p class="hero-subtitle mb-0">Keep the good options. Compare them when you’re ready.</p>
+  <a class="btn btn-outline-light" href="{{ url_for('index') }}">Find another trip →</a>
+</div>
 <p class="small muted">Stored on the device running AYCF. These are saved plans, not bookings or live availability. Download an itinerary to read it even when AYCF is stopped.</p>
 {% if error %}<div class="alert alert-warning" role="alert">{{ error }}</div>{% endif %}
 {% if compare|length >= 2 %}

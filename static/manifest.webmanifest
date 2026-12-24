@@ -1,5 +1,5 @@
 {
-  "name": "AYCF Flight OS",
+  "name": "All You Can Fly",
   "short_name": "AYCF",
   "description": "Private local Wizz All You Can Fly planner.",
   "id": "/",
@@ -10,8 +10,8 @@
     "standalone",
     "minimal-ui"
   ],
-  "background_color": "#070b14",
-  "theme_color": "#070b14",
+  "background_color": "#fffdf7",
+  "theme_color": "#fffdf7",
   "icons": [
     {
       "src": "/static/icon-192.png",

@@ -38,6 +38,7 @@ def home_app():
                            ('/stability', 'stability.page')]:
         app.add_url_rule(path, endpoint, lambda: render_template('base.html'))
     app.add_url_rule('/service-worker.js', 'service_worker', lambda: app.send_static_file('service-worker.js'))
+    app.add_url_rule('/health', 'health', lambda: jsonify(ok=True, service='aycf'))
     return app
 
 
@@ -103,6 +104,59 @@ def test_responsive_home_and_navigation(home_server, browser, width):
     if folder:
         Path(folder).mkdir(parents=True, exist_ok=True)
         page.screenshot(path=str(Path(folder) / f'planner-home-{width}.png'), full_page=True)
+    assert not errors
+    page.close()
+
+
+def test_illustrations_and_night_mode_preserve_the_route_form(home_server, browser):
+    from playwright.sync_api import expect
+    page = browser.new_page(viewport={'width': 320, 'height': 844})
+    page.goto(home_server)
+    picker = page.get_by_label('Choose landscape')
+    toggle = page.get_by_role('button', name='Night mode')
+    picture = page.locator('#home-landscape')
+    expect(picker).to_have_value('lucerne')
+    destination = page.get_by_label('Go to', exact=True)
+    destination.fill('Athens')
+    for scene in ['lucerne', 'samarkand', 'warsaw', 'manchester']:
+        picker.select_option(scene)
+        expect(picture).to_have_attribute('src', '/static/landscapes/' + scene + '.svg')
+        picture.evaluate('img => img.decode()')
+        assert picture.evaluate('img => img.naturalWidth > 0 && !!img.alt')
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        status = page.locator('.scan-indicator').bounding_box()
+        assert status['x'] + status['width'] <= picker.bounding_box()['x']
+    toggle.click()
+    expect(destination).to_have_value('Athens')
+    expect(page.locator('#search-days')).to_have_value('4')
+    expect(toggle).to_have_attribute('aria-pressed', 'true')
+    page.goto(home_server + '/flights')
+    expect(page.locator('html')).to_have_attribute('data-theme', 'night')
+    page.goto(home_server)
+    expect(picker).to_have_value('manchester')
+    toggle.click()
+    page.evaluate("localStorage.setItem('aycf.scene', 'https://example.invalid/unknown.svg')")
+    page.reload()
+    expect(toggle).to_have_attribute('aria-pressed', 'false')
+    expect(picker).to_have_value('lucerne')
+    expect(picture).to_have_attribute('src', '/static/landscapes/lucerne.svg')
+    page.close()
+
+
+def test_appearance_without_browser_storage(home_server, browser):
+    from playwright.sync_api import expect
+    page = browser.new_page()
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.add_init_script("""Object.defineProperty(window, 'localStorage', {
+        get() { throw new Error('Storage unavailable'); }
+    })""")
+    page.goto(home_server)
+    page.get_by_label('Choose landscape').select_option('warsaw')
+    page.get_by_role('button', name='Night mode').click()
+    expect(page.locator('html')).to_have_attribute('data-theme', 'night')
+    expect(page.locator('#home-landscape')).to_have_attribute('src', '/static/landscapes/warsaw.svg')
+    expect(page.get_by_role('button', name='Find routes', exact=True)).to_be_enabled()
     assert not errors
     page.close()
 
@@ -217,6 +271,26 @@ def test_install_worker_does_not_reload_search_form(home_server, browser):
     page.get_by_label('Go to', exact=True).fill('Athens')
     page.evaluate('navigator.serviceWorker.ready.then(() => new Promise(resolve => { if (navigator.serviceWorker.controller) resolve(); else navigator.serviceWorker.addEventListener("controllerchange", resolve, {once:true}); }))')
     expect(page.get_by_label('Go to', exact=True)).to_have_value('Athens')
+    page.close()
+
+
+def test_offline_screen_recovers_without_storing_searches(home_server, browser):
+    from playwright.sync_api import expect
+    page = browser.new_page()
+    page.goto(home_server)
+    page.evaluate('navigator.serviceWorker.ready')
+    page.wait_for_function('navigator.serviceWorker.controller !== null')
+    page.context.set_offline(True)
+    page.goto(home_server + '/?state=partial')
+    expect(page.get_by_role('heading', name='AYCF is offline')).to_be_visible()
+    assert page.locator('img').evaluate('img => img.naturalWidth > 0')
+    assert page.evaluate("""async () => {
+        const names = (await caches.keys()).filter(key => key.startsWith('aycf-pwa-'));
+        const entries = await Promise.all(names.map(async key => (await caches.open(key)).keys()));
+        return entries.flat().every(req => new URL(req.url).pathname.startsWith('/static/'));
+    }""")
+    page.context.set_offline(False)
+    expect(page.locator('.scan-indicator')).to_contain_text('Scan incomplete', timeout=12000)
     page.close()
 
 

@@ -1,14 +1,26 @@
 {% extends "base.html" %}
 {% block title %}Plan a trip · AYCF{% endblock %}
 {% block body_class %}planner-home{% endblock %}
-{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='planner-home.css', v='20261128') }}">{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='planner-home.css', v='20261224-travel') }}">{% endblock %}
 {% block content %}
 {% set system = navigation_items|default([])|selectattr('endpoint', 'equalto', 'system_health.page')|first %}
 {% set short_trips = navigation_items|default([])|selectattr('endpoint', 'equalto', 'short_trips.page')|first %}
 {% set feeders = navigation_items|default([])|selectattr('endpoint', 'equalto', 'feeders.page')|first %}
-<header class="planner-welcome">
-  <div><p class="home-eyebrow">A little more adventure</p><h1>Where next?</h1><p>Make more of your All You Can Fly membership.</p></div>
-  {% if not login_notice %}<a class="scan-indicator {% if not scope_ctx.ready %}scan-indicator-pending{% endif %}" href="#scan-overview"><span aria-hidden="true"></span>{% if scope_ctx.deferred_scan %}{{ scope_ctx.deferred_scan.unknown_checks }} pending{% elif scope_ctx.partial %}Scan incomplete{% elif scope_ctx.ready %}Scan complete{% else %}Scan needed{% endif %}<span aria-hidden="true">↗</span></a>{% endif %}
+{% from "_illustrations.html" import icon, landscapes %}
+<header class="postcard planner-welcome">
+  <img class="postcard-art" id="home-landscape" src="{{ url_for('static', filename='landscapes/lucerne.svg') }}" alt="{{ landscapes.lucerne[1] }}" fetchpriority="high">
+  <div>
+    <p class="eyebrow">Trip planner</p>
+    <h1>Where next?</h1>
+    {% if not login_notice %}<a class="scan-indicator {% if not scope_ctx.ready %}scan-indicator-pending{% endif %}" href="#scan-overview"><span aria-hidden="true"></span>{% if scope_ctx.deferred_scan %}{{ scope_ctx.deferred_scan.unknown_checks }} pending{% elif scope_ctx.partial %}Scan incomplete{% elif scope_ctx.ready %}Scan complete{% else %}Scan needed{% endif %}<span aria-hidden="true">↗</span></a>{% endif %}
+  </div>
+  <label class="scene-picker" hidden>{{ icon('pin') }}
+    <select id="scene-picker" aria-label="Choose landscape">
+      {% for name, details in landscapes.items() %}
+      <option value="{{ name }}" data-art="{{ url_for('static', filename='landscapes/' ~ name ~ '.svg') }}" data-description="{{ details[1] }}">{{ details[0] }}</option>
+      {% endfor %}
+    </select>
+  </label>
 </header>
 
 {% if not scope_ctx.usable and not login_notice %}
@@ -20,7 +32,13 @@
 
 <div class="planner-layout">
   <section class="home-search" aria-labelledby="route-search-title">
-    <div class="home-section-heading"><div><p class="home-eyebrow">Your journey</p><h2 id="route-search-title">Find a route</h2></div><span class="home-symbol" aria-hidden="true">↗</span></div>
+    <div class="home-section-heading">
+      <h2 id="route-search-title">Find a route</h2>
+      <svg class="route-sketch" aria-hidden="true" viewBox="0 0 134 32" fill="none" stroke="currentColor" stroke-width="1.6">
+        <circle cx="6" cy="23" r="3"/><path stroke-dasharray="4 4" d="M12 22Q40 0 59 15C79 32 39 30 59 15Q71 5 83 13T110 12"/>
+        <path fill="currentColor" stroke="none" d="m112 15-5-5 2-1 5 2 5-3-9-6 3-1 12 5 5-2q6-1 2 3l-6 3-3 12-3 1 1-11-6 2-2 5-2 1Z"/>
+      </svg>
+    </div>
     <form method="post" action="{% if multi_search_enabled|default(false) %}{{ url_for('multi_search.scan') }}{% else %}{{ url_for('scan') }}{% endif %}" id="scan-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <input type="hidden" name="destination" id="legacy-destination" value="">
@@ -32,10 +50,10 @@
             {% if scope_ctx.scope.origins|length > 6 %}<label class="visually-hidden" for="origin-filter">Filter starting airports</label><input class="form-control mb-3" id="origin-filter" type="search" placeholder="Filter airports…" autocomplete="off">{% endif %}
             <fieldset aria-describedby="origin-help"><legend class="visually-hidden">Starting airports</legend><div class="origin-options">{% for city in scope_ctx.scope.origins|sort %}<label class="origin-option"><input class="form-check-input origin-choice" type="checkbox" name="origins" value="{{ city }}"><span>{{ city }}</span></label>{% endfor %}</div></fieldset>
             <p class="small muted mt-2 mb-0" id="origin-filter-empty" hidden>No airports match. Try another name.</p>
+            <p class="field-help">Leave blank to search all scanned starting airports.</p>
             <button class="btn btn-outline-light origin-done" id="origin-done" type="button">Done</button>
           </div>
         </details>
-        <p class="field-help">Leave blank to search all scanned starting airports.</p>
       </div>
 
       <div class="journey-field">
@@ -64,7 +82,7 @@
         </div>
       </details>
 
-      <div class="search-submit"><button class="btn btn-primary" id="find-routes" type="submit" {% if not scope_ctx.usable %}disabled aria-describedby="search-availability"{% endif %}>Find routes <span aria-hidden="true">→</span></button><p id="search-availability">{% if scope_ctx.partial %}Search saved flights · availability may have changed{% elif scope_ctx.usable %}Uses your saved scan · confirm availability before booking{% else %}Search becomes available after flights have been scanned.{% endif %}</p></div>
+      <div class="search-submit"><button class="btn btn-primary" id="find-routes" type="submit" {% if not scope_ctx.usable %}disabled aria-describedby="search-availability"{% endif %}>Find routes {{ icon('all_flights') }}</button><p id="search-availability">{% if scope_ctx.partial %}Search saved flights · availability may have changed{% elif scope_ctx.usable %}Uses your saved scan · confirm availability before booking{% else %}Search becomes available after flights have been scanned.{% endif %}</p></div>
       <noscript><p class="home-notice">Enable JavaScript to select destinations and use the route builder.</p></noscript>
     </form>
     <details class="saved-searches" id="saved-searches" hidden>
@@ -80,8 +98,14 @@
 
   <aside class="planner-companion" aria-label="Trip ideas and scan status">
     {% if short_trips or feeders %}<section class="trip-starts" aria-labelledby="trip-starts-title"><h2 id="trip-starts-title" class="home-eyebrow">Other ways to explore</h2>
-      {% if short_trips %}<a class="trip-shortcut shortcut-weekend" href="{{ short_trips.href }}"><div class="shortcut-top"><span class="shortcut-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="4" y="6" width="16" height="14" rx="3"/><path d="M8 3v6m8-6v6M4 11h16m-11 5 2 2 4-4"/></svg></span><span aria-hidden="true">↗</span></div><h3>Find short trips</h3><p>An easy escape, with your way home included.</p><span class="shortcut-cta">Explore return trips <span aria-hidden="true">→</span></span></a>{% endif %}
-      {% if feeders %}<a class="trip-shortcut shortcut-manchester" href="{{ feeders.href }}"><div class="shortcut-top"><span class="shortcut-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="5" cy="17" r="2"/><circle cx="19" cy="7" r="2"/><path d="M7 17h6a4 4 0 0 0 0-8h-2a2 2 0 0 1 0-4h6"/></svg></span><span aria-hidden="true">↗</span></div><h3>Manchester connections</h3><p>Connect a cash flight from Manchester to your AYCF adventure.</p><span class="shortcut-cta">Find a connection <span aria-hidden="true">→</span></span></a>{% endif %}
+      {% if short_trips %}<a class="trip-shortcut" href="{{ short_trips.href }}">
+        <img src="{{ url_for('static', filename='landscapes/samarkand.svg') }}" alt="">
+        <div><h3>Find short trips</h3><p>Explore flights out and back.</p></div><span aria-hidden="true">→</span>
+      </a>{% endif %}
+      {% if feeders %}<a class="trip-shortcut" href="{{ feeders.href }}">
+        <img src="{{ url_for('static', filename='landscapes/manchester.svg') }}" alt="">
+        <div><h3>Manchester connections</h3><p>Match a cash fare to an AYCF flight.</p></div><span aria-hidden="true">→</span>
+      </a>{% endif %}
     </section>{% endif %}
 
     {% for item in navigation_items|default([]) if item.endpoint == 'notebook.page' %}<a class="home-inline-link saved-trip-shortcut" href="{{ item.href }}">Your saved trips <span aria-hidden="true">→</span></a>{% endfor %}

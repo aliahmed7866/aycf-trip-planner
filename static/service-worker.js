@@ -1,1 +1,72 @@
-const CACHE="aycf-pwa-v1";const ASSETS=["/static/pwa.js","/static/icon-192.png","/static/icon-512.png","/static/icon-192.svg","/static/icon-512.svg"];self.addEventListener("install",event=>{event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(ASSETS)));self.skipWaiting();});self.addEventListener("activate",event=>event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(key=>key!==CACHE).map(key=>caches.delete(key)))).then(()=>self.clients.claim())));self.addEventListener("fetch",event=>{if(event.request.method!=="GET")return;const url=new URL(event.request.url);if(url.origin!==self.location.origin)return;if(event.request.mode==="navigate"){event.respondWith(fetch(event.request).catch(()=>new Response("<!doctype html><meta name=viewport content='width=device-width'><meta name=theme-color content='#070b14'><style>body{font:18px system-ui;background:#070b14;color:#fff;padding:12vh 24px;text-align:center}p{color:#94a0b2}</style><h1>AYCF is offline</h1><p>Start AYCF from the Admin Hub, then reopen the app.</p>",{headers:{"Content-Type":"text/html"}})));return;}if(url.pathname.startsWith("/static/"))event.respondWith(fetch(event.request).then(response=>{if(response.ok){const copy=response.clone();caches.open(CACHE).then(cache=>cache.put(event.request,copy));}return response;}).catch(()=>caches.match(event.request)));});
+const CACHE = "aycf-pwa-travel-v2";
+const ASSETS = [
+  "/static/pwa.js", "/static/icon-192.png", "/static/icon-512.png",
+  "/static/icon-192.svg", "/static/icon-512.svg", "/static/landscapes/lucerne.svg"
+];
+
+// Only public artwork and static resources go into Cache Storage.
+self.addEventListener("install", event => {
+  event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(ASSETS)).then(() => self.skipWaiting()));
+});
+
+self.addEventListener("activate", event => {
+  event.waitUntil(caches.keys()
+    .then(keys => Promise.all(keys.filter(key => key.startsWith("aycf-pwa-") && key !== CACHE)
+      .map(key => caches.delete(key))))
+    .then(() => self.clients.claim()));
+});
+
+function offline() {
+  return new Response(`<!doctype html>
+<html lang="en-GB">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#f6f2e8">
+<title>Reconnecting · AYCF</title>
+<style>
+body{margin:10vh auto;padding:0 18px;max-width:540px;text-align:center;font:1rem/1.55 system-ui;background:#f6f2e8;color:#153e30}
+img{width:100%;border-radius:18px}h1{font:700 2rem/1.1 Georgia,serif}
+a{display:inline-block;padding:14px 28px;background:#194f3d;color:#fff9e8;border-radius:12px;text-decoration:none;font-weight:700}
+</style>
+<img src="/static/landscapes/lucerne.svg" alt="">
+<h1>AYCF is offline</h1>
+<p>We’ll reconnect when the planner is back. If it stays offline, open the Admin Hub and check that AYCF is running.</p>
+<a href="">Try again</a>
+<script>
+  let delay = 2500;
+  async function check() {
+    if (!document.hidden) {
+      try {
+        const response = await fetch('/health', { cache:'no-store', credentials:'omit' });
+        const status = await response.json();
+        if (response.ok && status.ok && status.service === 'aycf') {
+          location.reload();
+          return;
+        }
+      } catch { /* Still offline. */ }
+      delay = Math.min(delay * 2, 30000);
+    }
+    setTimeout(check, delay);
+  }
+  setTimeout(check, delay);
+</script>
+</html>`, {headers: {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store"}});
+}
+
+self.addEventListener("fetch", event => {
+  if (event.request.method !== "GET") return;
+  const url = new URL(event.request.url);
+  if (url.origin !== self.location.origin) return;
+  if (event.request.mode==="navigate") {
+    event.respondWith(fetch(event.request).catch(offline));
+    return;
+  }
+  if (!url.pathname.startsWith("/static/")) return;
+  event.respondWith(fetch(event.request).then(response => {
+    if (response.ok && !response.redirected && !response.headers.get("Content-Type")?.includes("text/html")) {
+      const copy = response.clone();
+      event.waitUntil(caches.open(CACHE).then(cache => cache.put(event.request, copy)).catch(() => {}));
+    }
+    return response;
+  }).catch(() => caches.match(event.request, {cacheName: CACHE})));
+});
