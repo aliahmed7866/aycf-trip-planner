@@ -90,7 +90,9 @@ def test_unusable_response_is_not_successful_empty_coverage(change):
 
 def test_budget_strict_and_partial_page_does_not_fetch_arbitrary_next_url():
     data=payload(); data['fares'][0]['outbound']['price']['value']=40
-    assert fetch(data)[0]['offers']==[]
+    result, session = fetch(data)
+    assert result['offers'] == [] and result['over_budget'][0]['price_gbp'] == '40.00'
+    assert 'priceValueTo' not in session.get.call_args.kwargs['params']
     data=payload(); data['nextPage']='http://localhost/private'
     result,session=fetch(data)
     assert result['partial'] and session.get.call_count==1
@@ -164,14 +166,14 @@ def test_lease_is_reserved_before_provider_and_daily_limit_is_shared(feed):
     assert other.status(NOW)['usage']==LIMIT_24H
 
 
-def test_batch_discovers_remaining_dates_and_respects_pause(feed):
+def test_batch_checks_all_four_dates_and_respects_pause(feed):
     days=['2026-11-30','2026-12-01','2026-12-02','2026-12-03']
     feed.set_enabled(False)
     assert feed.check_dates(days,automatic=True,fetcher=good_fetch,now=NOW)==[]
     first=feed.check_dates(days,fetcher=good_fetch,now=NOW)
-    assert len(first)==3
+    assert [row["date"] for row in first] == days
     next_batch=feed.check_dates(days,fetcher=good_fetch,now=NOW)
-    assert next_batch[0]['date']==days[3] and not next_batch[0]['cached']
+    assert next_batch == []
     assert feed.status(NOW)['usage']==4
     feed.set_enabled(True)
     calls=[]
@@ -227,11 +229,11 @@ def test_planning_is_read_only_and_all_fresh_dates_skip_provider(feed):
     assert initial['due_dates'] == days and initial['checked_count'] == 0
     assert initial['checked_at'] is None and initial['next_due'] == NOW.isoformat()
     assert feed.status(NOW)['usage'] == 0
-    assert len(feed.check_dates(days, automatic=True, fetcher=provider, now=NOW)) == 3
+    assert len(feed.check_dates(days, automatic=True, fetcher=provider, now=NOW)) == 4
     pending = feed.plan(days, NOW)
-    assert pending['checked_count'] == 3 and pending['total_count'] == 4
-    assert pending['due_dates'] == pending['pending_dates'] == days[3:]
-    assert len(feed.check_dates(days, automatic=True, fetcher=provider, now=NOW)) == 1
+    assert pending['checked_count'] == pending['total_count'] == 4
+    assert pending['due_dates'] == pending['pending_dates'] == []
+    assert feed.check_dates(days, automatic=True, fetcher=provider, now=NOW) == []
     ready = feed.plan(days, NOW+timedelta(seconds=1))
     assert ready['state'] == 'ready' and ready['due_dates'] == []
     assert ready['checked_count'] == 4 and ready['checked_at'] == NOW.isoformat()
@@ -323,13 +325,13 @@ def test_global_pause_and_rolling_allowance_report_actual_next_eligible_time(fee
     assert limited['state'] == 'limited' and limited['due_dates'] == []
     retry = NOW+timedelta(hours=24, minutes=-12)
     assert limited['next_due'] == retry.isoformat()
-    assert feed.plan(days, retry)['due_dates'] == days
+    assert feed.plan(days, retry)['due_dates'] == [days[1], days[0]]  # untried day first
 
 
 def test_pause_between_planning_and_reservation_prevents_automatic_request(feed, monkeypatch):
     original = feed.plan
-    def planned_then_paused(days, now=None):
-        plan = original(days, now)
+    def planned_then_paused(days, now=None, **kwargs):
+        plan = original(days, now, **kwargs)
         FreeFareFeed(FeederStore(feed.store.path)).set_enabled(False)
         return plan
     monkeypatch.setattr(feed, 'plan', planned_then_paused)
@@ -368,3 +370,74 @@ def test_newer_price_replaces_duplicate_in_ui_and_overnight_is_explicit():
     rows=present_matches(matches)
     assert len(rows)==1 and rows[0]['feeder_price_gbp']=='29.99' and rows[0]['overnight']
     assert rows[0]['aycf_total_eur']=='9.99'
+
+
+@pytest.mark.parametrize('now,first,last', [
+    ('2027-03-28T23:15+00:00', '2027-03-29', '2027-04-01'),
+    ('2027-10-30T23:15+00:00', '2027-10-31', '2027-11-03'),
+    ('2026-12-30T23:40+00:00', '2026-12-30', '2027-01-02'),
+])
+def test_rolling_four_manchester_calendar_days_survive_clock_changes(now, first, last):
+    from feeder_trips import manchester_days
+    current = datetime.fromisoformat(now)
+    window = dict(window_start=first, window_end=last, opportunities=[])
+    days = manchester_days(window, now=current)
+    assert len(set(days)) == 4 and (days[0], days[-1]) == (first, last)
+    assert not manchester_days({}, now=current)
+    for start, end in [('2025-01-01','2025-01-02'), ('bad',last), (last, last)]:
+        assert not manchester_days(dict(window_start=start, window_end=end), now=current)
+
+
+def test_rescan_rechecks_after_one_hour_but_wake_and_concurrent_scans_reuse_quotes(feed):
+    from feeder_free_store import SCAN_TTL
+    days = [(NOW.date()+timedelta(days=n)).isoformat() for n in range(4)]
+    get = Mock(side_effect=good_fetch)
+    first = feed.check_dates(days, automatic=True, after_scan=True, now=NOW, fetcher=get)
+    assert [r['date'] for r in first] == days
+    later = NOW + timedelta(seconds=SCAN_TTL)
+    assert not feed.check_dates(days, automatic=True, now=later, fetcher=get)
+    assert not feed.check_dates(days, automatic=True, after_scan=True, now=later-timedelta(seconds=1), fetcher=get)
+    assert len(feed.check_dates(days, automatic=True, after_scan=True, now=later, fetcher=get)) == 4
+    other = FreeFareFeed(FeederStore(feed.store.path))
+    assert not other.check_dates(days, automatic=True, after_scan=True, now=later, fetcher=get)
+    assert get.call_count == 8
+
+
+def test_new_fourth_day_and_untried_days_are_first_after_error(feed):
+    days = [DAY, '2026-12-01', '2026-12-02', '2026-12-03']
+    feed.check_dates(days, automatic=True, now=NOW, fetcher=Mock(side_effect=FreeFeedError('network')))
+    retry = NOW + timedelta(seconds=ERROR_TTL)
+    resumed = feed.check_dates(days, automatic=True, now=retry, fetcher=good_fetch)
+    assert [result['date'] for result in resumed] == days[1:]+days[:1]
+    tomorrow = days[1:]+['2026-12-04']
+    assert feed.plan(tomorrow, NOW+timedelta(days=1))['due_dates'][0] == tomorrow[-1]
+
+
+def test_new_fare_over_budget_removes_old_cheap_match_and_expiry_removes_price(feed):
+    from feeder_trips import current_fares, match_feeders
+    from manchester_planner import fare_board
+    earlier = dict(offer(price='19.99'), source='Other', observed_at=(NOW-timedelta(hours=1)).isoformat())
+    saved = feed.store.save_offer(earlier)
+    feed.refresh(DAY, now=NOW, fetcher=lambda *a, **kw: {'offers':[], 'over_budget':[offer(price='40.00')]})
+    opp = dict(hub='BUD', id='one', wizz_legs=1, oldest_checked=NOW.isoformat(),
+               first_departure=DAY+'T14:00:00+00:00', final_arrival=DAY+'T17:00:00+00:00')
+    assert match_feeders([opp], [saved], now=NOW)
+    offers = feed.store.list_offers()
+    assert not match_feeders([opp], offers, now=NOW)
+    targets = {('BUD', DAY):{}}
+    board = fare_board([DAY], targets, offers, [], feed.plan([DAY], NOW), now=NOW)
+    assert board[0]['priced'] == 1 and board[0]['trips'] == 0
+    assert targets[('BUD', DAY)]['quote']['reason'] == 'Over budget'
+    assert not current_fares(offers, now=NOW+timedelta(hours=7))
+
+
+def test_board_features_a_real_connection_above_a_cheaper_flight_to_an_unrelated_airport():
+    from manchester_planner import fare_board
+    price = offer()
+    other = dict(offer(price='10.00'), destination='WAW')
+    match = dict(feeder=dict(price, departure_local=price['departure']))
+    plan = dict(fresh_dates=[DAY], partial_dates=[DAY])
+    board = fare_board([DAY], {('BUD',DAY):{}}, [other,price], [match], plan, now=NOW)
+    assert board[0]['state'] == 'Partial' and board[0]['trips'] == 1
+    assert board[0]['featured']['price'] == '29.99'
+    assert board[0]['rows'][1]['reason'] == 'No onward match'

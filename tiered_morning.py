@@ -282,7 +282,9 @@ def _run_locked(db, force: bool = False, *, before_scan=None) -> dict:
         if jobs:
             print(f"[AYCF] Starting {len(jobs)} pending checks across {workers} workers: nearest date, selected destinations, regional priority, then base/hub routes.", flush=True)
             try:
-                fetcher.run(jobs, on_result, on_unknown=on_unknown)
+                from termux.feeder_refresh import prefetch_fares
+                with prefetch_fares(db, run_id):
+                    fetcher.run(jobs, on_result, on_unknown=on_unknown)
             except ServicePause as exc:
                 if not retry_gaps or exc.response.status_code != 500:
                     raise

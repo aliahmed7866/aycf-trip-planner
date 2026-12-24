@@ -66,7 +66,7 @@ def fetch_ryanair_day(travel_date, *, session=None, now=None):
     now = now or datetime.now(UTC)
     params = {'departureAirportIataCode':'MAN', 'outboundDepartureDateFrom':travel_date,
               'outboundDepartureDateTo':travel_date, 'outboundDepartureTimeFrom':'00:00',
-              'outboundDepartureTimeTo':'23:59', 'currency':'GBP', 'priceValueTo':40, 'limit':100}
+              'outboundDepartureTimeTo':'23:59', 'currency':'GBP', 'limit':100}
     try:
         response = (session or requests).get(ENDPOINT, params=params, timeout=(5, 12),
             headers={'Accept':'application/json', 'User-Agent':'AYCF-Personal-Planner/1.0'}, allow_redirects=False)
@@ -84,7 +84,7 @@ def fetch_ryanair_day(travel_date, *, session=None, now=None):
     if not isinstance(payload, dict) or not isinstance(payload.get('fares'), list) or len(payload['fares']) > 500:
         raise FreeFeedError()
     observed = _observation(response.headers, now)
-    offers, invalid = [], 0
+    offers, over_budget, invalid = [], [], 0
     for row in payload['fares']:
         try:
             flight = row['outbound']
@@ -96,8 +96,8 @@ def fetch_ryanair_day(travel_date, *, session=None, now=None):
             amount = Decimal(str(price['value']))
             if price['currencyCode'] != 'GBP' or not amount.is_finite():
                 raise ValueError
-            if not Decimal('0') < amount < Decimal('40'):
-                continue
+            if amount <= 0:
+                raise ValueError
             dep = _local_clock(flight['departureDate'], UK_ZONE)
             zone = airport_zone(hub)
             if zone is None:
@@ -117,14 +117,15 @@ def fetch_ryanair_day(travel_date, *, session=None, now=None):
                 if price_time > now + timedelta(minutes=5):
                     raise ValueError
                 quote_time = min(price_time, datetime.fromisoformat(observed)).isoformat()
-            offers.append(normalize_offer({'origin':'MAN', 'destination':hub, 'airline':'Ryanair',
+            bucket = offers if amount < 40 else over_budget
+            bucket.append(normalize_offer({'origin':'MAN', 'destination':hub, 'airline':'Ryanair',
                 'flight_number':number, 'departure':dep.isoformat(), 'arrival':arr.isoformat(),
                 'price_gbp':str(amount), 'currency':'GBP', 'observed_at':quote_time, 'source':SOURCE,
                 'booking_url':booking_url(hub, travel_date)}, now=now))
         except (ValueError, TypeError, KeyError, InvalidOperation, OverflowError, OSError):
             invalid += 1
     # Preserve old observations if the response cannot be interpreted reliably.
-    if invalid and not offers:
+    if invalid and not (offers or over_budget):
         raise FreeFeedError()
-    return {'offers':offers, 'partial':bool(invalid or payload.get('nextPage')),
-            'message':'Cheapest returned fares only; other flight times may be missing.'}
+    return {'offers':offers, 'over_budget':over_budget, 'partial':bool(invalid or payload.get('nextPage')),
+            'message':'Only selected fares are returned. Other flight times may be missing.'}

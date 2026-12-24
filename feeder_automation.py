@@ -13,11 +13,11 @@ from datetime import datetime, timezone
 from feeder_store import (
     _departure_date,
     AUTOMATIC_CACHE_SECONDS, AUTOMATIC_EMPTY_SECONDS, AUTOMATIC_LIMIT_24H,
-    LIMIT_24H, LIMIT_31D, _utc_now,
+    LIMIT_24H, LIMIT_31D, MANCHESTER_ZONE, _utc_now,
 )
+from feeder_trips import MANCHESTER_DAYS, manchester_days, match_feeders
 
 BATCH_INTERVAL_SECONDS = 6 * 60 * 60
-BATCH_LIMIT = 2
 
 
 def rank_feeder_targets(report, history_path=None, now=None):
@@ -85,7 +85,7 @@ def automation_status(store, now=None):
         'message': settings['message'] if enabled else 'Automatic fare checks are paused. Manual fare checks remain available.',
         'checked_count': settings['checked_count'],
         'selected': json.loads(settings['selected']),
-        'batch_limit': BATCH_LIMIT,
+        'batch_limit': MANCHESTER_DAYS,
         'interval_hours': BATCH_INTERVAL_SECONDS // 3600,
         **store.usage(now=current),
     }
@@ -109,7 +109,7 @@ def _eligible_after(status, timestamp):
 
 
 def run_auto_checks(store, report, api_key, history_path=None, now=None, fetcher=None, *, bundle=False):
-    """Make at most two searches of eligible routes, then wait at least six hours.
+    """Check one group per eligible date, or two individual routes in single mode.
 
     Missing keys, empty reports and cached candidates do not consume allowance or
     start the batch clock. Partial reports may contribute their observed positive
@@ -158,10 +158,11 @@ def _run_locked(store, report, api_key, history_path, current, timestamp, fetche
         return automation_status(store, now=current)
     eligible, waiting, seen = [], [], set()
     if bundle:
-        from feeder_trips import match_feeders
+        days = manchester_days(report, ranked, now=current)
+        saved = store.list_offers(from_day=current.astimezone(MANCHESTER_ZONE).date().isoformat())
         covered = {(match['hub'], _departure_date(match['feeder']))
-                   for match in match_feeders(report, store.list_offers(), now=current)}
-        ranked = [item for item in ranked if (item['hub'], item['date']) not in covered]
+                   for match in match_feeders(report, saved, now=current)}
+        ranked = [item for item in ranked if item['date'] in days and (item['hub'], item['date']) not in covered]
     statuses = store.search_statuses((str(item['hub']).upper(), str(item.get('date') or item.get('travel_date')))
                                       for item in ranked)
     for target in ranked:
@@ -181,17 +182,19 @@ def _run_locked(store, report, api_key, history_path, current, timestamp, fetche
               checked_count=0, selected='[]', next_target_epoch=min(waiting) if waiting else None)
         return automation_status(store, now=current)
     if bundle:
-        # The first two batches should cover different dates where possible.
-        # Prefer new pairs over revisiting a single route again and again.
-        remaining = list(eligible)
-        selected = []
-        while remaining and len(selected) < 2:
-            other_days = [item for item in remaining if not selected or item['date'] != selected[0]['date']]
-            pool = other_days or remaining
-            lead = next((item for item in pool if item['discovery']), pool[0])
-            group = [lead] + [item for item in remaining if item['date'] == lead['date'] and item != lead][:4]
-            selected.append({**lead, 'hubs': [item['hub'] for item in group]})
-            remaining = [item for item in remaining if item not in group]
+        # Spread the existing allowance across dates and prefer new airports.
+        # The reservation still rechecks shared limits under the write lock.
+        usage = store.usage(now=current)
+        slots = min(MANCHESTER_DAYS, AUTOMATIC_LIMIT_24H - usage['automatic_24h'],
+                    LIMIT_24H - usage['usage_24h'], LIMIT_31D - usage['usage_31d'])
+        from feeder_google import GooglePageChecks
+        recent = GooglePageChecks(store).status(now=current)['recent']
+        groups = {}
+        for item in sorted(eligible, key=lambda item: (
+                (item['hub'], item['date']) in recent, not item['discovery'])):
+            groups.setdefault(item['date'], []).append(item)
+        selected = [{**group[0], 'hubs': [item['hub'] for item in group[:5]]}
+                    for group in list(groups.values())[:max(0, slots)]]
     else:
         # Keep one top-ranked refresh, and reserve the other slot for an unchecked
         # opportunity when possible. Otherwise the same two positive fares could

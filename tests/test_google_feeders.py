@@ -194,3 +194,105 @@ def test_card_arrival_window_intersects_uk_departure_day_and_transfer_limits():
     dst = dict(opportunity(departure='2026-10-26T14:00Z', dates=['2026-10-25']), wizz_legs=1)
     card = build_targets({'opportunities':[dst]}, now=NOW)[0]
     assert card['windows'][0]['latest'] == '2026-10-26T08:59:00+01:00'
+
+
+def test_multi_airport_google_page_checks_pence_day_and_exact_destination():
+    hubs = ('BUD', 'WAW', 'BGY', 'GDN', 'MXP')
+    query = parse_qs(urlsplit(search_url(hubs, DAY)).query)
+    wire = base64.urlsafe_b64decode(query['tfs'][0] + '===')
+    assert wire[5] == 23 + 9 * len(hubs)
+    assert all(b'\x72\x07\x08\x01\x12\x03' + code.encode() in wire for code in hubs)
+    with pytest.raises(ValueError):
+        search_url(hubs+('PSA',), DAY)
+    data = html(page_row(hub='WMI'), page_row(hub='WAW'), page_row(hub='BUD'),
+                page_row(hub='MXP', pence=4999), page_row(hub='BGY', currency='EUR'))
+    offers = parse_page(data, hubs, DAY, NOW.isoformat(), NOW)
+    assert {o['destination'] for o in offers} == {'BUD', 'WAW'}
+    assert all(o['booking_url'] == search_url(o['destination'], DAY) for o in offers)
+
+
+def test_automatic_page_checks_rotate_unmatched_groups_and_reserve_manual_capacity(tmp_path):
+    from feeder_free_store import FreeFareFeed
+    store = FeederStore(tmp_path/'quotes.db')
+    control = FreeFareFeed(store)
+    pages = GooglePageChecks(store)
+    days = ['2026-09-16', DAY, '2026-09-18', '2026-09-19']
+    hubs = ('BUD','WAW','BGY','GDN','MXP','PSA','RZE')
+    ranked = [dict(hub=h, date=d) for d in days for h in hubs]
+    report = {'opportunities':[dict(hub='BUD', id='one', wizz_legs=1, oldest_checked=NOW.isoformat(),
+                                   first_departure=DAY+'T14:00:00+00:00', final_arrival=DAY+'T17:00:00+00:00')]}
+    store.save_offer(parse(page_row())[0])
+    fetch = Mock(return_value=[])
+    control.set_google_enabled(False)
+    assert pages.fill_gaps(report, ranked, days, now=NOW, fetcher=fetch) == []
+    control.set_google_enabled(True)
+    control.set_enabled(False)
+    assert pages.fill_gaps(report, ranked, days, now=NOW, fetcher=fetch) == []
+    control.set_enabled(True)
+    checks = pages.fill_gaps(report, ranked, days, now=NOW, fetcher=fetch)
+    assert [r['date'] for r in checks] == days
+    assert checks[1]['hubs'] == list(hubs[1:6])  # already connected via BUD
+    assert all(len(r['hubs']) == 5 for r in checks)
+    assert not pages.fill_gaps(report, ranked, days, now=NOW, fetcher=fetch)
+    assert fetch.call_count == 4 and not store.usage(NOW)['usage_24h']
+    later = NOW + timedelta(hours=2)
+    more = pages.fill_gaps(report, ranked, days, now=later, fetcher=fetch)
+    assert len(more) == 2 and more[0]['hubs'][:2] == ['PSA','RZE']
+    assert pages.status(later)['usage'] == 6
+    assert not pages.fill_gaps(report, ranked, days, now=later, fetcher=fetch)
+    pages.check('WRO', DAY, now=later, fetcher=fetch)
+    assert fetch.call_count == 7
+
+
+def test_consent_stops_automatic_groups_and_optional_api_still_covers_four_days(tmp_path, monkeypatch):
+    from feeder_free_store import FreeFareFeed
+    store = FeederStore(tmp_path/'quotes.db')
+    FreeFareFeed(store)
+    pages = GooglePageChecks(store)
+    days = ['2026-09-16', DAY, '2026-09-18', '2026-09-19']
+    ranked = [dict(hub=h, date=d) for d in days for h in ('BUD','WAW','BGY','GDN','MXP','PSA')]
+    report = dict(window_start=days[0], window_end=days[-1], opportunities=[dict(hub='BUD')])
+    fetch = Mock(side_effect=PageError('blocked'))
+    result = pages.fill_gaps(report, ranked, days, now=NOW, fetcher=fetch)
+    assert len(result) == 1 and fetch.call_count == 1 and result[0]['state'] == 'blocked'
+    assert not pages.fill_gaps(report, ranked, days, now=NOW+timedelta(hours=5), fetcher=fetch)
+    api = Mock(return_value=[])
+    monkeypatch.setattr(feeder_automation, 'rank_feeder_targets', lambda *a, **kw: ranked)
+    summary = feeder_automation.run_auto_checks(store, report, 'test-key', now=NOW, bundle=True, fetcher=api)
+    assert summary['checked_count'] == 4 and summary['automatic_24h'] == 4
+    assert [c.args[1] for c in api.call_args_list] == days
+    assert all(len(c.args[0]) == 5 for c in api.call_args_list)
+    again = feeder_automation.run_auto_checks(store, report, 'test-key', now=NOW+timedelta(hours=6),
+                                               bundle=True, fetcher=api)
+    assert again['checked_count'] == 2 and api.call_count == 6
+
+
+def test_successful_google_group_leaves_api_to_discover_the_other_hubs(tmp_path, monkeypatch):
+    from feeder_free_store import FreeFareFeed
+    store = FeederStore(tmp_path/'quotes.db')
+    FreeFareFeed(store)
+    pages = GooglePageChecks(store)
+    ranked = [dict(hub=hub, date=DAY) for hub in ('BUD','WAW','BGY','GDN','MXP','PSA','RZE')]
+    report = dict(window_start='2026-09-16', window_end='2026-09-19', opportunities=[dict(hub='BUD')])
+    pages.fill_gaps(report, ranked, [DAY], now=NOW, fetcher=Mock(return_value=[]))
+    monkeypatch.setattr(feeder_automation, 'rank_feeder_targets', lambda *a, **kw: ranked)
+    api = Mock(return_value=[])
+    feeder_automation.run_auto_checks(store, report, 'test-key', now=NOW, bundle=True, fetcher=api)
+    assert api.call_args.args[0][:2] == ('PSA', 'RZE')
+
+
+def test_legacy_page_cache_keeps_manual_reservations_and_pause_after_update(tmp_path):
+    from feeder_free_store import FreeFareFeed
+    store = FeederStore(tmp_path/'quotes.db')
+    with store._connection() as db:
+        db.execute('''CREATE TABLE google_page_checks (
+            id INTEGER PRIMARY KEY, hub TEXT NOT NULL, day TEXT NOT NULL,
+            started REAL NOT NULL, until REAL NOT NULL, state TEXT NOT NULL, note TEXT NOT NULL)''')
+        db.execute('''INSERT INTO google_page_checks(hub,day,started,until,state,note)
+            VALUES('BUD',?,?,?,'blocked','Paused by Google')''', (DAY, NOW.timestamp(), NOW.timestamp()+3600))
+    control = FreeFareFeed(store)
+    control.set_google_enabled(False)
+    pages = GooglePageChecks(store)
+    assert pages.status(NOW)['usage'] == 1 and pages.status(NOW)['automatic'] == 0
+    assert GooglePageChecks(store).status(NOW)['pause'] == 'Paused by Google'
+    assert not FreeFareFeed(store).status(NOW)['google_enabled']

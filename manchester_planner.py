@@ -3,9 +3,69 @@ from collections import defaultdict
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 
+from airport_catalog import airport_labels
 from feeder_google import search_url, skyscanner_url
 from feeder_ranking import rank_feeder_targets, _eligible_dates
+from feeder_trips import current_fares
 from short_trips import airport_zone, UK_ZONE, leg_evidence
+
+
+def fare_board(days, targets, offers, matches, plan, now=None):
+    """One price per airport, preferring flights which actually connect."""
+    labels = airport_labels()
+    def flight(item):
+        return item['destination'], item['flight_number'], item['departure'], item['arrival']
+
+    fits = {flight(row['feeder']) for row in matches}
+    departures = defaultdict(int)
+    for row in matches:
+        departures[row['feeder']['departure_local'][:10]] += 1
+    by_day = defaultdict(dict)
+    for item in current_fares(offers, now=now):
+        local = datetime.fromisoformat(item['departure']).astimezone(UK_ZONE)
+        day, hub = local.date().isoformat(), item['destination']
+        if day not in days:
+            continue
+        connects = flight(item) in fits
+        amount = Decimal(item['price_gbp'])
+        arrival = datetime.fromisoformat(item['arrival']).astimezone(airport_zone(hub))
+        reason = ('Fits AYCF' if connects else 'Over budget' if amount >= 40 else
+                  'Transfer outside limits' if (hub, day) in targets else 'No onward match')
+        rank = (not connects, amount, local)
+        if hub not in by_day[day] or rank < by_day[day][hub][0]:
+            by_day[day][hub] = (rank, dict(hub=hub, name=labels.get(hub, ''), price=item['price_gbp'],
+                                           dep=local.strftime('%H:%M'), arr=arrival.strftime('%H:%M'),
+                                           next_day=arrival.date() > local.date(), fits=connects, reason=reason,
+                                           source=item['source'], seen=item['observed_at'], number=item['flight_number'],
+                                           link=item['booking_url'] or search_url(hub, day)))
+    board = []
+    for day in days:
+        wanted = {hub for hub, target_day in targets if target_day == day}
+        quotes = by_day[day]
+        rows = [row for _, row in sorted(quotes.values(), key=lambda pair: (
+            not pair[1]['fits'], pair[1]['hub'] not in wanted, pair[0]))]
+        # If a trip fits, feature its actual fare. An unrelated bargain to
+        # another airport must never be shown next to a connection count.
+        featured = rows[0] if rows else None
+        for hub in wanted.intersection(quotes):
+            targets[(hub, day)]['quote'] = quotes[hub][1]
+        if day in plan['partial_dates']:
+            state = 'Partial'
+        elif day in plan['fresh_dates']:
+            state = 'Checked'
+        elif not plan['enabled']:
+            state = 'Paused'
+        elif day in plan['running']:
+            state = 'Checking'
+        elif day in plan['due_dates']:
+            state = 'Due'
+        else:
+            state = 'Waiting'
+        board.append(dict(date=day, label=date.fromisoformat(day).strftime('%a %d'), state=state,
+                          rows=rows, featured=featured,
+                          trips=departures[day], wanted=len(wanted),
+                          priced=len(wanted.intersection(quotes))))
+    return board
 
 
 def build_targets(report, *, now=None):

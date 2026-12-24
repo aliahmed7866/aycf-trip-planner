@@ -82,6 +82,7 @@ class FeederStore:
                     payload TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS offers_query ON offers(provider_query_key);
+                CREATE INDEX IF NOT EXISTS offers_day ON offers(departure_date);
                 CREATE TABLE IF NOT EXISTS searches (
                     query_key TEXT PRIMARY KEY,
                     hub TEXT NOT NULL,
@@ -150,9 +151,13 @@ class FeederStore:
         with self._connection() as connection:
             return self._put_offer(connection, normalized)
 
-    def list_offers(self):
+    def list_offers(self, *, from_day=None):
+        # Avoid reading every past airline response on each mobile status poll.
+        # Keep all manual observations available to review and remove.
+        where, params = ('', ()) if not from_day else (
+            'WHERE departure_date >= ? OR provider_query_key IS NULL', (from_day,))
         with self._connection() as connection:
-            rows = connection.execute("SELECT payload FROM offers ORDER BY departure_date, id").fetchall()
+            rows = connection.execute(f"SELECT payload FROM offers {where} ORDER BY departure_date, id", params).fetchall()
         return [json.loads(row["payload"]) for row in rows]
 
     def delete_offer(self, offer_id):

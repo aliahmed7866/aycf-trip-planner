@@ -107,3 +107,32 @@
   .manchester-bundle button {width:100%;}
   .manchester-stats a,.manchester-stats span {font-size:.81rem;}
 }
+
+/* Keep the whole Manchester window in one row on narrow phone screens. */
+#manchester-stats {scroll-margin-top:5.5rem;}
+#manchester-stats .manchester-stats {border:0;padding:1rem 0 .75rem;}
+#manchester-stats .fare-reset {text-decoration:underline;text-underline-offset:.2rem;color:#cabdff;}
+.fare-days {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.5rem;}
+.fare-caption {color:#b8c4db;font-size:.82rem;margin:0 0 .65rem;}
+.fare-days a {display:grid;gap:.25rem;padding:.7rem .35rem;text-align:center;text-decoration:none;background:#151b2a;border:1px solid #35405a;border-radius:.8rem;line-height:1.35;color:#f7f7ff;}
+.fare-days a:hover,.fare-days a[aria-current] {border-color:#b9a6ff;background:#292343;}
+.fare-days a[aria-current] {box-shadow:inset 0 -3px #b9a6ff;}
+.fare-days span {color:#c6b8fb;font-size:.9rem;font-weight:600;}
+.fare-days strong {font-size:1.05rem;font-weight:700;}
+.fare-days small,.fare-line small {color:#b2c0d4;display:block;font-size:.82rem;}
+.fare-days .fare-fit,.fare-line .fare-fit {color:#88e8c0;}
+.fare-list {border-bottom:1px solid var(--line-strong);font-size:.9rem;}
+.fare-list summary {padding:.8rem 0;cursor:pointer;font-weight:600;color:#d2c6ff;}
+.fare-day {margin:1rem 0;}
+.fare-day h3 {font-size:1rem;margin-bottom:.45rem;}
+.fare-day p {color:var(--muted);margin-bottom:.6rem;}
+.fare-line {display:grid;grid-template-columns:1fr minmax(6rem,34%);gap:.5rem;border-top:1px solid var(--line);padding:.7rem 0;overflow-wrap:anywhere;}
+.fare-line>div:last-child {text-align:right;}
+.fare-line a {display:inline-block;color:#dfd4ff;font-size:1.1rem;font-weight:650;min-height:2rem;}
+.fare-miss {margin:.8rem 0 0;color:#f4d79e;}
+@media(max-width:460px) {
+  .fare-days {gap:.3rem;}
+  .fare-days a {padding:.6rem .1rem;}
+  .fare-days span,.fare-days small {font-size:clamp(.73rem,3.4vw,.86rem);}
+  .fare-days strong {font-size:clamp(.83rem,4vw,1rem);}
+}
