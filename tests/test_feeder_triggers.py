@@ -395,6 +395,26 @@ def test_no_key_google_fallback_can_make_connection_during_ryanair_cooldown(isol
     monkeypatch.setattr(feeder_google, 'fetch_google', google)
     result = feeder_refresh.run(scan_lock_owned=True, expected_run_id=ctx['run_id'])
     assert result['connections'] == 1 and result['google_checks'][0]['state'] == 'complete'
+    assert result['state'] == 'partial' and result['airline_state'] == 'blocked'
     assert result['checked_dates'] == []
     assert feeder_refresh.run()['connections'] == 1
     assert airline.call_count == google.call_count == 1
+
+
+def test_failed_optional_api_cannot_hide_four_successful_dates(current_scan, monkeypatch):
+    import feeder_automation
+    import feeder_free_store
+    _, run_id, days, _ = current_scan
+    monkeypatch.setenv('AYCF_SERPAPI_KEY', 'test-fare-key')
+    monkeypatch.setattr(feeder_free_store, 'fetch_ryanair_day', Mock(return_value={'offers':[]}))
+    monkeypatch.setattr(feeder_automation, 'run_auto_checks', Mock(side_effect=[
+        {'state':'error', 'message':'SerpApi timeout', 'next_due':'later'},
+        RuntimeError('sensitive diagnostic')]))
+    first = feeder_refresh.run(scan_lock_owned=True, expected_run_id=run_id)
+    assert first['checked_dates'] == days and first['state'] == 'complete'
+    assert first['next_due'] != 'later' and first['serpapi_next_due'] == 'later'
+    summary = feeder_refresh.log_summary(first)
+    assert summary['ryanair'] == 'ready' and summary['serpapi'] == 'error'
+    second = feeder_refresh.run()
+    assert second['state'] == 'ready' and 'sensitive' not in json.dumps(second)
+    assert second['checked_dates'] == days and not second['free_checks']

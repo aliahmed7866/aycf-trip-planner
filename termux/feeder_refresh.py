@@ -140,12 +140,24 @@ def run(*, scan_lock_owned=False, expected_run_id=None):
         result = {'state': failure['state'] if failure else ('complete' if completed else plan['state']),
                   'message': failure['message'] if failure else plan['message'], 'next_due': plan['next_due']}
         if key:
-            result = run_auto_checks(store, report, key, bundle=True)
+            try:
+                optional = run_auto_checks(store, report, key, bundle=True)
+            except Exception:
+                optional = {'state':'error', 'message':'Optional SerpApi searches deferred.'}
+            if days and plan['enabled']:
+                # A missing credit or timeout must not turn a successful
+                # four-day lookup into a failed scan or hide its next due time.
+                result = {**optional, **result, 'serpapi_state':optional['state'],
+                          'serpapi_next_due':optional.get('next_due')}
+            else:
+                result = optional
         if days:
             # Always rematch the latest scan, including days reused from cache.
             matches = match_feeders(report, store.list_offers(from_day=days[0]))
             result.update(free_checks=free_results, google_checks=google_results, airline_state=plan['state'],
                           dates=days, checked_dates=plan['fresh_dates'], connections=len(matches))
+            if matches and result['state'] in {'blocked','error','cooling','limited'}:
+                result.update(state='partial', message='Connections available. Some fare checks are waiting to retry.')
         return result
 
     try:
@@ -173,9 +185,10 @@ def log_summary(result):
     except (ValueError, TypeError, KeyError):
         reused = False
     state = result.get('state', 'unknown')
-    if reused and state == 'complete':
+    if reused and state == 'complete' and not result.get('free_checks'):
         state = 'waiting'
     return {'fares': state, 'next_due': result.get('next_due'),
+            'ryanair': result.get('airline_state'), 'serpapi': result.get('serpapi_state'),
             'free_checks': len(result.get('free_checks') or []),
             'checked_dates': len(result.get('checked_dates') or []),
             'google_checks': len(result.get('google_checks') or []),
