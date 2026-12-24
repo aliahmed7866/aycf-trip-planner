@@ -1,5 +1,6 @@
 """Automatic fares must follow the installed worker and current saved scope."""
 from contextlib import nullcontext
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -228,39 +229,50 @@ def test_private_env_last_saved_key_wins_without_replacing_explicit_value(isolat
     assert os.environ['AYCF_SERPAPI_KEY'] == (inherited if explicit else updated)
 
 
-def test_keyless_background_checks_start_without_setup_and_respect_pause(isolated, monkeypatch):
+@pytest.fixture
+def current_scan(isolated, monkeypatch):
+    import feeder_trips
+    import feeder_free_store
+    db, ctx = saved_scan(isolated)
+    now = datetime(2026, 11, 29, tzinfo=timezone.utc)
+    days = [(now.date() + timedelta(days=i)).isoformat() for i in range(4)]
+    db.upsert_pdf_run(ctx['run_id'], now.isoformat(), days[0], days[-1], 2)
+    monkeypatch.setenv('AYCF_TERMUX_DB_PATH', db.path)
+    utc_now = feeder_free_store._utc_now
+    monkeypatch.setattr(feeder_free_store, '_utc_now', lambda value=None: utc_now(now if value is None else value))
+    monkeypatch.setattr(feeder_trips, '_now', lambda value=None: value or now)
+    return db, ctx['run_id'], days, now
+
+
+def test_keyless_background_checks_start_without_setup_and_respect_pause(current_scan, monkeypatch):
     from feeder_store import FeederStore
     from feeder_free_store import FreeFareFeed
-    import feeder_ranking
     import feeder_automation
-    db,ctx=saved_scan(isolated)
-    monkeypatch.setenv('AYCF_TERMUX_DB_PATH',db.path)
-    quotes=Path(db.path).with_name('feeder_quotes.sqlite3')
+    import feeder_free_store
+    db, run_id, days, _ = current_scan
+    quotes = Path(db.path).with_name('feeder_quotes.sqlite3')
     assert not quotes.exists()
-    monkeypatch.setattr(feeder_ranking,'rank_feeder_targets',lambda *a,**kw:[{'date':'2026-11-30'}])
-    calls=[]
-    monkeypatch.setattr(FreeFareFeed,'check_dates',lambda self,days,**kw:calls.append((days,kw)) or [{'state':'complete'}])
-    monkeypatch.setattr(feeder_automation,'run_auto_checks',lambda *a,**kw:pytest.fail('No SerpApi request without key'))
-    assert feeder_refresh.run()['state']=='complete'
-    assert calls==[(['2026-11-30'],{'automatic':True})]
+    provider = Mock(return_value={'offers': []})
+    monkeypatch.setattr(feeder_free_store, 'fetch_ryanair_day', provider)
+    monkeypatch.setattr(feeder_automation, 'run_auto_checks', lambda *a, **kw: pytest.fail('Missing key'))
+    result = feeder_refresh.run(scan_lock_owned=True, expected_run_id=run_id)
+    assert result['state'] == 'complete'
+    assert result['checked_dates'] == days and result['connections'] == 0
+    assert [call.args[0] for call in provider.call_args_list] == days
     assert quotes.exists()
+    assert feeder_refresh.run()['state'] == 'ready'
     FreeFareFeed(FeederStore(quotes)).set_enabled(False)
-    assert feeder_refresh.run()['state']=='paused'
-    assert len(calls)==1
+    assert feeder_refresh.run()['state'] == 'paused'
+    assert provider.call_count == 4
 
 
 @pytest.mark.parametrize('state', ['error', 'blocked', 'paused'])
-def test_keyless_background_failure_or_pause_is_reported(isolated, monkeypatch, state):
-    from feeder_store import FeederStore
+def test_keyless_background_failure_or_pause_is_reported(current_scan, monkeypatch, state):
     from feeder_free_store import FreeFareFeed
-    import feeder_ranking
-    db,ctx=saved_scan(isolated)
-    monkeypatch.setenv('AYCF_TERMUX_DB_PATH',db.path)
-    FreeFareFeed(FeederStore(Path(db.path).with_name('feeder_quotes.sqlite3'))).set_enabled(True)
-    monkeypatch.setattr(feeder_ranking,'rank_feeder_targets',lambda *a,**kw:[{'date':'2026-11-30'}])
-    monkeypatch.setattr(FreeFareFeed,'check_dates',lambda *a,**kw:[{'state':state,'message':'Free source stopped'}])
-    result=feeder_refresh.run()
-    assert result['state']==state and result['message']=='Free source stopped'
+    monkeypatch.setattr(FreeFareFeed, 'check_dates', lambda *a, **kw: [
+        {'state':state,'message':'Free source stopped'}])
+    result = feeder_refresh.run()
+    assert result['state'] == state and result['message'] == 'Free source stopped'
 
 
 @pytest.mark.parametrize('scan_lock_owned', [False, True])
@@ -274,48 +286,115 @@ def test_worker_switched_off_never_opens_scan_or_fare_state(isolated, monkeypatc
     assert not (isolated['state'] / 'feeder_quotes.sqlite3').exists()
 
 
-def test_keyless_cached_worker_reports_next_check_without_more_requests(isolated, monkeypatch):
-    from datetime import datetime, timedelta, timezone
-    import feeder_ranking
-    import feeder_free_store
+def test_keyless_cached_worker_reports_next_check_without_more_requests(current_scan):
     from feeder_store import FeederStore
     from feeder_free_store import FreeFareFeed
-    db, _ = saved_scan(isolated)
-    monkeypatch.setenv('AYCF_TERMUX_DB_PATH', db.path)
-    now = datetime(2026, 11, 29, tzinfo=timezone.utc)
-    utc_now = feeder_free_store._utc_now
-    monkeypatch.setattr(feeder_free_store, '_utc_now', lambda value=None: utc_now(now if value is None else value))
-    day = (now.date() + timedelta(days=1)).isoformat()
-    monkeypatch.setattr(feeder_ranking, 'rank_feeder_targets', lambda *a, **kw: [{'date': day}])
+    db, _, days, now = current_scan
     feed = FreeFareFeed(FeederStore(Path(db.path).with_name('feeder_quotes.sqlite3')))
-    feed.refresh(day, now=now, fetcher=lambda *a, **kw: {'offers': []})
+    feed.check_dates(days, now=now, fetcher=lambda *a, **kw: {'offers': []})
     result = feeder_refresh.run()
     assert result['state'] == 'ready'
     assert result['free_checks'] == []
     assert result['next_due'] == (now + timedelta(hours=6)).isoformat()
-    assert feed.status(now)['usage'] == 1
+    assert feed.status(now)['usage'] == 4
 
 
-def test_keyless_worker_reports_retry_during_source_cooldown(isolated, monkeypatch):
-    from datetime import datetime, timedelta, timezone
-    import feeder_ranking
-    import feeder_free_store
+def test_keyless_worker_reports_retry_during_source_cooldown(current_scan):
     from feeder_ryanair import FreeFeedError
     from feeder_store import FeederStore
     from feeder_free_store import FreeFareFeed
-    db, _ = saved_scan(isolated)
-    monkeypatch.setenv('AYCF_TERMUX_DB_PATH', db.path)
-    now = datetime(2026, 11, 29, tzinfo=timezone.utc)
-    utc_now = feeder_free_store._utc_now
-    monkeypatch.setattr(feeder_free_store, '_utc_now', lambda value=None: utc_now(now if value is None else value))
-    day = (now.date() + timedelta(days=1)).isoformat()
-    monkeypatch.setattr(feeder_ranking, 'rank_feeder_targets', lambda *a, **kw: [{'date': day}])
+    db, _, days, now = current_scan
     feed = FreeFareFeed(FeederStore(Path(db.path).with_name('feeder_quotes.sqlite3')))
-    def blocked(*args, **kwargs):
-        raise FreeFeedError('blocked')
-    feed.refresh(day, now=now, fetcher=blocked)
+    feed.refresh(days[0], now=now, fetcher=Mock(side_effect=FreeFeedError('blocked')))
     result = feeder_refresh.run()
     assert result['state'] == 'blocked'
     assert result['free_checks'] == []
     assert result['next_due'] == (now + timedelta(hours=6)).isoformat()
     assert feed.status(now)['usage'] == 1
+
+
+def test_airline_runs_alongside_wizz_and_rematches_partial_scan_without_more_calls(current_scan, monkeypatch):
+    import threading
+    import feeder_free_store
+    import feeder_trips
+    from tests.test_free_feeders import good_fetch
+
+    db, run_id, days, now = current_scan
+    entered, release = threading.Event(), threading.Event()
+    calls = []
+
+    def provider(day, now=None):
+        calls.append(day)
+        entered.set()
+        assert release.wait(5)
+        return good_fetch(day, now=now)
+
+    monkeypatch.setattr(feeder_free_store, 'fetch_ryanair_day', provider)
+    with feeder_refresh.prefetch_fares(db, run_id):
+        # The scanner can continue to save Wizz observations during the lookup.
+        assert entered.wait(3)
+        db.mark_pdf_scanned(run_id)
+        release.set()
+    assert calls == days
+    report = dict(window_start=days[0], window_end=days[-1], scan_partial=True, opportunities=[])
+    monkeypatch.setattr(feeder_trips, 'feeder_opportunities', lambda *a, **kw: report)
+    result = feeder_refresh.run(scan_lock_owned=True, expected_run_id=run_id)
+    assert result['checked_dates'] == days and result['connections'] == 0
+    report['opportunities'].append({
+        'id':'one', 'hub':'BUD', 'country':'Georgia', 'destination':'KUT', 'wizz_legs':1,
+        'feeder_dates':[days[3]], 'oldest_checked':now.isoformat(),
+        'first_departure':days[3]+'T14:00:00+00:00', 'final_arrival':days[3]+'T17:00:00+00:00',
+        'legs':[dict(origin='BUD', destination='KUT', departure=days[3]+'T14:00:00+00:00')]})
+    resumed = feeder_refresh.run(scan_lock_owned=True, expected_run_id=run_id)
+    assert resumed['connections'] == 1 and calls == days
+    assert not resumed['free_checks'] and not resumed['google_checks']
+
+
+def test_prefetch_requires_live_window_matching_install_and_switch(current_scan, isolated, monkeypatch):
+    import feeder_free_store
+    db, run_id, _, _ = current_scan
+    provider = Mock()
+    monkeypatch.setattr(feeder_free_store, 'fetch_ryanair_day', provider)
+    with feeder_refresh.prefetch_fares(db, 'unknown'):
+        pass
+    with monkeypatch.context() as settings:
+        settings.setenv('AYCF_TERMUX_DB_PATH', str(isolated['state'] / 'different.db'))
+        with feeder_refresh.prefetch_fares(db, run_id):
+            pass
+    db.upsert_pdf_run('old', '2025-01-01', '2025-01-01', '2025-01-04', 1)
+    with feeder_refresh.prefetch_fares(db, 'old'):
+        pass
+    (isolated['state'] / 'planner.down').touch()
+    with feeder_refresh.prefetch_fares(db, run_id):
+        pass
+    provider.assert_not_called()
+
+
+def test_no_key_google_fallback_can_make_connection_during_ryanair_cooldown(isolated, monkeypatch):
+    import feeder_google
+    import feeder_free_store
+    import feeder_trips
+    from feeder_ryanair import FreeFeedError
+    from tests.test_free_feeders import offer
+    from short_trips import UK_ZONE
+    db, ctx = saved_scan(isolated)
+    monkeypatch.setenv('AYCF_TERMUX_DB_PATH', db.path)
+    now = datetime.now(timezone.utc)
+    start = now.astimezone(UK_ZONE).date()
+    day = (start + timedelta(days=2)).isoformat()
+    report = dict(window_start=start.isoformat(), window_end=(start+timedelta(days=3)).isoformat(),
+        opportunities=[{
+            'id':'id', 'hub':'BUD', 'country':'Georgia', 'destination':'KUT', 'wizz_legs':1,
+            'feeder_dates':[day], 'oldest_checked':now.isoformat(),
+            'first_departure':day+'T14:00:00+00:00', 'final_arrival':day+'T17:00:00+00:00',
+            'legs':[dict(origin='BUD', destination='KUT', departure=day+'T14:00:00+00:00')]}])
+    monkeypatch.setattr(feeder_trips, 'feeder_opportunities', lambda *a, **kw: report)
+    airline = Mock(side_effect=FreeFeedError('blocked'))
+    google = Mock(return_value=[dict(offer(day), observed_at=now.isoformat(), source=feeder_google.SOURCE)])
+    monkeypatch.setattr(feeder_free_store, 'fetch_ryanair_day', airline)
+    monkeypatch.setattr(feeder_google, 'fetch_google', google)
+    result = feeder_refresh.run(scan_lock_owned=True, expected_run_id=ctx['run_id'])
+    assert result['connections'] == 1 and result['google_checks'][0]['state'] == 'complete'
+    assert result['checked_dates'] == []
+    assert feeder_refresh.run()['connections'] == 1
+    assert airline.call_count == google.call_count == 1

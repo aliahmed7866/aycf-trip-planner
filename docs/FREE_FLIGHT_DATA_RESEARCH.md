@@ -1,6 +1,29 @@
 # Manchester connections and fare coverage
 
-## Update on 24 December 2026
+## Four-day scan follow-up on 24 December 2026
+
+The Termux worker now searches Ryanair across destinations for each of four
+Manchester calendar dates and applies the budget locally. A previous batch
+could miss the fourth day and required an eligible Wizz path first. At scan
+completion the worker uses the newest qualifying observations to match the
+current AYCF results. Partial or failed pages preserve earlier observations.
+A price increase on the same flight can disqualify an old cheap quote.
+
+An anonymous check from the development environment returned 6, 0, 37 and
+41 usable observations respectively for 24–27 December. One of those 84
+observations was under £40. These are indicative prices at the time of the
+check. A repeat immediately reused the four results without another request.
+No user Wizz session, Google account or SerpApi credit was used.
+
+The public Google Flights reader now also runs automatically on gaps in the
+saved scan. It groups up to five exact airports per date, rotating airports
+before repeats. Manual and automatic reads share the same refusals, cache
+and eight-check rolling allowance. Up to six can be automatic. Grouped
+parsing, blocked pages and optional SerpApi coverage were tested with fixtures.
+Live UK results from Google remain unverified. The Google fallback has a
+separate switch and also respects a pause of all free checks.
+
+## Earlier checks on 24 December 2026
 
 - The on-demand reader checks the public Google Flights page for one exact
   airport pair and date. It reads inline JSON without executing scripts. The
@@ -90,12 +113,12 @@ freshness and actual connection buffers before showing a priced journey.
 
 ## Collection and storage
 
-- Automatic checks query up to three due Manchester departure dates per batch,
+- Automatic checks query up to four due Manchester departure dates per batch,
   sharing each day's result across hubs and destination filters. Fresh dates,
   dates already being checked and dates in cooldown do not use a batch slot.
   The manual fallback uses the same cache and request allowance.
 - The local free-feed limit is **12 requests per rolling 24 hours**, counting
-  failures too. Successful date checks are cached for six hours. Ordinary errors
+  failures too. Scans reuse the last hour of checks and routine wakes reuse six hours. Ordinary errors
   pause the entire free source for 15 minutes; HTTP 403/429 pauses it for six
   hours. This shared cooldown also covers other dates, tabs and manual checks.
 - Request reservations and per-date leases are committed before I/O. Parallel

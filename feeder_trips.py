@@ -4,7 +4,7 @@ Cash observations never enter the Wizz scan cache. All connection arithmetic
 uses UTC, and a city-wide airport label cannot establish a self-transfer.
 """
 from collections import defaultdict
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 import hashlib
 import os
@@ -18,6 +18,7 @@ from short_trips import UK_ZONE, flight_local_times, airport_zone, local_datetim
 
 UTC = timezone.utc
 DEFAULT_COUNTRIES = ('Egypt', 'Saudi Arabia', 'Georgia', 'Armenia')
+MANCHESTER_DAYS = 4
 
 
 def _now(value=None):
@@ -25,6 +26,21 @@ def _now(value=None):
     if value.tzinfo is None:
         raise ValueError('Current time must include a timezone.')
     return value.astimezone(UTC)
+
+
+def manchester_days(report, targets=(), now=None):
+    """Cover today and the next three UK dates even on an empty/partial scan."""
+    today = _now(now).astimezone(UK_ZONE).date()
+    start, end = report.get('window_start'), report.get('window_end')
+    if not start and not end:
+        # An older report may only supply individually verified target dates.
+        return sorted({item['date'] for item in targets})
+    try:
+        if not date.fromisoformat(start) <= today <= date.fromisoformat(end):
+            return []
+    except (TypeError, ValueError):
+        return []
+    return [(today + timedelta(days=offset)).isoformat() for offset in range(MANCHESTER_DAYS)]
 
 
 def _hours_setting(name, default):
@@ -245,6 +261,26 @@ def feeder_opportunities(db, run_id, scope, countries=DEFAULT_COUNTRIES, now=Non
     return report
 
 
+def current_fares(offers, now=None):
+    """Use the latest price for each flight before applying any budget."""
+    current = _now(now)
+    age_limit = timedelta(hours=_hours_setting('AYCF_FEEDER_FARE_MAX_AGE_HOURS', 6))
+    latest = {}
+    for raw in offers:
+        try:
+            offer = normalize_offer(raw, now=current)
+        except (ValueError, TypeError):
+            continue
+        if (_timestamp(offer['departure']) <= current
+                or current - _timestamp(offer['observed_at']) > age_limit):
+            continue
+        key = (offer['destination'], offer['airline'], ''.join(offer['flight_number'].split()),
+               offer['departure'], offer['arrival'])
+        if key not in latest or offer['observed_at'] > latest[key]['observed_at']:
+            latest[key] = offer
+    return list(latest.values())
+
+
 def match_feeders(opportunities, offers, max_price_gbp=40, min_transfer_minutes=180,
                   max_layover_minutes=1440, now=None):
     """Return priced outbound journeys; fees in different currencies stay separate."""
@@ -255,18 +291,11 @@ def match_feeders(opportunities, offers, max_price_gbp=40, min_transfer_minutes=
     opportunities = opportunities.get('opportunities', []) if isinstance(opportunities, dict) else opportunities
     min_transfer_minutes = max(120, int(min_transfer_minutes))
     max_layover_minutes = max(0, int(max_layover_minutes))
-    age_limit = timedelta(hours=_hours_setting('AYCF_FEEDER_FARE_MAX_AGE_HOURS', 6))
     wizz_age_limit = timedelta(hours=_hours_setting('AYCF_FEEDER_WIZZ_MAX_AGE_HOURS', 24))
     by_hub = defaultdict(list)
-    for raw in offers:
-        try:
-            offer = normalize_offer(raw, now=current)
-        except (ValueError, TypeError):
-            continue
-        if (Decimal(offer['price_gbp']) >= ceiling or _timestamp(offer['departure']) <= current
-                or current - _timestamp(offer['observed_at']) > age_limit):
-            continue
-        by_hub[offer['destination']].append(offer)
+    for offer in current_fares(offers, now=current):
+        if Decimal(offer['price_gbp']) < ceiling:
+            by_hub[offer['destination']].append(offer)
     results, seen = [], set()
     for opportunity in opportunities:
         if any(leg.get('origin') == 'MAN' or leg.get('destination') == 'MAN'

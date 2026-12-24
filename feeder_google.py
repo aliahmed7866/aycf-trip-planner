@@ -11,9 +11,9 @@ from urllib.parse import urlencode
 import requests
 
 from feeder_ryanair import _observation, FreeFeedError
-from feeder_store import _query
-from feeder_trips import normalize_offer
-from short_trips import airport_zone
+from feeder_store import _departure_date, _query
+from feeder_trips import match_feeders, normalize_offer
+from short_trips import UK_ZONE, airport_zone
 
 SOURCE = 'Google Flights (indicative)'
 MAX_BYTES = 5 * 1024 * 1024
@@ -33,14 +33,21 @@ class PageError(Exception):
         super().__init__(MESSAGES[code])
 
 
+def _airports(hub, day):
+    hubs = hub if isinstance(hub, (list, tuple)) else (hub,)
+    if not 1 <= len(hubs) <= 5:
+        raise ValueError('Choose between one and five airports.')
+    return tuple(dict.fromkeys(_query(code, day)[0] for code in hubs))
+
+
 def search_url(hub, day):
     """Fixed-size fields for one adult, one way, economy, no stops, exact IATA codes."""
-    hub, day, _ = _query(hub, day)
-    # tfs uses length-delimited fields. The date and both airport codes have
-    # fixed ASCII lengths, so every length in this specific query fits one byte.
+    hubs = _airports(hub, day)
+    # One repeated arrival field per airport. At most five fit this search
+    # and keep every length in this particular encoding below 128 bytes.
     segment = (b'\x12\x0a' + day.encode('ascii') + b'\x28\x00'
                + b'\x6a\x07\x08\x01\x12\x03MAN'
-               + b'\x72\x07\x08\x01\x12\x03' + hub.encode('ascii'))
+               + b''.join(b'\x72\x07\x08\x01\x12\x03' + code.encode('ascii') for code in hubs))
     query = (b'\x08\x1c\x10\x02\x1a' + bytes([len(segment)]) + segment
              + b'\x40\x01\x48\x01\x70\x01\x98\x01\x02')
     return 'https://www.google.com/travel/flights?' + urlencode({
@@ -89,6 +96,7 @@ _DATA = re.compile(r"""AF_initDataCallback\(\s*\{\s*key\s*:\s*['"]ds:1['"][^{}]{
 
 def parse_page(html, hub, day, observed, now):
     """Read only JSON from the page. Unrecognised data is never treated as sold out."""
+    hubs = _airports(hub, day)
     match = _DATA.search(html)
     if not match:
         if any(marker in html.lower() for marker in ('consent.google', 'unusual traffic', 'recaptcha', 'before you continue')):
@@ -116,8 +124,9 @@ def parse_page(html, hub, day, observed, now):
             if not isinstance(legs, list) or len(legs) != 1:
                 continue
             leg = legs[0]
-            if leg[3] != 'MAN' or leg[6] != hub:
+            if leg[3] != 'MAN' or leg[6] not in hubs:
                 continue
+            destination = leg[6]
             departure = _clock(leg[20], leg[8])
             if departure[:10] != day:
                 continue
@@ -130,17 +139,17 @@ def parse_page(html, hub, day, observed, now):
                 verified += 1
                 continue
             item = normalize_offer({
-                'origin': 'MAN', 'destination': hub, 'airline': CARRIERS[code],
+                'origin': 'MAN', 'destination': destination, 'airline': CARRIERS[code],
                 'flight_number': code + number, 'departure': departure, 'arrival': arrival,
                 'price_gbp': price, 'currency': 'GBP', 'observed_at': observed,
-                'source': SOURCE, 'booking_url': search_url(hub, day)}, now=now)
+                'source': SOURCE, 'booking_url': search_url(destination, day)}, now=now)
             dep, arr = (datetime.fromisoformat(item[k]) for k in ('departure', 'arrival'))
             if type(leg[11]) is not int or (arr - dep).total_seconds() != leg[11] * 60:
                 continue
             verified += 1
             if dep <= now:
                 continue
-            key = (item['flight_number'], item['departure'], item['arrival'])
+            key = (destination, item['flight_number'], item['departure'], item['arrival'])
             if key not in offers or price < Decimal(offers[key]['price_gbp']):
                 offers[key] = item
         except (ValueError, TypeError, IndexError, KeyError, OverflowError, binascii.Error):
@@ -152,7 +161,7 @@ def parse_page(html, hub, day, observed, now):
 
 def fetch_google(hub, day, *, now=None, session=None):
     now = now or datetime.now(timezone.utc)
-    if not airport_zone(hub):
+    if not all(airport_zone(code) for code in _airports(hub, day)):
         raise PageError()
     started = time.monotonic()
     try:
@@ -181,8 +190,9 @@ def fetch_google(hub, day, *, now=None, session=None):
 
 
 class GooglePageChecks:
-    """On-demand checks only. Share reservations and any refusal across tabs."""
+    """Share public page checks and refusals across Termux and browser tabs."""
     LIMIT = 8
+    AUTOMATIC_LIMIT = 6
     CACHE = 2 * 3600
 
     def __init__(self, store):
@@ -192,16 +202,28 @@ class GooglePageChecks:
                 id INTEGER PRIMARY KEY, hub TEXT NOT NULL, day TEXT NOT NULL,
                 started REAL NOT NULL, until REAL NOT NULL,
                 state TEXT NOT NULL, note TEXT NOT NULL)''')
+            db.execute('BEGIN IMMEDIATE')
+            if 'automatic' not in {r['name'] for r in db.execute('PRAGMA table_info(google_page_checks)')}:
+                db.execute('ALTER TABLE google_page_checks ADD COLUMN automatic INTEGER NOT NULL DEFAULT 0')
 
     def _plan(self, db, stamp):
         rows = db.execute('''SELECT * FROM google_page_checks
             WHERE started>? OR until>? ORDER BY id DESC''', (stamp-86400, stamp)).fetchall()
-        recent = {(r['hub'], r['day']): r['note'] for r in reversed(rows)
-                  if r['until'] > stamp and r['state'] == 'complete'}
+        recent, attempts, checked_days = {}, {}, set()
+        for row in reversed(rows):
+            for hub in row['hub'].split(','):
+                pair = hub, row['day']
+                attempts[pair] = row['started']
+                if row['until'] > stamp and row['state'] == 'complete':
+                    recent[pair] = row['note']
+                    if row['automatic']:
+                        checked_days.add(row['day'])
         pause = next((r['note'] for r in rows if r['until'] > stamp and r['state'] != 'complete'), '')
         if not pause and len(rows) >= self.LIMIT:
             pause = 'Today’s Google page checks are used. Open the dated search directly.'
-        return dict(usage=len(rows), limit=self.LIMIT, pause=pause, recent=recent)
+        return dict(usage=len(rows), limit=self.LIMIT, pause=pause, recent=recent,
+                    attempts=attempts, checked_days=checked_days,
+                    automatic=sum(row['automatic'] for row in rows))
 
     def status(self, now=None):
         now = now or datetime.now(timezone.utc)
@@ -209,24 +231,65 @@ class GooglePageChecks:
             return self._plan(db, now.timestamp())
 
     def check(self, hub, day, *, now=None, fetcher=None):
+        return self._check(hub, day, now=now, fetcher=fetcher, automatic=False)['message']
+
+    def fill_gaps(self, report, ranked, days, *, now=None, fetcher=None, cancelled=None):
+        """Try one page per missing day, rotating airports before repeating a group."""
+        current = now or datetime.now(timezone.utc)
+        status = self.status(current)
+        if status['pause'] or status['automatic'] >= self.AUTOMATIC_LIMIT:
+            return []
+        saved = self.store.list_offers(from_day=current.astimezone(UK_ZONE).date().isoformat())
+        covered = {(m['hub'], _departure_date(m['feeder'])) for m in match_feeders(report, saved, now=current)}
+        groups = {}
+        for target in ranked:
+            pair = hub, day = target['hub'], target['date']
+            if (day in days and day not in status['checked_days'] and pair not in covered
+                    and pair not in status['recent'] and airport_zone(hub)):
+                groups.setdefault(day, {})[hub] = status['attempts'].get(pair, 0)
+        results = []
+        for day in sorted(groups, key=lambda d: min(groups[d].values())):
+            if cancelled and cancelled():
+                break
+            hubs = sorted(groups[day], key=groups[day].get)[:5]
+            result = self._check(hubs, day, now=now, fetcher=fetcher, automatic=True)
+            if result['state'] == 'skipped':
+                break
+            results.append(result)
+            if result['state'] != 'complete':
+                break
+        return results
+
+    def _check(self, hub, day, *, now, fetcher, automatic):
         current = now or datetime.now(timezone.utc)
         stamp = current.timestamp()
-        hub, day, key = _query(hub, day)
+        hubs = _airports(hub, day)
         with self.store._connection() as db:
             db.execute('BEGIN IMMEDIATE')
             plan = self._plan(db, stamp)
-            note = plan['recent'].get((hub, day)) or plan['pause']
+            if automatic:
+                enabled = db.execute('SELECT enabled AND google_enabled FROM free_fare_settings WHERE id=1').fetchone()
+                if (not enabled or not enabled[0] or day in plan['checked_days']
+                        or plan['automatic'] >= self.AUTOMATIC_LIMIT):
+                    return {'state':'skipped'}
+                hubs = tuple(h for h in hubs if (h, day) not in plan['recent'])
+                if not hubs:
+                    return {'state':'skipped'}
+            note = plan['recent'].get((hubs[0], day)) or plan['pause']
             if note:
-                return note
+                return {'state':'skipped', 'message':note}
             db.execute('DELETE FROM google_page_checks WHERE started<=? AND until<=?', (stamp-86400, stamp))
-            reservation = db.execute('''INSERT INTO google_page_checks(hub,day,started,until,state,note)
-                VALUES(?,?,?,?,'running','A Google Flights check is already running.')''',
-                (hub, day, stamp, stamp+90)).lastrowid
+            reservation = db.execute('''INSERT INTO google_page_checks(hub,day,started,until,state,note,automatic)
+                VALUES(?,?,?,?,'running','A Google Flights check is already running.',?)''',
+                (','.join(hubs), day, stamp, stamp+90, int(automatic))).lastrowid
         try:
-            offers = (fetcher or fetch_google)(hub, day, now=current)
+            offers = (fetcher or fetch_google)(hubs if len(hubs) > 1 else hubs[0], day, now=current)
+            if any(item['destination'] not in hubs or _departure_date(item) != day for item in offers):
+                raise PageError()
             state, cooldown = 'complete', self.CACHE
-            note = (f'Google Flights returned {len(offers)} qualifying fare(s) to {hub}. Only flights that fit appear in connections.'
-                    if offers else f'No qualifying fare to {hub} in the returned results. Other times may still be available.')
+            label = ' / '.join(hubs)
+            note = (f'Google Flights returned {len(offers)} qualifying fare(s) for {label}. Only flights that fit appear in connections.'
+                    if offers else f'No qualifying fare for {label} in the returned results. Other times may still be available.')
         except PageError as exc:
             offers, state, note = [], exc.code, str(exc)
             cooldown = 21600 if exc.code == 'blocked' else 1800
@@ -238,8 +301,8 @@ class GooglePageChecks:
             if not db.execute('''UPDATE google_page_checks SET state=?, until=?, note=?
                     WHERE id=? AND state='running' AND until>?''',
                     (state, finished+cooldown, note, reservation, finished)).rowcount:
-                return 'The check expired. Saved fares are unchanged.'
+                return {'state':'expired', 'message':'The check expired. Saved fares are unchanged.'}
             # A public page may show a subset. Never delete missing observations.
             for item in offers:
-                self.store._put_offer(db, item, 'page:' + key)
-        return note
+                self.store._put_offer(db, item, 'page:' + _query(item['destination'], day)[2])
+        return {'state':state, 'message':note, 'date':day, 'hubs':list(hubs), 'offers':len(offers)}

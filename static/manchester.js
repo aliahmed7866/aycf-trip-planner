@@ -2,7 +2,7 @@
   const panel = document.getElementById('ryanair-status');
   const initial = document.getElementById('ryanair-initial');
   let busy = false, navigating = false, stopped = false, timer;
-  const signature = plan => JSON.stringify([plan.revision, plan.checked_at, plan.checked_count, plan.total_count, plan.pending_dates]);
+  const signature = plan => JSON.stringify([plan.revision, plan.enabled, plan.checked_at, plan.checked_count, plan.total_count, plan.pending_dates]);
   let lastPlan = initial ? JSON.parse(initial.textContent) : null;
   let lastSignature = lastPlan ? signature(lastPlan) : '';
 
@@ -21,7 +21,7 @@
     button.textContent = 'Checking fares…';
     const status = document.createElement('p');
     status.setAttribute('role', 'status');
-    status.textContent = 'Checking useful dates. Saved results stay available.';
+    status.textContent = 'Checking Manchester fares. Saved results stay available.';
     form.append(status);
   });
   window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
@@ -42,7 +42,7 @@
     badge.classList.toggle('success', plan.enabled);
     const toggle = panel.querySelector('[data-auto-toggle]');
     toggle.querySelector('[name=action]').value = plan.enabled ? 'free_pause' : 'free_resume';
-    toggle.querySelector('button').textContent = plan.enabled ? 'Pause Ryanair checks' : 'Resume Ryanair checks';
+    toggle.querySelector('button').textContent = plan.enabled ? 'Pause free checks' : 'Resume free checks';
     panel.querySelector('[data-free-check]').disabled = busy || !plan.due_dates.length;
     const timing = [];
     if (plan.checked_at) timing.push(`Last checked ${when(plan.checked_at)}.`);
@@ -72,7 +72,7 @@
     if (!next.getElementById('connections')) throw new Error('Results unavailable');
     // Preserve forms, keyboard focus and expanded evidence. No full-page reload.
     let complete = true;
-    for (const id of ['connections', 'manchester-stats', 'missing-fares', 'free-source']) {
+    for (const id of ['connections', 'manchester-stats', 'missing-fares', 'free-source', 'google-source', 'serpapi-source']) {
       const current = document.getElementById(id), replacement = next.getElementById(id);
       if (!current || !replacement) continue;
       if (current.contains(document.activeElement)) { complete = false; continue; }

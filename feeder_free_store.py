@@ -4,13 +4,14 @@ from decimal import Decimal
 import uuid
 
 from feeder_store import _utc_now, _departure_date
-from feeder_trips import normalize_offer
+from feeder_trips import MANCHESTER_DAYS, normalize_offer
 from feeder_ryanair import FreeFeedError, SOURCE, fetch_ryanair_day
 
 TTL = 6 * 3600
+SCAN_TTL = 3600
 ERROR_TTL = 15 * 60
 LIMIT_24H = 12
-BATCH_LIMIT = 3
+BATCH_LIMIT = MANCHESTER_DAYS
 LEASE = 120
 
 
@@ -40,11 +41,17 @@ class FreeFareFeed:
                 db.execute('ALTER TABLE free_fare_settings ADD COLUMN automatic_version INTEGER NOT NULL DEFAULT 0')
             if 'retry_after' not in columns:
                 db.execute('ALTER TABLE free_fare_settings ADD COLUMN retry_after REAL NOT NULL DEFAULT 0')
+            if 'google_enabled' not in columns:
+                db.execute('ALTER TABLE free_fare_settings ADD COLUMN google_enabled INTEGER NOT NULL DEFAULT 1')
             db.execute('UPDATE free_fare_settings SET enabled=1, automatic_version=1 WHERE automatic_version<1')
 
     def set_enabled(self, enabled):
         with self.store._connection() as db:
             db.execute('UPDATE free_fare_settings SET enabled=? WHERE id=1', (int(bool(enabled)),))
+
+    def set_google_enabled(self, enabled):
+        with self.store._connection() as db:
+            db.execute('UPDATE free_fare_settings SET google_enabled=? WHERE id=1', (int(bool(enabled)),))
 
     def status(self, now=None):
         current = _utc_now(now).timestamp()
@@ -58,7 +65,8 @@ class FreeFareFeed:
         for row in searches:
             row.pop('token', None)
             row['checked_at'] = self._iso(row['checked'])
-        return {'enabled':bool(settings['enabled']), 'blocked':settings['blocked_until'] > current,
+        return {'enabled':bool(settings['enabled']), 'google_enabled':bool(settings['google_enabled']),
+                'blocked':settings['blocked_until'] > current,
                 'blocked_until':settings['blocked_until'], 'budget_due':budget_due,
                 'retry_after':settings['retry_after'],
                 'usage':count, 'limit':LIMIT_24H, 'searches':searches, 'batch_limit':BATCH_LIMIT}
@@ -67,7 +75,7 @@ class FreeFareFeed:
     def _iso(stamp):
         return datetime.fromtimestamp(stamp, timezone.utc).isoformat() if stamp is not None else None
 
-    def plan(self, days, now=None):
+    def plan(self, days, now=None, *, after_scan=False):
         """Describe useful date checks without calling a provider or reserving quota.
 
         Eligibility is independent of the pause switch so a manual check can
@@ -79,7 +87,8 @@ class FreeFareFeed:
         days = list(dict.fromkeys(days))
         rows = {row['day']: row for row in status['searches']}
         due, running, pending, checked, eligibility = [], [], [], [], []
-        covered = 0
+        fresh_dates, partial_dates = [], []
+        interval = SCAN_TTL if after_scan else TTL
         global_due = max(current, status['blocked_until'], status['budget_due'], status['retry_after'])
         for day in days:
             row = rows.get(day)
@@ -93,41 +102,49 @@ class FreeFareFeed:
                     if eligible > current:
                         running.append(day)
                 elif row['checked'] is not None:
-                    eligible = row['checked'] + (TTL if row['state'] == 'complete' else ERROR_TTL)
+                    eligible = row['checked'] + (interval if row['state'] == 'complete' else ERROR_TTL)
                     fresh = row['state'] == 'complete' and eligible > current
-            covered += int(fresh)
-            if not fresh:
+            if fresh:
+                fresh_dates.append(day)
+                if row['partial']:
+                    partial_dates.append(day)
+            else:
                 pending.append(day)
             eligible = max(eligible, global_due)
             eligibility.append(eligible)
             if eligible <= current:
                 due.append(day)
+        # A new fourth day goes first, then the oldest checks. A bad response
+        # on one date cannot repeatedly hold up the others after a cooldown.
+        due.sort(key=lambda day: (rows.get(day, {}).get('state') == 'error',
+                                  rows.get(day, {}).get('checked') or 0))
         next_due = self._iso(min(eligibility)) if eligibility else None
         if not status['enabled']:
-            state, message = 'paused', 'Automatic Ryanair checks are paused. Saved connections are still available.'
+            state, message = 'paused', 'Free automatic checks are paused. Saved connections are still available.'
         elif not days:
-            state, message = 'waiting', 'Waiting for a fresh AYCF scan with useful onward flights.'
+            state, message = 'waiting', 'Waiting for a current AYCF scan.'
         elif status['blocked']:
             state, message = 'blocked', 'Ryanair asked us to pause. Checks will resume automatically after the cooldown.'
         elif status['usage'] >= LIMIT_24H:
             state, message = 'limited', 'The free daily allowance is used. Checks will resume automatically when it resets.'
         elif status['retry_after'] > current:
-            state, message = 'cooling', 'The last Ryanair check could not finish. All free checks will retry after a short pause.'
+            state, message = 'cooling', 'The last Ryanair check could not finish. Ryanair checks will retry after a short pause.'
         elif due:
-            state, message = 'due', 'Useful Manchester departure dates are ready for a free fare check.'
+            state, message = 'due', 'Manchester departure dates are ready for a free fare check.'
         elif running:
             state, message = 'running', 'Checking Ryanair fares in the background. Your connections will update when ready.'
         elif pending:
             state, message = 'cooling', 'The last Ryanair check could not finish. It will retry automatically after a short pause.'
         else:
-            state, message = 'ready', 'Useful departure dates have been checked. New checks run automatically when due.'
+            state, message = 'ready', 'Manchester departure dates checked. New checks run automatically when due.'
         return {'enabled':status['enabled'], 'state':state, 'message':message,
                 'due_dates':due, 'running':running, 'pending_dates':pending,
+                'fresh_dates':fresh_dates, 'partial_dates':partial_dates,
                 'checked_at':self._iso(max(checked)) if checked else None,
-                'next_due':next_due, 'checked_count':covered, 'total_count':len(days),
+                'next_due':next_due, 'checked_count':len(fresh_dates), 'total_count':len(days),
                 'usage':status['usage'], 'limit':LIMIT_24H, 'batch_limit':BATCH_LIMIT}
 
-    def refresh(self, day, now=None, fetcher=None, *, automatic=False):
+    def refresh(self, day, now=None, fetcher=None, *, automatic=False, after_scan=False):
         current = _utc_now(now)
         if not isinstance(day, str) or date.fromisoformat(day).isoformat() != day:
             raise ValueError('Choose a valid Manchester departure date.')
@@ -142,7 +159,8 @@ class FreeFareFeed:
             row = db.execute('SELECT * FROM free_fare_searches WHERE day=?', (day,)).fetchone()
             if row and row['state'] == 'running' and (row['lease_until'] or 0) > stamp:
                 return {'state':'running', 'cached':True, 'message':'This free date check is already running.'}
-            if row and row['state'] != 'running' and row['checked'] is not None and stamp - row['checked'] < (TTL if row['state'] == 'complete' else ERROR_TTL):
+            interval = SCAN_TTL if after_scan else TTL
+            if row and row['state'] != 'running' and row['checked'] is not None and stamp - row['checked'] < (interval if row['state'] == 'complete' else ERROR_TTL):
                 return {'state':row['state'], 'cached':True, 'message':row['message']}
             blocked = settings['blocked_until']
             count = db.execute('SELECT COUNT(*) FROM free_fare_requests WHERE reserved>?', (stamp-86400,)).fetchone()[0]
@@ -158,17 +176,18 @@ class FreeFareFeed:
         blocked, partial, offers = False, False, None
         try:
             result = (fetcher or fetch_ryanair_day)(day, now=current)
-            raw = result['offers']
-            if not isinstance(raw, list) or len(raw) > 500:
+            raw, other = result['offers'], result.get('over_budget', [])
+            if not isinstance(raw, list) or not isinstance(other, list) or len(raw) + len(other) > 500:
                 raise ValueError
             offers = []
-            for item in raw:
+            for item in raw + other:
                 offer = normalize_offer({**item,'source':SOURCE}, now=current)
-                if _departure_date(offer) != day or offer['airline'] != 'Ryanair' or Decimal(offer['price_gbp']) >= 40:
+                if _departure_date(offer) != day or offer['airline'] != 'Ryanair':
                     raise ValueError
                 offers.append(offer)
             partial = bool(result.get('partial'))
-            message = f'{len(offers)} indicative Ryanair fare(s) returned for {day}. Cheapest options only; missing fares are not sold out.'
+            cheap = sum(Decimal(offer['price_gbp']) < 40 for offer in offers)
+            message = f'{len(offers)} Ryanair fare(s) returned, {cheap} under £40. Other flights may be available.'
             if partial:
                 message += ' The feed returned a partial page.'
             state = 'complete'
@@ -199,15 +218,18 @@ class FreeFareFeed:
                        (state,finished.timestamp(),message,int(partial),day))
         return {'state':state,'cached':False,'message':message,'offers':len(offers or []),'partial':partial}
 
-    def check_dates(self, days, *, automatic=False, now=None, fetcher=None):
+    def check_dates(self, days, *, automatic=False, now=None, fetcher=None, after_scan=False,
+                    cancelled=None):
         checked = []
-        plan = self.plan(days, now)
+        plan = self.plan(days, now, after_scan=after_scan)
         if automatic and not plan['enabled']:
             return checked
         requests = 0
         # Cache hits and another worker's leases never consume a batch slot.
         for day in plan['due_dates']:
-            result = self.refresh(day, now=now, fetcher=fetcher, automatic=automatic)
+            if cancelled and cancelled():
+                break
+            result = self.refresh(day, now=now, fetcher=fetcher, automatic=automatic, after_scan=after_scan)
             checked.append({'date':day, **result})
             requests += int(not result['cached'])
             if result['state'] in {'blocked','error','paused','cooling'} or requests >= BATCH_LIMIT:

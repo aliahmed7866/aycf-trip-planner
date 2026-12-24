@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import json
 import os
+from contextlib import contextmanager
 from pathlib import Path
 import sys
+import threading
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -33,14 +35,60 @@ def local_scope_context(db):
     return {'run_id': run_id, 'scope': scope}
 
 
+def _paths():
+    state = Path(os.environ.get('AYCF_STATE_DIR', str(Path.home() / '.local/share/aycf'))).expanduser()
+    path = Path(os.environ.get('AYCF_TERMUX_DB_PATH', str(state / 'aycf.sqlite3'))).expanduser()
+    return state, path
+
+
+@contextmanager
+def prefetch_fares(db, run_id):
+    """Start one no-key worker after Wizz preflight. Never pass it the Wizz client."""
+    stopped = threading.Event()
+    worker = None
+
+    def collect():
+        try:
+            from feeder_free_store import FreeFareFeed
+            from feeder_store import FeederStore
+            from feeder_trips import manchester_days
+            state, path = _paths()
+            # Only the installed Termux checkout, using this exact run and DB.
+            if path.resolve() != Path(db.path).resolve() or (state / 'planner.down').exists():
+                return
+            saved = db.get_pdf_run(run_id) or {}
+            days = manchester_days({'window_start': str(saved.get('departure_start') or '')[:10],
+                                    'window_end': str(saved.get('departure_end') or '')[:10]})
+            if not days or stopped.is_set():
+                return
+            free = FreeFareFeed(FeederStore(path.with_name('feeder_quotes.sqlite3')))
+            free.check_dates(days, automatic=True, after_scan=True,
+                             cancelled=lambda: stopped.is_set() or (state / 'planner.down').exists())
+        except Exception:
+            # Post-scan reconciliation and the scheduler can pick up any gaps.
+            print('[AYCF] Manchester fare lookup deferred.', flush=True)
+
+    try:
+        worker = threading.Thread(target=collect, name='manchester-fares', daemon=True)
+        worker.start()
+    except RuntimeError:
+        worker = None
+    try:
+        yield
+        if worker:
+            worker.join(timeout=2)
+    finally:
+        # Never delay Wizz recovery if a scan raises or the network stalls.
+        stopped.set()
+
+
 def run(*, scan_lock_owned=False, expected_run_id=None):
     # The standalone script and Python post-scan hook both use the same private
     # environment as the shell launchers. Do this before importing state paths.
     from termux.env_loader import load_termux_env
     load_termux_env()
     key = os.environ.get('AYCF_SERPAPI_KEY', '').strip()
-    state = Path(os.environ.get('AYCF_STATE_DIR', str(Path.home() / '.local/share/aycf')))
-    path = Path(os.environ.get('AYCF_TERMUX_DB_PATH', str(state / 'aycf.sqlite3'))).expanduser()
+    state, path = _paths()
     def switched_off():
         return (state / 'planner.down').exists()
 
@@ -52,7 +100,7 @@ def run(*, scan_lock_owned=False, expected_run_id=None):
     from feeder_automation import run_auto_checks
     from feeder_free_store import FreeFareFeed
     from feeder_store import FeederStore
-    from feeder_trips import feeder_opportunities
+    from feeder_trips import feeder_opportunities, manchester_days, match_feeders
     from termux.run_state import process_lock
 
     def check():
@@ -69,19 +117,35 @@ def run(*, scan_lock_owned=False, expected_run_id=None):
         # Manchester page or configuring a SerpApi key is not a prerequisite.
         free = FreeFareFeed(store)
         from feeder_ranking import rank_feeder_targets
-        days = [target['date'] for target in rank_feeder_targets(report)]
-        free_results = free.check_dates(days, automatic=True) if free.status()['enabled'] else []
-        if not key:
-            failure = next((item for item in free_results if item['state'] in {'error','blocked','paused'}), None)
-            plan = free.plan(days)
-            completed = any(item['state'] == 'complete' for item in free_results)
-            return {'state': failure['state'] if failure else ('complete' if completed else plan['state']),
-                    'message': failure['message'] if failure else (
-                        'Free Ryanair fares checked and matched to the saved AYCF scan.' if completed else plan['message']),
-                    'free_checks': free_results, 'next_due': plan['next_due']}
-        result = run_auto_checks(store, report, key, bundle=True)
-        if free_results:
-            result['free_checks'] = free_results
+        days = manchester_days(report)
+        if not days and report.get('window_start'):
+            return {'state':'waiting', 'message':'Waiting for an AYCF scan covering today.'}
+        free_results = []
+        google_results = []
+        if free.status()['enabled'] and days:
+            free_results = free.check_dates(days, automatic=True, after_scan=bool(expected_run_id),
+                                            cancelled=switched_off)
+            if report.get('opportunities') and free.status()['google_enabled'] and not switched_off():
+                from feeder_google import GooglePageChecks
+                try:
+                    google_results = GooglePageChecks(store).fill_gaps(
+                        report, rank_feeder_targets(report), days, cancelled=switched_off)
+                except Exception:
+                    google_results = [{'state':'error', 'message':'Google page checks deferred.'}]
+        if switched_off():
+            return {'state':'paused', 'message':'AYCF is switched off. Fare checks are paused.'}
+        plan = free.plan(days)
+        failure = next((item for item in free_results if item['state'] in {'error','blocked','paused'}), None)
+        completed = any(item['state'] == 'complete' for item in free_results)
+        result = {'state': failure['state'] if failure else ('complete' if completed else plan['state']),
+                  'message': failure['message'] if failure else plan['message'], 'next_due': plan['next_due']}
+        if key:
+            result = run_auto_checks(store, report, key, bundle=True)
+        if days:
+            # Always rematch the latest scan, including days reused from cache.
+            matches = match_feeders(report, store.list_offers(from_day=days[0]))
+            result.update(free_checks=free_results, google_checks=google_results, airline_state=plan['state'],
+                          dates=days, checked_dates=plan['fresh_dates'], connections=len(matches))
         return result
 
     try:
@@ -113,6 +177,9 @@ def log_summary(result):
         state = 'waiting'
     return {'fares': state, 'next_due': result.get('next_due'),
             'free_checks': len(result.get('free_checks') or []),
+            'checked_dates': len(result.get('checked_dates') or []),
+            'google_checks': len(result.get('google_checks') or []),
+            'connections': result.get('connections', 0),
             'last_batch_at': result.get('last_batch_at')}
 
 

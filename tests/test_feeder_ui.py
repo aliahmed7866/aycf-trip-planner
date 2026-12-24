@@ -338,8 +338,8 @@ def test_keyless_browser_updates_without_click_reload_or_losing_input(page_app, 
             page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
             playwright.expect(page.get_by_text('W6999 · airport local times', exact=True)).to_be_attached()
             assert page.evaluate('window.noReloadMarker') == 42 and len(calls) == 1
-            page.get_by_role('button', name='Pause Ryanair checks', exact=True).click()
-            playwright.expect(page.get_by_role('button', name='Resume Ryanair checks', exact=True)).to_be_visible()
+            page.get_by_role('button', name='Pause free checks', exact=True).click()
+            playwright.expect(page.get_by_role('button', name='Resume free checks', exact=True)).to_be_visible()
             page.reload()
             playwright.expect(page.locator('[data-auto-message]')).to_contain_text('paused')
             assert len(calls) == 1
@@ -450,3 +450,83 @@ def test_manchester_phone_paste_confirms_and_matches_without_retyping_date(page_
         server.shutdown()
         server.server_close()
         worker.join(timeout=5)
+
+
+def test_four_days_including_empty_dates_and_google_pause_persist(page_app, monkeypatch):
+    import feeder_free_store
+    from short_trips import UK_ZONE
+    from unittest.mock import Mock
+    report = page_app.config['FEEDER_TEST_REPORT']
+    today = datetime.now(UK_ZONE).date()
+    days = [(today+timedelta(days=i)).isoformat() for i in range(4)]
+    report.update(window_start=days[0], window_end=days[-1], opportunities=[], scan_partial=True)
+    client = page_app.test_client()
+    provider = Mock(return_value={'offers':[]})
+    monkeypatch.setattr(feeder_free_store, 'fetch_ryanair_day', provider)
+    assert 'Airport prices from MAN' in client.get('/feeder-trips').text
+    assert client.get('/feeder-trips/ryanair').json['plan']['due_dates'] == days
+    provider.assert_not_called()
+    assert client.post('/feeder-trips', data={'action':'google_pause'}).status_code == 400
+    client.post('/feeder-trips', data={'action':'google_pause','csrf_token':'valid'})
+    assert not feeder_free_store.FreeFareFeed(page_app.config['FEEDER_TEST_STORE']).status()['google_enabled']
+    result = client.post('/feeder-trips/ryanair?leave_on='+days[-1], data={'csrf_token':'valid'})
+    assert result.json['plan']['checked_count'] == 4
+    assert [call.args[0] for call in provider.call_args_list] == days
+    rendered = client.get('/feeder-trips').text
+    assert 'No recent onward flights yet' in rendered and '4/4' in rendered
+    assert 'Enable Google fallback' in rendered and 'No current prices returned' in rendered
+    client.post('/feeder-trips', data={'action':'google_resume','csrf_token':'valid'})
+    assert feeder_free_store.FreeFareFeed(page_app.config['FEEDER_TEST_STORE']).status()['google_enabled']
+
+
+def test_phone_four_date_prices_filtering_and_over_budget_explanation(page_app, monkeypatch):
+    import feeder_free_store
+    import threading
+    from short_trips import UK_ZONE
+    from werkzeug.serving import make_server
+    playwright = pytest.importorskip('playwright.sync_api')
+    start = datetime.now(UK_ZONE).date()
+    days = [(start+timedelta(days=i)).isoformat() for i in range(4)]
+    report = page_app.config['FEEDER_TEST_REPORT']
+    report.update(window_start=days[0], window_end=days[-1])
+    # This fixture should use a full local day, including at 23:00 UTC in summer.
+    option = report['opportunities'][0]
+    option.update(feeder_dates=[days[1]], first_departure=days[1]+'T16:00Z', final_arrival=days[1]+'T19:00Z')
+    calls = []
+    def fetch(day, now=None):
+        calls.append(day)
+        if day == days[0]:
+            return {'offers':[]}
+        return {'offers':[dict(origin='MAN', destination='BUD', airline='Ryanair', flight_number='FR123',
+                    departure=day+'T07:00Z', arrival=day+'T09:30Z',
+                    observed_at=now.isoformat(), price_gbp='47.50' if day == days[1] else '28.99')]}
+    monkeypatch.setattr(feeder_free_store, 'fetch_ryanair_day', fetch)
+    server = make_server('127.0.0.1', 0, page_app, threaded=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with playwright.sync_playwright() as p:
+            browser = p.chromium.launch()
+            page = browser.new_page(viewport={'width':320,'height':800})
+            page.goto(f'http://127.0.0.1:{server.server_port}/feeder-trips?sort=duration')
+            cards = page.locator('.fare-days a')
+            playwright.expect(cards).to_have_count(4)
+            playwright.expect(cards.nth(0)).to_contain_text('No fares')
+            playwright.expect(cards.nth(1)).to_contain_text('£47.50')
+            playwright.expect(cards.nth(3)).to_contain_text('£28.99')
+            assert calls == days
+            cards.nth(1).click()
+            playwright.expect(page.locator('.fare-days a[aria-current=date]')).to_have_attribute('data-day', days[1])
+            assert 'sort=duration' in page.url
+            playwright.expect(page.locator('.fare-miss')).to_contain_text('Over budget')
+            playwright.expect(page.locator('#matches-title')).to_have_text('0 priced connections')
+            page.locator('.fare-list summary').click()
+            playwright.expect(page.locator('.fare-line')).to_have_count(1)
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            page.locator('.fare-reset').click()
+            playwright.expect(page.locator('.fare-day')).to_have_count(4)
+            assert calls == days
+            browser.close()
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)

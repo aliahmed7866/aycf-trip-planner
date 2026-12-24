@@ -268,7 +268,9 @@ def _check_feeders_after_scan(result):
         from termux.feeder_refresh import run as refresh_feeders
         summary = refresh_feeders(scan_lock_owned=True, expected_run_id=result['pdf_run_id'])
         result['feeders'] = summary
-        print(f"[AYCF] Automatic feeder checks: {summary.get('state', 'unknown')}", flush=True)
+        print(f"[AYCF] Manchester fares · {len(summary.get('checked_dates', []))} of "
+              f"{len(summary.get('dates', []))} days checked · {summary.get('connections', 0)} connections "
+              f"· {summary.get('state', 'unknown')}", flush=True)
     except Exception:
         result['feeders'] = {'state': 'error', 'message': 'Fare checks deferred; AYCF scan results are preserved.'}
 
