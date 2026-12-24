@@ -177,8 +177,8 @@ def _normalize_offer(offer, hub, travel_date, observed_at, booking_url):
         return None
 
 
-def fetch_serpapi_offers(hub: str, travel_date: str, api_key: str, *, session=None, now=None) -> list[dict]:
-    """Fetch one MAN→exact-hub date, returning validated fares strictly below £40.
+def fetch_serpapi_offers(hub: str | tuple[str, ...], travel_date: str, api_key: str, *, session=None, now=None) -> list[dict]:
+    """Fetch one departure date for one to five exact airports, returning validated fares strictly below £40.
 
     Caller must enforce free-plan quotas before invoking. ``session`` supports
     fixture injection; ``now`` is an aware datetime used only when no provider
@@ -186,7 +186,10 @@ def fetch_serpapi_offers(hub: str, travel_date: str, api_key: str, *, session=No
     A successful empty list means no matching *returned* offers, not proof that
     the route has no flights. Unsupported/malformed individual offers are omitted.
     """
-    if not isinstance(hub, str) or not re.fullmatch(r'[A-Z]{3}', hub) or hub == 'MAN' or airport_zone(hub) is None:
+    hubs = hub if isinstance(hub, tuple) else (hub,)
+    if (not 1 <= len(hubs) <= 5 or any(not isinstance(code, str)
+            or not re.fullmatch(r'[A-Z]{3}', code) or code == 'MAN'
+            or airport_zone(code) is None for code in hubs) or len(set(hubs)) != len(hubs)):
         raise ProviderError('invalid_request')
     try:
         if not isinstance(travel_date, str) or date.fromisoformat(travel_date).isoformat() != travel_date:
@@ -200,7 +203,7 @@ def fetch_serpapi_offers(hub: str, travel_date: str, api_key: str, *, session=No
         raise ProviderError('invalid_request')
     params = {
         'engine': 'google_flights', 'api_key': api_key.strip(),
-        'departure_id': 'MAN', 'arrival_id': hub, 'outbound_date': travel_date,
+        'departure_id': 'MAN', 'arrival_id': ','.join(hubs), 'outbound_date': travel_date,
         'type': 2, 'adults': 1, 'travel_class': 1, 'currency': 'GBP',
         'gl': 'uk', 'hl': 'en', 'stops': 1, 'max_price': 40,
         'show_hidden': 'true', 'deep_search': 'true',
@@ -236,17 +239,22 @@ def fetch_serpapi_offers(hub: str, travel_date: str, api_key: str, *, session=No
         if any(payload.get(field) for field in ('best_flights', 'other_flights')):
             raise ProviderError('invalid_response')
         return []
-    booking_url = 'https://www.google.com/travel/flights?' + urlencode({
-        'hl': 'en', 'curr': 'GBP', 'q': f'One way flights from MAN to {hub} on {travel_date}',
-    })
+    booking_urls = {code: 'https://www.google.com/travel/flights?' + urlencode({
+        'hl': 'en', 'curr': 'GBP', 'q': f'One way flights from MAN to {code} on {travel_date}',
+    }) for code in hubs}
     results, seen = [], set()
     for field in ('best_flights', 'other_flights'):
         offers = payload.get(field, [])
         for offer in offers:
-            item = _normalize_offer(offer, hub, travel_date, observed_at, booking_url)
+            try:
+                destination = offer['flights'][0]['arrival_airport']['id']
+                url = booking_urls[destination]
+            except (KeyError, IndexError, TypeError):
+                continue
+            item = _normalize_offer(offer, destination, travel_date, observed_at, url)
             if item is None:
                 continue
-            identity = (item['flight_number'], item['departure'], item['arrival'], item['price_gbp'])
+            identity = (destination, item['flight_number'], item['departure'], item['arrival'], item['price_gbp'])
             if identity not in seen:
                 results.append(item)
                 seen.add(identity)

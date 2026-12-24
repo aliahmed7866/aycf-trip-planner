@@ -42,7 +42,7 @@ Upgrading from the initial default-off free-feed release enables automatic check
 once. Later restarts and updates preserve your choice. Android must still allow
 Termux to run for scheduled checks; force-stopping Termux stops background work.
 
-The source is Ryanair's unofficial indicative fare finder. Each batch checks up
+The source is Ryanair’s unofficial indicative fare finder. Each batch checks up
 to three useful departure days and shares results across hubs. It returns
 selected cheapest flights, so missing matches are not proof that a route is
 unavailable. Successful checks are cached for six hours, with a shared cap of
@@ -51,14 +51,24 @@ unavailable. Successful checks are cached for six hours, with a shared cap of
 and manual checks use the same cache and budget, with no new package or paid
 service.
 
-Your existing **SerpApi connection and key are retained** for broader Ryanair and
-easyJet coverage. The existing one-hour manual cache, 8/day and 220/31-day shared
-budgets remain in force. SerpApi background checks retain their independent
-pause/resume switch, two useful hub/date searches per six-hour batch, and a six
-automatic requests/day cap. Page and status GET requests only read saved data;
-the visible page uses a separate CSRF-protected POST for due free Ryanair checks.
-Changing preferences never requests a SerpApi search. The app never buys credits
-or upgrades a plan.
+**Find fares** shows missing airports first, with the local arrival window for
+each onward flight. **Check Google · free** tries a single public Google Flights
+page on demand. It has an independent two-hour cache and eight checks per
+rolling day. A consent page or refusal pauses these checks for six hours.
+Use the Google Flights or Skyscanner links to open the exact route and day in
+a browser. Choose **Add a fare**, paste one direct result and select **Fill in
+details**. Review both local dates, price and flight number before confirming.
+Pasted text stays in the browser. You can still fill the form by hand.
+
+**SerpApi** remains optional. With an existing key, the Termux job uses up to
+two Google Flights searches per six-hour batch. Each can cover up to five
+useful arrival airports on the same Manchester departure date. Already
+matched pairs are skipped. The page also offers a single combined check or a
+dedicated airport check. Each request counts once against the same limits of
+eight per rolling day, including up to six automatic searches, and 220 per 31
+days. Cached pairs and active searches are excluded before reserving a credit.
+Pausing automatic SerpApi checks is independent of Ryanair. Opening the page
+never spends a SerpApi credit.
 
 If you have not configured SerpApi, the free Ryanair feed and manual entry still
 work. To add SerpApi, put `export AYCF_SERPAPI_KEY='your-own-free-key'` in the

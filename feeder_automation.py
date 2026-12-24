@@ -11,6 +11,7 @@ import json
 from datetime import datetime, timezone
 
 from feeder_store import (
+    _departure_date,
     AUTOMATIC_CACHE_SECONDS, AUTOMATIC_EMPTY_SECONDS, AUTOMATIC_LIMIT_24H,
     LIMIT_24H, LIMIT_31D, _utc_now,
 )
@@ -107,8 +108,8 @@ def _eligible_after(status, timestamp):
     return timestamp
 
 
-def run_auto_checks(store, report, api_key, history_path=None, now=None, fetcher=None):
-    """Check at most two eligible ranked hub/dates, then wait at least six hours.
+def run_auto_checks(store, report, api_key, history_path=None, now=None, fetcher=None, *, bundle=False):
+    """Make at most two searches of eligible routes, then wait at least six hours.
 
     Missing keys, empty reports and cached candidates do not consume allowance or
     start the batch clock. Partial reports may contribute their observed positive
@@ -124,12 +125,12 @@ def run_auto_checks(store, report, api_key, history_path=None, now=None, fetcher
             return {**automation_status(store, now=current), 'state': 'running',
                     'message': 'Another automatic fare-check batch is already running.'}
         try:
-            return _run_locked(store, report, api_key, history_path, current, timestamp, fetcher)
+            return _run_locked(store, report, api_key, history_path, current, timestamp, fetcher, bundle)
         finally:
             fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
 
 
-def _run_locked(store, report, api_key, history_path, current, timestamp, fetcher):
+def _run_locked(store, report, api_key, history_path, current, timestamp, fetcher, bundle):
     settings = _settings(store)
     _save(store, last_checked=current.isoformat())
     if not settings['enabled']:
@@ -156,12 +157,19 @@ def _run_locked(store, report, api_key, history_path, current, timestamp, fetche
               checked_count=0, selected='[]', next_target_epoch=None)
         return automation_status(store, now=current)
     eligible, waiting, seen = [], [], set()
+    if bundle:
+        from feeder_trips import match_feeders
+        covered = {(match['hub'], _departure_date(match['feeder']))
+                   for match in match_feeders(report, store.list_offers(), now=current)}
+        ranked = [item for item in ranked if (item['hub'], item['date']) not in covered]
+    statuses = store.search_statuses((str(item['hub']).upper(), str(item.get('date') or item.get('travel_date')))
+                                      for item in ranked)
     for target in ranked:
         hub, day = str(target['hub']).upper(), str(target.get('date') or target.get('travel_date'))
         if (hub, day) in seen:
             continue
         seen.add((hub, day))
-        search = store.search_status(hub, day)
+        search = statuses[(hub, day)]
         ready_at = _eligible_after(search, timestamp)
         if ready_at > timestamp:
             waiting.append(ready_at)
@@ -172,14 +180,27 @@ def _run_locked(store, report, api_key, history_path, current, timestamp, fetche
         _save(store, state='waiting', message='Useful hub dates are already checked or waiting for their next eligible check.',
               checked_count=0, selected='[]', next_target_epoch=min(waiting) if waiting else None)
         return automation_status(store, now=current)
-    # Keep one top-ranked refresh, and reserve the other slot for an unchecked
-    # opportunity when possible. Otherwise the same two positive fares could
-    # consume every daily check and leave useful destinations unexplored.
-    selected = [eligible[0]]
-    remainder = eligible[1:]
-    if remainder:
-        alternatives = [item for item in remainder if item['discovery']] or remainder
-        selected.append(next((item for item in alternatives if item['hub'] != selected[0]['hub']), alternatives[0]))
+    if bundle:
+        # The first two batches should cover different dates where possible.
+        # Prefer new pairs over revisiting a single route again and again.
+        remaining = list(eligible)
+        selected = []
+        while remaining and len(selected) < 2:
+            other_days = [item for item in remaining if not selected or item['date'] != selected[0]['date']]
+            pool = other_days or remaining
+            lead = next((item for item in pool if item['discovery']), pool[0])
+            group = [lead] + [item for item in remaining if item['date'] == lead['date'] and item != lead][:4]
+            selected.append({**lead, 'hubs': [item['hub'] for item in group]})
+            remaining = [item for item in remaining if item not in group]
+    else:
+        # Keep one top-ranked refresh, and reserve the other slot for an unchecked
+        # opportunity when possible. Otherwise the same two positive fares could
+        # consume every daily check and leave useful destinations unexplored.
+        selected = [eligible[0]]
+        remainder = eligible[1:]
+        if remainder:
+            alternatives = [item for item in remainder if item['discovery']] or remainder
+            selected.append(next((item for item in alternatives if item['hub'] != selected[0]['hub']), alternatives[0]))
     selected = [{key: value for key, value in item.items() if key != 'discovery'} for item in selected]
     _save(store, state='running', message='Checking fares for useful Manchester connections.',
           checked_count=0, selected=json.dumps(selected), next_target_epoch=None)
@@ -191,7 +212,8 @@ def _run_locked(store, report, api_key, history_path, current, timestamp, fetche
         # cooldown of any request already sent.
         if not _settings(store)['enabled']:
             break
-        result = store.refresh(target['hub'], target['date'], api_key, fetcher=fetcher,
+        query = tuple(target['hubs']) if 'hubs' in target else target['hub']
+        result = store.refresh(query, target['date'], api_key, fetcher=fetcher,
                                now=current, automatic=True)
         attempted.append({**target, 'state': result['state'], 'offers': result.get('offers', 0)})
         if not result.get('cached') and result['state'] in {'complete', 'error'}:

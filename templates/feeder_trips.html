@@ -1,16 +1,16 @@
 {% extends "base.html" %}
 {% block title %}Manchester connections · AYCF{% endblock %}
-{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='manchester.css', v='20261129-auto') }}">{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='manchester.css', v='20261224-fares') }}">{% endblock %}
 {% block content %}
-<header class="manchester-header"><div><p class="eyebrow">Make more of your membership.</p><h1>Manchester, connected.</h1><p class="muted">A Ryanair or easyJet flight under £40, connected to your saved AYCF availability.</p></div><div class="manchester-mark" aria-hidden="true"><span>MAN</span><span class="manchester-route-line"></span><span>AYCF</span></div></header>
+<header class="manchester-header">
+  <div><p class="eyebrow">MAN · One way</p><h1>Manchester connections</h1>
+    <p class="muted">Ryanair or easyJet under £40, timed to meet your AYCF flights.</p></div>
+  <div class="manchester-mark" aria-hidden="true"><span>MAN</span><span class="manchester-route-line"></span><span>AYCF</span></div>
+</header>
 {% for error in errors %}<div class="alert alert-warning" role="alert">{{ error }}</div>{% endfor %}
-<nav class="manchester-sections" aria-label="Manchester planner sections"><a href="#connections">Connections</a><a href="#missing-fares">Find a Manchester fare</a><a href="#data-sources">Data sources</a></nav>
-<section class="manchester-check" id="ryanair-status" aria-label="Automatic Ryanair fares" data-endpoint="{{ url_for('feeders.ryanair', **values) }}">
-  <div class="manchester-auto-copy"><span class="pill {{ 'success' if free_plan.enabled else '' }}" data-auto-badge>{{ 'Automatic · free' if free_plan.enabled else 'Automatic checks paused' }}</span><h2>Ryanair fares, kept up to date</h2><p data-auto-message role="status" aria-live="polite">{{ free_plan.message }}</p><p class="manchester-small" data-auto-timing>{% if free_plan.checked_at %}Last checked <time datetime="{{ free_plan.checked_at }}">{{ free_plan.checked_at|manchester_time }} UTC</time>. {% endif %}{% if free_plan.enabled and free_plan.next_due %}Next eligible check <time datetime="{{ free_plan.next_due }}">{{ free_plan.next_due|manchester_time }} UTC</time>.{% endif %}</p></div>
-  <div class="manchester-auto-controls"><form method="post" data-auto-toggle><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="{{ 'free_pause' if free_plan.enabled else 'free_resume' }}"><button class="btn btn-outline-light btn-sm">{{ 'Pause Ryanair checks' if free_plan.enabled else 'Resume Ryanair checks' }}</button></form><form method="post" data-fare-check><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="refresh_free"><button class="btn btn-outline-light btn-sm" data-free-check {% if not free_plan.due_dates %}disabled{% endif %}>Check now</button></form></div>
-</section>
-<script id="ryanair-initial" type="application/json">{{ free_plan|tojson }}</script>
-<p class="manchester-small muted mb-0">Checks useful dates after AYCF scans and while this page is open. No key or SerpApi credits needed. <noscript>Background checks still run through Termux; refresh this page to see new fares.</noscript></p>
+<nav class="manchester-sections" aria-label="Manchester planner sections">
+  <a href="#connections">Journeys</a><a href="#missing-fares">Find fares</a><a href="#ryanair-status">Auto checks</a><a href="#data-sources">Sources</a>
+</nav>
 <details class="manchester-search surface" id="trip-preferences"><summary>Trip preferences <span>{{ values.country or 'All four countries' }} · {{ values.leave_on or 'any useful day' }}</span></summary><div class="mt-3">
   <div class="manchester-heading"><div><p class="eyebrow">Make it your trip</p><h2 id="manchester-search-title">Find your connection</h2></div><span class="pill">MAN · one adult</span></div>
   <form method="get" class="manchester-filters">
@@ -26,45 +26,133 @@
   </form>
 
 </div></details>
-<div class="manchester-stats" id="manchester-stats"><div><strong>{{ total_matches }}</strong><span>Priced connections</span></div><div><strong>{{ target_count }}</strong><span>Useful hub / date pairs</span></div><div><strong>{{ 'Connected' if connected else 'Optional' }}</strong><span>SerpApi for broader coverage</span></div></div>
+<div class="manchester-stats" id="manchester-stats">
+  <a href="#missing-fares"><strong>{{ hubs|length }}</strong> airport{{ '' if hubs|length == 1 else 's' }}</a>
+  <a href="#missing-fares"><strong>{{ missing_count }}</strong> need a fare</a>
+  <a href="#ryanair-status"><span class="feed-indicator {{ 'running' if free_plan.enabled }}">{{ 'Ryanair on' if free_plan.enabled else 'Ryanair off' }}</span></a>
+</div>
 {% if report.scan_partial %}<div class="alert alert-warning">Your AYCF scan is incomplete. More onward options may appear when the remaining checks finish.</div>{% endif %}
 {% if report.incomplete or report.limited %}<p class="manchester-small muted">Onward coverage is incomplete or limited. Only observed flights can form connections.</p>{% endif %}
 <section id="connections" class="manchester-section" aria-labelledby="matches-title">
-  <div class="manchester-heading"><div><p class="eyebrow">Flights that fit together</p><h2 id="matches-title">{{ total_matches }} priced connection{{ '' if total_matches == 1 else 's' }}</h2></div></div>
-  <p class="manchester-small muted">Outbound opportunities · separate tickets. The Manchester fare, AYCF fees and availability must each be rechecked. Return flights are not checked here.</p>
+  <div class="manchester-heading"><div><h2 id="matches-title">{{ total_matches }} priced connection{{ '' if total_matches == 1 else 's' }}</h2></div></div>
+  {% if matches %}<p class="manchester-small muted">Outbound opportunities · separate tickets. Recheck fares and seats. Return flights are not checked.</p>{% endif %}
   {% if total_matches > matches|length %}<p class="manchester-small muted">Showing the first {{ matches|length }} matches. Narrow the date or country to explore more.</p>{% endif %}
   <div class="manchester-results">{% for trip in matches %}
   <article class="manchester-trip surface-flat">
-    <div class="manchester-trip-title"><div><p class="eyebrow">{{ trip.country }}</p><h3>{{ trip.destination_name }}</h3><p class="muted">Manchester · {{ trip.hub_name }} · {{ trip.destination }}</p></div><div class="manchester-price"><strong>£{{ trip.feeder_price_gbp }}</strong><span>Manchester flight</span><small>+ €{{ trip.aycf_total_eur }} AYCF fees</small></div></div>
+    <div class="manchester-route">{{ trip.route|join(' → ') }}</div>
+    <div class="manchester-trip-title"><div><p class="eyebrow">{{ trip.country }}</p><h3>{{ trip.destination_name }}</h3><p class="muted">{{ trip.feeder.departure_local|manchester_time }} from MAN</p></div><div class="manchester-price"><strong>£{{ trip.feeder_price_gbp }}</strong><span>Manchester flight</span><small>+ €{{ trip.aycf_total_eur }} AYCF fees</small></div></div>
     <div class="manchester-trip-facts"><span>{{ trip.duration_label }} total</span><span>{{ trip.transfer_label }} self-transfer</span><span>{{ trip.wizz_legs }} AYCF flight{{ '' if trip.wizz_legs == 1 else 's' }}</span>{% if trip.overnight %}<span class="overnight">Overnight at hub</span>{% endif %}</div>
+    <div class="manchester-arrival">Arrive {{ trip.destination }} <strong>{{ trip.legs[-1].arrival_local|manchester_time }}</strong></div>
+    {% if trip.opens_later %}<p class="manchester-later">A Wizz flight opens for booking later. Check the times before buying the first leg.</p>{% endif %}
+    <details class="manchester-steps"><summary>Flight times and transfers</summary>
     <ol class="manchester-timeline">
       <li><div class="manchester-flight-label"><span class="pill violet">{{ trip.feeder.airline }} · cash fare</span><strong>£{{ trip.feeder_price_gbp }}</strong></div><h4>Manchester MAN <span class="muted">to</span> {{ trip.hub_name }} {{ trip.hub }}</h4><div class="manchester-leg-times"><div><span>Depart Manchester</span><strong>{{ trip.feeder.departure_local|manchester_time }}</strong></div><div><span>Arrive {{ trip.hub }}</span><strong>{{ trip.feeder.arrival_local|manchester_time }}</strong></div></div><p class="manchester-small muted">{{ trip.feeder.flight_number }} · airport local times</p></li>
       <li class="manchester-transfer"><strong>{{ trip.transfer_label }} at {{ trip.hub }}</strong><p>Collect bags, clear entry formalities and check in again if needed.{% if trip.overnight %} Check overnight access or accommodation.{% endif %}</p></li>
-      {% for leg in trip.legs %}<li><span class="pill success">AYCF · seen in scan</span><h4>{{ leg.origin_name }} {{ leg.origin }} <span class="muted">to</span> {{ leg.destination_name }} {{ leg.destination }}</h4><div class="manchester-leg-times"><div><span>Depart {{ leg.origin }}</span><strong>{{ leg.departure_local|manchester_time }}</strong></div><div><span>Arrive {{ leg.destination }}</span><strong>{{ leg.arrival_local|manchester_time }}</strong></div></div><p class="manchester-small muted">{{ leg.flight_number }} · airport local times</p></li>{% endfor %}
-    </ol>
-    <details class="manchester-evidence"><summary>Price and availability details</summary><p>{{ trip.feeder.source }} · received {{ trip.feeder.observed_at[:16]|replace('T',' ') }} UTC.<br>Oldest AYCF check: {{ trip.oldest_checked[:16]|replace('T',' ') }} UTC.</p><p>Manchester fare is for one adult. Bags, hotels and ground travel are extra. Separate tickets have no protected connection. Indicative fares may change before booking.</p></details>
-    <div class="manchester-actions"><a class="btn btn-primary" href="{{ trip.feeder.booking_url }}" rel="noopener noreferrer" target="_blank">Recheck Manchester flight</a><a class="btn btn-outline-light" href="https://multipass.wizzair.com/en/w6/subscriptions/spa/private-page/wallets" rel="noopener noreferrer" target="_blank">Check AYCF seats</a></div>
+      {% for leg in trip.legs %}<li><span class="pill success">AYCF · seen in scan</span>{% if leg.window == 'later' %}<p class="manchester-later">Booking opens {{ leg.opens_at }}</p>{% endif %}<h4>{{ leg.origin_name }} {{ leg.origin }} <span class="muted">to</span> {{ leg.destination_name }} {{ leg.destination }}</h4><div class="manchester-leg-times"><div><span>Depart {{ leg.origin }}</span><strong>{{ leg.departure_local|manchester_time }}</strong></div><div><span>Arrive {{ leg.destination }}</span><strong>{{ leg.arrival_local|manchester_time }}</strong></div></div><p class="manchester-small muted">{{ leg.flight_number }} · airport local times</p></li>{% endfor %}
+    </ol></details>
+    <details class="manchester-evidence"><summary>Price and availability details</summary><p>{{ trip.feeder.source }} · received {{ trip.feeder.observed_at[:16]|replace('T',' ') }} UTC.<br>Oldest AYCF check · {{ trip.oldest_checked[:16]|replace('T',' ') }} UTC.</p><p>Manchester fare is for one adult. Bags, hotels and ground travel are extra. Separate tickets have no protected connection. Indicative fares may change before booking.</p></details>
+    <div class="manchester-actions"><a class="btn btn-primary" href="{{ trip.feeder.booking_url }}" rel="noopener noreferrer" target="_blank">Recheck fare</a><a class="btn btn-outline-light" href="{{ trip.skyscanner_url }}" rel="noopener noreferrer" target="_blank">Skyscanner</a><a class="btn btn-outline-light" href="https://multipass.wizzair.com/en/w6/subscriptions/spa/private-page/wallets" rel="noopener noreferrer" target="_blank">Check AYCF seats</a></div>
   </article>
-  {% else %}<div class="surface-flat manchester-empty"><span class="eyebrow">{{ 'One piece to find' if targets else 'Start with your AYCF scan' }}</span><h3>{{ 'Find the Manchester flight that fits.' if targets else 'No eligible onward flights yet.' }}</h3><p class="muted">{% if targets %}{% if free_plan.enabled and (free_plan.due_dates or free_plan.running) %}Ryanair fares are being checked automatically. Matching journeys will appear here. You can keep browsing.{% else %}No saved fare currently fits these onward flights. {% if free_plan.enabled %}Automatic checks will try again when due.{% else %}Resume Ryanair checks above to search automatically.{% endif %} SerpApi and manually checked fares can broaden the search.{% endif %} No matching result is not proof that no flight exists.{% else %}Run a fresh scan and include the destination countries and connection hubs you want to explore.{% endif %}</p><a class="btn btn-outline-light" href="{{ '#missing-fares' if targets else url_for('index') }}">{{ 'Explore useful hubs' if targets else 'Open AYCF search' }}</a></div>{% endfor %}</div>
+  {% else %}
+    {% if not targets %}<div class="surface-flat manchester-empty">
+      {% if values.leave_on or values.country %}
+        <h3>No flights fit these dates or filters</h3>
+        <p class="muted">Try another departure day or include all four destinations.</p>
+        <a class="btn btn-outline-light" href="{{ url_for('feeders.page') }}">Reset filters</a>
+      {% else %}
+        <h3>No recent onward flights yet</h3>
+        <p class="muted">Check that your AYCF scan includes your destination and transfer airports. Fares alone cannot create a connection.</p>
+        <a class="btn btn-outline-light" href="{{ url_for('index') }}">Open AYCF search</a>
+      {% endif %}
+    </div>
+    {% else %}
+      <p class="manchester-status" role="status">{% if free_plan.enabled and (free_plan.running or free_plan.due_dates) %}Checking Ryanair automatically. You can browse other fares below.{% else %}No saved fare fits yet. Try the airport and date below or change your transfer limits.{% endif %}</p>
+    {% endif %}
+  {% endfor %}</div>
 </section>
 <section id="missing-fares" class="manchester-section" aria-labelledby="checks-title">
-  <div class="manchester-heading"><div><p class="eyebrow">Build the missing first leg</p><h2 id="checks-title">Find a Manchester fare</h2><p class="muted">Each hub below has an onward AYCF option. Match the exact airport and arrival window.</p></div></div>
-  <div class="manchester-hubs">{% for target in targets %}<article class="surface-inset manchester-hub"><div class="manchester-heading"><h3>{{ target.hub_name }} <span class="muted">{{ target.hub }}</span></h3><span class="pill">{{ target.date }}</span></div><p class="manchester-small muted">Manchester departure date · onward to {{ target.destinations|sort|join(', ') }}</p>
-    <details><summary>When your Manchester flight must arrive</summary><ul class="manchester-windows">{% for window in target.windows %}<li><strong>For {{ window.destination }}</strong><span>{{ window.earliest[:16]|replace('T',' ') }} to {{ window.latest[:16]|replace('T',' ') }}</span><small>Local time at {{ target.hub }} · {{ window.flights }} AYCF flight{{ '' if window.flights == 1 else 's' }}</small></li>{% endfor %}</ul><p class="manchester-small muted">An arrival inside one window still needs a current fare and the exact airport match.</p></details>
-    <p class="manchester-small muted mt-3">{{ target.stability_label }}. {{ target.reason }}</p><p class="manchester-small" role="status">SerpApi: {{ target.status.message }}</p>
-    <div class="manchester-actions"><a class="btn btn-outline-light btn-sm" href="{{ target.search_url }}" target="_blank" rel="noopener noreferrer">Open Google Flights</a><form method="post" data-fare-check><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="refresh"><input type="hidden" name="hub" value="{{ target.hub }}"><input type="hidden" name="date" value="{{ target.date }}"><button class="btn btn-outline-light btn-sm" {% if not connected %}disabled{% endif %}>Check with SerpApi · 1 search</button></form></div>
+  <div class="manchester-heading"><h2 id="checks-title">Find a Manchester fare</h2>
+    {% if targets %}<span class="manchester-small muted">Airport local times · missing fares first</span>{% endif %}
+  </div>
+  {% if not targets %}<p class="muted">Airport searches will appear when a recent AYCF flight fits your filters.</p>{% endif %}
+  {% if bundle|length > 1 %}
+  <form method="post" class="manchester-bundle" data-fare-check>
+    <div><strong>Compare {{ bundle|length }} airports · {{ bundle[0].date }}</strong>
+    <p class="manchester-small muted">MAN → {{ bundle|map(attribute='hub')|join(' / ') }}</p></div>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="compare">
+    <input type="hidden" name="hub" value="{{ bundle[0].hub }}"><input type="hidden" name="date" value="{{ bundle[0].date }}">
+    {% for item in bundle %}<input type="hidden" name="airports" value="{{ item.hub }}">{% endfor %}
+    <button class="btn btn-primary">Compare · 1 SerpApi search</button>
+  </form>
+  {% endif %}
+  {% if google.pause and targets %}<p class="manchester-status" role="status">{{ google.pause }}</p>{% endif %}
+  <div class="manchester-hubs">{% for target in targets %}
+  <article class="surface-inset manchester-hub" id="hub-{{ target.hub }}-{{ target.date }}">
+    <div class="manchester-heading"><h3>{{ target.hub_name }} <span class="muted">{{ target.hub }}</span></h3>
+      <span class="pill {{ 'success' if target.matched }}">{{ 'Fare found' if target.matched else 'From MAN' }} · {{ target.date }}</span></div>
+    {% if target.windows %}{% set first = target.windows[0] %}
+      <div class="manchester-deadline"><span>For {{ first.destination }} · arrive at {{ target.hub }} by</span>
+        <strong>{{ first.latest|manchester_time }}</strong>
+        <span>Window starts {{ first.earliest|manchester_time }}</span>
+        <span>Wizz leaves {{ first.wizz_departure|manchester_time }}</span></div>
+    {% endif %}
+    <div class="manchester-actions">
+      <a class="btn btn-outline-light btn-sm" href="{{ target.search_url }}" target="_blank" rel="noopener noreferrer">Google Flights ↗</a>
+      <a class="btn btn-outline-light btn-sm" href="{{ target.skyscanner_url }}" target="_blank" rel="noopener noreferrer">Skyscanner ↗</a>
+    </div>
+    {% if target.google_note %}<p class="manchester-small muted">{{ target.google_note }}</p>{% endif %}
+    <div class="manchester-actions">
+      {% if not google.pause and not target.google_note %}
+      <form method="post" data-fare-check>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="google_page">
+        <input type="hidden" name="hub" value="{{ target.hub }}"><input type="hidden" name="date" value="{{ target.date }}">
+        <button class="btn btn-primary btn-sm">Check Google · free</button>
+      </form>
+      {% endif %}
+      <a class="manchester-enter" href="#manual-fare" data-enter-hub="{{ target.hub }}" data-day="{{ target.date }}">Add a fare</a>
+    </div>
+    <details><summary>Arrival windows and options</summary>
+      <p class="manchester-small muted">Onward to {{ target.destinations|sort|join(', ') }}. These local windows assume a 1–8 hour flight from Manchester on the selected date. Actual times must meet your transfer limits.</p>
+      <ul class="manchester-windows">{% for window in target.windows %}<li><strong>{{ window.destination }}</strong>
+        <span>{{ window.earliest|manchester_time }} to {{ window.latest|manchester_time }}</span>
+        <small>{{ window.flights }} AYCF flight{{ '' if window.flights == 1 else 's' }}</small></li>{% endfor %}</ul>
+      <p class="manchester-small muted">{{ target.stability_label }}. {{ target.reason }}</p>
+      {% if connected %}
+      <p class="manchester-small">{{ target.status.message }}</p>
+      <form method="post" data-fare-check><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="refresh">
+        <input type="hidden" name="hub" value="{{ target.hub }}"><input type="hidden" name="date" value="{{ target.date }}">
+        <button class="btn btn-outline-light btn-sm">Check just {{ target.hub }} · 1 SerpApi search</button>
+      </form>
+      {% endif %}
+    </details>
   </article>{% endfor %}</div>
   {% if page_count > 1 %}<nav class="manchester-actions mt-3" aria-label="Hub check pages">{% if page_number > 1 %}<a class="btn btn-outline-light btn-sm" href="{{ url_for('feeders.page', page=page_number-1, **values) }}#missing-fares">Previous hubs</a>{% endif %}<span>Page {{ page_number }} of {{ page_count }}</span>{% if page_number < page_count %}<a class="btn btn-outline-light btn-sm" href="{{ url_for('feeders.page', page=page_number+1, **values) }}#missing-fares">More hubs</a>{% endif %}</nav>{% endif %}
 </section>
-<section class="manchester-section" id="data-sources" aria-labelledby="sources-title"><div class="manchester-heading"><div><p class="eyebrow">Free data, clear coverage</p><h2 id="sources-title">Your fare sources</h2></div></div>
+{% if hubs %}<details class="surface manchester-manual" id="manual-fare"><summary>Save a fare you have checked</summary><form method="post" class="mt-3"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="add"><p class="muted">Enter one direct flight from MAN. Check both local dates, especially for overnight arrivals.</p>
+<div id="fare-paste-box" hidden>
+  <label for="fare-text">Paste one flight from Google Flights or Skyscanner</label>
+  <textarea id="fare-text" class="form-control" rows="2" maxlength="2000" placeholder="MAN → BUD · 07:00 – 10:30 · FR1234 · £29.99"></textarea>
+  <button type="button" class="btn btn-outline-light btn-sm" id="fare-read">Fill in details</button>
+  <p id="fare-help" class="manchester-small muted" role="status">Choose Add a fare on an airport card first to set the date.</p>
+</div><div class="manchester-option-grid">
+<div><label for="fare-hub">Arrive at</label><select class="form-select" id="fare-hub" name="hub">{% for code,name in hubs %}<option value="{{ code }}">{{ name }} {{ code }}</option>{% endfor %}</select></div><div><label for="fare-airline">Airline</label><select class="form-select" id="fare-airline" name="airline"><option>Ryanair</option><option>easyJet</option></select></div><div><label for="fare-number">Flight number</label><input class="form-control" id="fare-number" name="flight_number" placeholder="FR1234 / U21234" maxlength="16" required></div><div><label for="fare-departure">Departure · Manchester local time</label><input class="form-control" type="datetime-local" id="fare-departure" name="departure" required></div><div><label for="fare-arrival">Arrival · hub local time</label><input class="form-control" type="datetime-local" id="fare-arrival" name="arrival" required></div><div><label for="fare-price">Fare in GBP · less than £40</label><input class="form-control" type="number" min="0.01" max="39.99" step="0.01" id="fare-price" name="price_gbp" required></div></div><label class="d-flex gap-2 align-items-center my-3"><input type="checkbox" name="checked_now" value="yes" required><span>I have just checked this fare and these flight times.</span></label><button class="btn btn-primary">Save fare and match</button></form></details>{% endif %}
+{% if not matches %}<p class="manchester-small muted">Outbound opportunities · separate tickets. Recheck fares and seats. Return flights are not checked.</p>{% endif %}
+<section class="manchester-check" id="ryanair-status" aria-label="Automatic Ryanair fares" data-endpoint="{{ url_for('feeders.ryanair', **values) }}">
+  <div class="manchester-auto-copy"><span class="pill {{ 'success' if free_plan.enabled else '' }}" data-auto-badge>{{ 'Automatic · free' if free_plan.enabled else 'Automatic checks paused' }}</span><h2>Ryanair fares, kept up to date</h2><p data-auto-message role="status" aria-live="polite">{{ free_plan.message }}</p><p class="manchester-small" data-auto-timing>{% if free_plan.checked_at %}Last checked <time datetime="{{ free_plan.checked_at }}">{{ free_plan.checked_at|manchester_time }} UTC</time>. {% endif %}{% if free_plan.enabled and free_plan.next_due %}Next eligible check <time datetime="{{ free_plan.next_due }}">{{ free_plan.next_due|manchester_time }} UTC</time>.{% endif %}</p></div>
+  <div class="manchester-auto-controls"><form method="post" data-auto-toggle><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="{{ 'free_pause' if free_plan.enabled else 'free_resume' }}"><button class="btn btn-outline-light btn-sm">{{ 'Pause Ryanair checks' if free_plan.enabled else 'Resume Ryanair checks' }}</button></form><form method="post" data-fare-check><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="refresh_free"><button class="btn btn-outline-light btn-sm" data-free-check {% if not free_plan.due_dates %}disabled{% endif %}>Check now</button></form></div>
+</section>
+<script id="ryanair-initial" type="application/json">{{ free_plan|tojson }}</script>
+<section class="manchester-section" id="data-sources" aria-labelledby="sources-title"><div class="manchester-heading"><div><p class="eyebrow">Manchester connections</p><h2 id="sources-title">Your fare sources</h2></div></div>
 <div class="manchester-source-grid">
+  <details class="surface manchester-source" id="google-source">
+    <summary><strong>Google Flights · on demand</strong><span>{{ google.usage }}/{{ google.limit }} free page checks in 24 hours</span></summary>
+    <div>Check Google reads one public page and looks for direct Ryanair or easyJet flights in GBP. Results can be incomplete. If Google asks for consent or blocks access, use the dated Google Flights or Skyscanner link. Paste a flight under Add a fare. Page checks are cached for two hours. No login or API key is sent.</div>
+  </details>
   <details class="surface manchester-source" id="free-source"><summary><strong>Ryanair · no key needed</strong><span>{{ free_feed.usage }}/{{ free_feed.limit }} checks in the last 24 hours</span></summary><div><p>Unofficial public fare feed. One check can find fares to several airports, but only selected cheapest flights are returned. All prices are indicative; this is not a complete timetable.</p><p>Six-hour cache · {{ free_feed.limit }} checks per rolling day · stops on blocking or rate limits. No browser or paid proxy required.</p><p>Checks run automatically after AYCF scans and on the existing Termux schedule, including when this page is closed. Termux must be running. Your pause setting is remembered.</p><a href="#ryanair-status">Manage automatic Ryanair checks</a>{% if free_feed.blocked %}<p class="alert alert-warning">Ryanair declined a request. Free checks are paused for six hours.</p>{% endif %}
   {% for search in free_feed.searches[:6] %}<p class="manchester-small">{{ search.day }} · {{ search.message }}{% if search.checked_at %}<br><span class="muted">{{ search.checked_at[:16]|replace('T',' ') }} UTC</span>{% endif %}</p>{% endfor %}</div></details>
-  <details class="surface manchester-source" id="serpapi-source"><summary><strong>SerpApi · Ryanair + easyJet</strong><span>{{ 'Connected' if connected else 'Optional free account' }}</span></summary><div><p>Broader Google Flights results for one exact hub and day. Your existing saved key is reused.</p><p>{{ usage.usage_24h }}/{{ usage.limit_24h }} searches in 24 hours · {{ usage.usage_31d }}/{{ usage.limit_31d }} in 31 days. This app never buys credits or upgrades your plan.</p>{% if connected %}<form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="test_connection"><button class="btn btn-outline-light btn-sm">Test SerpApi connection</button></form>{% else %}<p class="manchester-small muted">SerpApi is not connected. Free Ryanair checks still work. To add broader searches, set AYCF_SERPAPI_KEY in your AYCF environment and restart.</p>{% endif %}<p class="manchester-small mt-3" role="status">{{ automation.message }}{% if automation.last_batch_at %}<br>Last batch {{ automation.last_batch_at[:16]|replace('T',' ') }} UTC.{% endif %}{% if automation.next_due and automation.enabled and connected %}<br>Next eligible {{ automation.next_due[:16]|replace('T',' ') }} UTC.{% endif %}</p><form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="{{ 'auto_pause' if automation.enabled else 'auto_resume' }}"><button class="btn btn-outline-light btn-sm">{{ 'Pause automatic checks' if automation.enabled else 'Resume automatic checks' }}</button></form><p class="manchester-small muted mt-2">SerpApi background checks cover all four countries: up to two hub/date searches per six-hour batch. Page filters do not change that schedule.</p></div></details>
+  <details class="surface manchester-source" id="serpapi-source"><summary><strong>SerpApi · Ryanair + easyJet</strong><span>{{ 'Connected' if connected else 'Optional free account' }}</span></summary><div><p>Google Flights results for individual airports or a group on the same date. Your existing saved key is reused.</p><p>{{ usage.usage_24h }}/{{ usage.limit_24h }} searches in 24 hours · {{ usage.usage_31d }}/{{ usage.limit_31d }} in 31 days. This app never buys credits or upgrades your plan.</p>{% if connected %}<form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="test_connection"><button class="btn btn-outline-light btn-sm">Test SerpApi connection</button></form>{% else %}<p class="manchester-small muted">SerpApi is not connected. Free Ryanair checks still work. To add broader searches, set AYCF_SERPAPI_KEY in your AYCF environment and restart.</p>{% endif %}<p class="manchester-small mt-3" role="status">{{ automation.message }}{% if automation.last_batch_at %}<br>Last batch {{ automation.last_batch_at[:16]|replace('T',' ') }} UTC.{% endif %}{% if automation.next_due and automation.enabled and connected %}<br>Next eligible {{ automation.next_due[:16]|replace('T',' ') }} UTC.{% endif %}</p><form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="{{ 'auto_pause' if automation.enabled else 'auto_resume' }}"><button class="btn btn-outline-light btn-sm">{{ 'Pause automatic checks' if automation.enabled else 'Resume automatic checks' }}</button></form><p class="manchester-small muted mt-2">SerpApi background checks cover all four countries: up to two searches per six-hour batch, each covering up to five airports on the same day. Page filters do not change that schedule.</p></div></details>
 </div></section>
-{% if hubs %}<details class="surface manchester-manual" id="manual-fare"><summary>Save a fare you have checked</summary><form method="post" class="mt-3"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="add"><p class="muted">Found a better flight? Add the exact airport, times and one-adult GBP price. It can match connections for six hours.</p><div class="manchester-option-grid">
-<div><label for="fare-hub">Arrive at</label><select class="form-select" id="fare-hub" name="hub">{% for code,name in hubs %}<option value="{{ code }}">{{ name }} {{ code }}</option>{% endfor %}</select></div><div><label for="fare-airline">Airline</label><select class="form-select" id="fare-airline" name="airline"><option>Ryanair</option><option>easyJet</option></select></div><div><label for="fare-number">Flight number</label><input class="form-control" id="fare-number" name="flight_number" placeholder="FR1234 / U21234" maxlength="16" required></div><div><label for="fare-departure">Departure · Manchester local time</label><input class="form-control" type="datetime-local" id="fare-departure" name="departure" required></div><div><label for="fare-arrival">Arrival · hub local time</label><input class="form-control" type="datetime-local" id="fare-arrival" name="arrival" required></div><div><label for="fare-price">Fare in GBP · less than £40</label><input class="form-control" type="number" min="0.01" max="39.99" step="0.01" id="fare-price" name="price_gbp" required></div></div><label class="d-flex gap-2 align-items-center my-3"><input type="checkbox" name="checked_now" value="yes" required><span>I have just checked this fare and these flight times.</span></label><button class="btn btn-primary">Save fare and match</button></form></details>{% endif %}
 {% if offers %}<details class="surface manchester-manual"><summary>{{ offers|length }} saved fare observations</summary><p class="muted mt-3">Expired observations stay here for reference. Only fares received within six hours can form priced connections.</p>{% for offer in offers %}<div class="manchester-observation"><div><strong>{{ offer.airline }} · MAN to {{ offer.destination }} · £{{ offer.price_gbp }}</strong><p>{{ offer.departure_local[:16]|replace('T',' ') }} Manchester time · {{ offer.source }}</p><small class="muted">Received {{ offer.observed_at[:16]|replace('T',' ') }} UTC</small></div><form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="delete"><input type="hidden" name="offer_id" value="{{ offer.id }}"><button class="btn btn-outline-light btn-sm">Remove</button></form></div>{% endfor %}</details>{% endif %}
 <p class="manchester-small muted mt-4">{{ report.stale_flights }} old AYCF records and {{ report.omitted_times }} records without reliable airport/time details omitted. <a href="{{ url_for('short_trips.page') }}">Plan your way home</a>.</p>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='manchester.js', v='20261129-auto') }}" defer></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='manchester.js', v='20261224-fares') }}" defer></script>{% endblock %}
