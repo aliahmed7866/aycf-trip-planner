@@ -125,3 +125,71 @@ def test_focused_card_still_refreshes_health_and_controls(hub_server):
             expect(page.locator('#app-aycf').get_by_role('button', name='Restart', exact=True)).to_be_enabled()
         finally:
             browser.close()
+
+
+def test_installed_hub_recovers_original_page_after_server_outage(workspace):
+    """Take the actual server away and back. Never reconnect to a different app."""
+    app, _ = workspace
+
+    def start(port, application):
+        server = make_server('127.0.0.1', port, application, threaded=True)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server
+
+    def stop(server):
+        server.shutdown()
+        server.server_close()
+
+    def unrelated(environ, start_response):
+        start_response('200 OK', [('Content-Type', 'application/json')])
+        return [b'{"ok":true,"service":"unrelated"}']
+
+    server = start(0, app)
+    port = server.server_port
+    url = f'http://127.0.0.1:{port}/manage?from=home#main'
+    try:
+        with playwright.sync_playwright() as runtime:
+            browser = runtime.chromium.launch()
+            page = browser.new_page(viewport={'width': 360, 'height': 780})
+            page.set_default_timeout(10000)
+            page.add_init_script('Object.defineProperty(navigator, "standalone", {value:true})')
+            methods = []
+            page.on('request', lambda req: methods.append(req.method))
+            page.goto(url)
+            page.wait_for_function('Boolean(navigator.serviceWorker.controller)')
+            assert not page.locator('.install-button').count()
+            cached = page.evaluate('''async () => {
+                const results = [];
+                for (const key of await caches.keys())
+                  for (const req of await (await caches.open(key)).keys())
+                    results.push(new URL(req.url).pathname);
+                return results;
+            }''')
+            assert '/static/admin-offline.html' in cached
+            assert all(path.startswith('/static/') for path in cached)
+            stop(server)
+            page.reload()
+            expect = playwright.expect
+            expect(page.locator('#status')).to_contain_text('Hub is offline')
+            assert page.url == url
+            dest = Path(os.environ.get('BROWSER_ARTIFACT_DIR', 'browser-artifacts'))
+            dest.mkdir(parents=True, exist_ok=True)
+            page.screenshot(path=str(dest / 'hub-reconnect.png'))
+            page.locator('summary').click()
+            assert 'bash termux/aycf hub' in page.locator('#command').inner_text()
+            for width in (320, 390):
+                page.set_viewport_size({'width': width, 'height': 740})
+                assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            page.screenshot(path=str(dest / 'hub-reconnect-help.png'), full_page=True)
+            server = start(port, unrelated)
+            page.locator('#retry').click()
+            expect(page.locator('#status')).to_contain_text('Hub not verified')
+            stop(server)
+            server = start(port, app)
+            # No tap, reload or online event after the genuine server comes back.
+            expect(page.locator('#connection-status')).to_be_visible(timeout=18000)
+            assert page.url == url
+            assert set(methods) == {'GET'}
+            browser.close()
+    finally:
+        stop(server)

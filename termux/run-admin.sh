@@ -2,10 +2,10 @@
 set -euo pipefail
 APP_DIR="${AYCF_APP_DIR:-$(cd "$(dirname "$0")/.." && pwd)}"
 CONFIG_DIR="${AYCF_CONFIG_DIR:-$HOME/.config/aycf}"
-STATE_DIR="${AYCF_STATE_DIR:-$HOME/.local/share/aycf}"
 ENV_FILE="$CONFIG_DIR/env"
 [ -f "$ENV_FILE" ] || { echo "Missing $ENV_FILE; run termux/setup.sh first." >&2; exit 1; }
 source "$ENV_FILE"
+STATE_DIR="${AYCF_STATE_DIR:-$HOME/.local/share/aycf}"
 export AYCF_APP_DIR="$APP_DIR"
 
 # Keep the admin browser session stable across restarts. If the user already
@@ -35,7 +35,7 @@ fi
 
 cd "$APP_DIR"
 # Recover only apps previously switched on in the panel.
-if compgen -G "${AYCF_STATE_DIR:-$HOME/.local/share/aycf}/hub-updates/*.on" >/dev/null; then
+if [ "${AYCF_HUB_ONLY:-}" != 1 ] && compgen -G "${AYCF_STATE_DIR:-$HOME/.local/share/aycf}/hub-updates/*.on" >/dev/null; then
   python "$APP_DIR/termux/recover_apps.py" >>"${AYCF_STATE_DIR:-$HOME/.local/share/aycf}/logs/app-recovery.log" 2>&1 </dev/null 6>&- &
 fi
 exec python termux/admin_hub.py

@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#090e1c">
+<title>Reconnecting · Admin Hub</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin:0; color:#f6f7ff; background:radial-gradient(ellipse at 50% 0,#1c1d3e,transparent 65%),#090e1c;
+    font:16px/1.5 system-ui,sans-serif; min-height:100vh; min-height:100svh; display:grid; place-items:center }
+  main { width:min(100%,27rem); min-width:0; padding:36px 24px; text-align:center }
+  .mark { width:78px; height:78px; margin:auto; background:#0b1020; border-radius:24px;
+    border:1px solid #44436a; display:grid; grid-template-columns:repeat(2,1fr); padding:16px; gap:5px }
+  .mark i { background:#a495ff; border-radius:5px }
+  .mark i:first-child { background:white }
+  h1 { font-size:clamp(1.55rem,7vw,2rem); letter-spacing:-.04em; line-height:1.16; margin:24px 0 12px }
+  p { color:#c0c9dc; margin:0 0 18px }
+  #status { color:#85e4d4; font-size:.91rem; margin:22px 0 14px }
+  #status::before { content:""; display:inline-block; width:8px; height:8px; background:currentColor;
+    border-radius:50%; margin-right:9px; box-shadow:0 0 0 4px #85e4d41a }
+  button { background:#b6aaff; color:#10122a; width:100%; min-height:48px; border:0; border-radius:14px;
+    font:inherit; font-weight:700; cursor:pointer }
+  button:disabled { opacity:.65 }
+  details { margin-top:24px; text-align:left; padding:0 16px; background:#131b2c;
+    border:1px solid #2e3750; border-radius:16px; font-size:.93rem }
+  summary { padding:15px 0; cursor:pointer; font-weight:650 }
+  code { display:block; padding:12px; border-radius:10px; background:#090e1c; overflow-wrap:anywhere; color:#dde4ff }
+  #copy { color:#c7bdff; background:transparent; margin:4px 0 }
+  strong { color:#f2f4ff }
+</style>
+</head>
+<body>
+<main>
+  <div class="mark" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
+  <h1>Reconnecting to<br>Admin Hub</h1>
+  <p>Keep this screen open. It will return to your page when the Hub responds.</p>
+  <div id="status" role="status">Checking this device…</div>
+  <button type="button" id="retry">Try again now</button>
+  <details>
+    <summary>Still waiting?</summary>
+    <p>In AYCF, open <strong>More → System status</strong> and tap <strong>Start Admin Hub</strong>. Your current scan can keep running.</p>
+    <p>If AYCF is also offline, open Termux and paste this command.</p>
+    <code id="command">cd ~/aycf-trip-planner &amp;&amp; bash termux/aycf hub</code>
+    <button type="button" id="copy">Copy command</button>
+  </details>
+</main>
+<script>
+  const statusLine = document.getElementById("status");
+  const retry = document.getElementById("retry");
+  const copy = document.getElementById("copy");
+  const delays = [2, 4, 8, 15, 30];
+  const lastRecovery = "admin-hub-last-reconnect";
+  let attempt = 0;
+  let timer;
+  let busy = false;
+
+  async function check() {
+    clearTimeout(timer);
+    if (busy || document.hidden) return;
+    busy = retry.disabled = true;
+    statusLine.textContent = "Checking this device…";
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 3000);
+    let ready = false;
+    let reason = "Hub is offline.";
+    try {
+      const response = await fetch("/health", {
+        cache:"no-store", redirect:"error", credentials:"omit", signal:controller.signal
+      });
+      reason = "Hub not verified.";
+      const data = response.ok && await response.json();
+      ready = data && data.ok === true && data.service === "aycf-admin";
+    } catch (_) {
+      // Android can pause Termux independently of Wi-Fi or mobile data.
+    } finally {
+      clearTimeout(timeout);
+      busy = retry.disabled = false;
+    }
+    if (document.hidden) return;
+    if (ready) {
+      statusLine.textContent = "Connected. Opening Admin Hub…";
+      // A healthy endpoint alone cannot guarantee that the original page loads.
+      // Space out navigations if the server drops out again during startup.
+      try {
+        const elapsed = Date.now() - Number(sessionStorage.getItem(lastRecovery));
+        if (elapsed >= 0 && elapsed < 10000) {
+          statusLine.textContent = "Hub is starting. Checking again shortly.";
+          timer = setTimeout(check, 10000 - elapsed);
+          return;
+        }
+        sessionStorage.setItem(lastRecovery, String(Date.now()));
+      } catch (_) {}
+      // Only GET navigations receive this page. Never resubmit a control.
+      if (location.pathname === "/static/admin-offline.html") location.replace("/");
+      else location.reload();
+      return;
+    }
+    const seconds = delays[Math.min(attempt++, delays.length - 1)];
+    statusLine.textContent = reason + " Retrying in " + seconds + "s.";
+    timer = setTimeout(check, seconds * 1000);
+  }
+  copy.onclick = async () => {
+    const command = document.getElementById("command");
+    try {
+      await navigator.clipboard.writeText(command.textContent);
+      copy.textContent = "Copied";
+    } catch (_) {
+      window.getSelection().selectAllChildren(command);
+      copy.textContent = "Press and hold to copy";
+    }
+  };
+  retry.onclick = check;
+  document.addEventListener("visibilitychange", check);
+  window.addEventListener("online", check);
+  window.addEventListener("pageshow", event => { if (event.persisted) check(); });
+  check();
+</script>
+</body>
+</html>

@@ -304,6 +304,14 @@ def create_web_app():
     return app
 
 
+def serve_web(app):
+    # Start monitoring only in the real server, never on import or in a scan.
+    from termux.ensure_admin import watch
+    if (CONFIG_PATH.parent / "env").is_file():
+        threading.Thread(target=watch, name="aycf-admin-watch", daemon=True).start()
+    app.run(host=os.environ.get("AYCF_BIND_HOST", "127.0.0.1"), port=int(os.environ.get("PORT", "8080")))
+
+
 def main():
     if len(sys.argv) != 2 or sys.argv[1] not in {"web", "morning", "pending", "fresh", "status", "repair", "browser", "verify-login"}:
         raise SystemExit("Usage: python termux/runtime.py web|morning|pending|fresh|status|repair|browser|verify-login")
@@ -320,8 +328,7 @@ def main():
     prepare_runtime()
     print(f"[AYCF] Local DB: {os.environ['AYCF_DB_PATH']}", flush=True)
     if command == "web":
-        app = create_web_app()
-        app.run(host=os.environ.get("AYCF_BIND_HOST", "127.0.0.1"), port=int(os.environ.get("PORT", "8080")))
+        serve_web(create_web_app())
     else:
         from termux import automated_morning
         force = os.environ.get("AYCF_FORCE_MORNING_SCAN", "false").lower() == "true" or os.environ.get("AYCF_WEB_PROCESS", "false").lower() == "true"

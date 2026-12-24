@@ -15,6 +15,14 @@
 
 <div id="scan-guidance" class="alert alert-warning" role="status" {% if not health.guidance %}hidden{% endif %}>{{ health.guidance }}</div>
 
+{% if local_login %}
+<form id="admin-hub" method="post" action="{{ url_for('system_health.start_hub') }}" class="surface p-3 mb-3 d-flex flex-wrap align-items-center justify-content-between gap-2">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <div><strong>Admin Hub</strong><div class="small muted">Open the Hub or bring it back online without interrupting a scan.</div></div>
+  <button class="btn btn-outline-light" type="submit">Start Admin Hub</button>
+</form>
+{% endif %}
+
 <details id="wizz-login" class="surface p-3 mb-4" style="scroll-margin-top:6rem" {% if health.login_recovery.manual %}open{% endif %}>
   <summary class="fw-bold">Wizz sign-in</summary>
   <p class="muted small mt-3 mb-1" id="login-summary"></p>
