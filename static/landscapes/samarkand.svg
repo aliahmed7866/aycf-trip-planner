@@ -1,0 +1,96 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400">
+<title>Turquoise domes and courtyard gardens of Samarkand, Uzbekistan</title>
+<defs>
+  <linearGradient id="sky" x1="0" y1=".7" x2="1" y2=".15">
+    <stop stop-color="#f7e9c8"/><stop offset=".4" stop-color="#f8e7bf"/>
+    <stop offset=".75" stop-color="#ffcb83"/><stop offset="1" stop-color="#da8261"/>
+  </linearGradient>
+  <linearGradient id="mist">
+    <stop stop-color="#fff0cf" stop-opacity=".9"/><stop offset=".56" stop-color="#fbeac5" stop-opacity="0"/>
+  </linearGradient>
+  <path id="cloud" d="M0 0Q10-4 22-4Q24-14 40-12C51-40 84-34 91-22Q108-25 113-15Q136-15 143-6Q159-7 180 0Z"/>
+  <path id="swifts" d="M0 0Q12 0 18 6Q23 1 34 2Q21 5 18 11Q10 4 0 0m36-16q8 0 12 4q6-6 13-6q-8 4-12 10q-4-4-13-8M70 5q8 0 12 3q3-5 12-6q-9 5-11 10q-3-4-13-7"/>
+  <g id="poplar"><path fill="#544331" d="M-1 3l1-70L2 3z"/><path d="M0-101Q-6-83-6-76Q-11-63-10-50Q-17-35-9-18Q2-4 9-20Q14-34 9-47Q11-59 6-70Q8-79 0-101"/><path d="M0-95l3 20l-2 12l4 12l-4 22l-2 15Q14-18 10-44L8-66L5-78z" opacity=".21" fill="#152f2a"/></g>
+  <g id="canopy">
+    <path d="M-4 0L-7-48L-29-73L-25-74L-6-55L-3-107L2-108L6-66L25-88L4-57L3-33L27-54L4-25L5 0Z" fill="#553f2e"/>
+    <path d="M-18-42Q-34-40-35-51Q-48-54-39-66Q-48-80-35-83Q-39-95-26-97Q-24-112-12-106Q-8-125 8-114Q24-118 25-102Q38-104 37-92Q54-86 44-70Q51-60 36-55Q39-39 21-42Q6-31-4-43Z"/>
+    <path d="M-36-54L-24-70L-17-70L-8-82L-6-75L5-87L5-80L25-94L20-85L34-83L45-71Q51-60 36-55Q39-39 21-42Q6-31-4-43L-18-42Q-34-40-36-54" fill="#153b33" opacity=".29"/>
+    <path d="M-29-82l4-9l7-1l0-7l8 1m1-2l4-8l11 1l-5 4l4 7" fill="#fff5be" opacity=".34"/>
+  </g>
+  <g id="sprig" fill="none" stroke="currentColor" stroke-width="2">
+    <path d="M0 0Q-4-20-22-44M-8-24L-9-40M-4-15L-21-25"/>
+    <path fill="currentColor" d="M-17-37Q-27-35-33-45Q-21-45-17-37M-9-39Q-13-47-4-52Q-2-45-9-39M-20-24Q-28-23-33-31Q-23-32-20-24M-7-17Q-1-32 5-32Q6-22-7-17M0-5Q-7-13-18-12Q-15-5 0-5"/>
+  </g>
+  <linearGradient id="tiles"><stop stop-color="#79c9bd"/><stop offset=".45" stop-color="#318e99"/><stop offset="1" stop-color="#14506c"/></linearGradient>
+  <pattern id="diamond" width="18" height="18" patternUnits="userSpaceOnUse">
+    <rect width="18" height="18" fill="#16546a"/><path fill="#e6bd6b" d="M0 9L9 0L18 9L9 18ZM3 9L9 15L15 9L9 3Z" fill-rule="evenodd"/>
+    <path d="M9 3L10 8L15 9L10 10L9 15L8 10L3 9L8 8Z" fill="#88c4ba"/>
+  </pattern>
+  <pattern id="brick" width="24" height="12" patternUnits="userSpaceOnUse">
+    <path d="M0 0H24M0 6H24M0 0v6M12 6v6" fill="none" stroke="#b16944" opacity=".4" stroke-width="1"/>
+  </pattern>
+  <g id="dome">
+    <path d="M-49 3C-84-52-18-68 0-85C24-64 81-50 49 3Z" fill="url(#tiles)"/>
+    <path d="M-49 0Q-73-50 0-83Q-61-50-40 0M-33 0Q-55-58 0-83Q-40-53-25 0M-15 0Q-25-55 0-83Q-16-55-9 0M2 0L0-83L7 0" fill="#b0d6b5" opacity=".68"/>
+    <path d="M10 0Q23-58 0-82Q28-56 17 0M23 0Q41-54 0-82Q51-55 31 0M37 0Q62-51 0-82Q69-53 44 0" fill="#194665" opacity=".7"/>
+    <path d="M0-107V-80" stroke="#96552f" stroke-width="2"/><path d="M0-88L-4-93L0-100L4-93Z" fill="#b07729"/>
+    <path d="M-52-2H52V66H-52Z" fill="#9a5d40"/><path d="M-55-4H55V15H-55Z" fill="url(#diamond)" stroke="#fdd183" stroke-width="2"/>
+    <path d="M-52 17H24V65H-52Z" fill="#ebaf68"/>
+    <path d="M-42 52V31l6-7l6 7v21M-17 52V31l6-7l6 7v21M8 52V31l6-7l6 7v21M33 52V31l6-7l6 7v21" fill="#13495d"/>
+  </g>
+  <g id="tower">
+    <path d="M-18 0L-11-168H11L18 0Z" fill="#dc955b"/><path d="M-13 0L-9-166H-3V0Z" fill="#ffd186"/>
+    <path d="M6-168L8 0H18L11-168Z" fill="#884f3e"/>
+    <path d="M-15-52h30v23h-30zM-14-117h28v16h-28zM-12-154h24v16h-24z" fill="url(#diamond)"/>
+    <path d="M-13-160L-18-174V-195L0-209L18-195V-174L13-160Z" fill="#e0a15b"/>
+    <path d="M-21-194L-14-207L-2-214L0-226L3-214L14-207L21-194ZM-19-174H19V-168H-19Z" fill="url(#tiles)"/>
+    <path d="M-13-178v-10m9 10v-10m9 10v-10m9 10v-10" stroke="#233f4b" stroke-width="4"/>
+  </g>
+  <g id="alcove"><path fill="#f9c882" d="M-19 0V-65H19V0Z"/><path fill="#793e32" d="M-14 0V-37Q-14-48 0-56Q14-48 14-37V0Z"/><path fill="#3c4240" d="M-10 0V-24Q-10-35 0-42Q10-35 10-24V0Z"/></g>
+</defs>
+<path fill="url(#sky)" d="M0 0h1200v400H0z"/>
+<circle cx="613" cy="162" r="72" fill="#fcf2bc"/>
+<g fill="#fff0c4" opacity=".8">
+<use href="#cloud" transform="translate(368 80) scale(1.6 .55)"/><use href="#cloud" transform="translate(682 124) scale(1)"/><use href="#cloud" transform="translate(968 101) scale(1.3 .82)"/>
+<path d="M534 136H675L558 143ZM793 76H912L848 80Z"/></g>
+<use href="#swifts" transform="translate(495 142) scale(0.79)" fill="#784634"/><use href="#swifts" transform="translate(928 85) scale(0.54)" fill="#56392c"/>
+<path fill="#e2a16e" d="M0 212L184 164L271 203L314 184L426 195L514 174L566 182L622 170L692 196L765 158L874 191L991 147L1200 161V300H0Z"/>
+<path fill="#bd7951" d="M0 216Q270 155 456 220L660 195L801 229L1200 170V297H0Z"/>
+<use href="#dome" transform="translate(506 246) scale(0.44)"/><use href="#tower" transform="translate(595 261) scale(0.55)"/>
+<path d="M0 257H1200V367H0Z" fill="#be7a48"/>
+<path d="M0 115H667V325H0Z" fill="url(#mist)"/>
+<use href="#dome" transform="translate(685 224) scale(0.8)"/><use href="#tower" transform="translate(1047 273) scale(1.13)"/>
+<use href="#dome" transform="translate(817 196) scale(1.24)"/>
+<path d="M576 284V232H905V208H1072V287H576Z" fill="#d88b4b"/>
+<path d="M576 284V232H905V208H1072V287H576Z" fill="url(#brick)"/>
+<path d="M570 232H908V245H570Z" fill="url(#diamond)"/>
+<use href="#tower" transform="translate(731 285) scale(0.95)"/>
+<use href="#alcove" transform="translate(624 284) scale(0.82)"/>
+<use href="#alcove" transform="translate(659 284) scale(0.82)"/>
+<use href="#alcove" transform="translate(694 284) scale(0.82)"/>
+<use href="#alcove" transform="translate(768 284) scale(0.82)"/>
+<use href="#alcove" transform="translate(803 284) scale(0.82)"/>
+<use href="#alcove" transform="translate(838 284) scale(0.82)"/>
+<use href="#alcove" transform="translate(1001 284) scale(0.82)"/>
+<use href="#alcove" transform="translate(1036 284) scale(0.82)"/>
+<path d="M854 282V148L991 164V285Z" fill="#83422d"/>
+<path d="M853 146H972V287H853Z" fill="url(#diamond)" stroke="#ffd789" stroke-width="4"/>
+<path fill="#59a29f" stroke="#fde19c" stroke-width="3" d="M863 285V157H962V285Z"/>
+<path fill="#185269" stroke="#e3b566" stroke-width="4" d="M871 286V218Q871 189 912 168Q953 189 953 218V286Z"/>
+<path fill="#0f3546" d="M879 286V227Q879 202 912 181Q945 202 945 227V286Z"/>
+<path d="M892 285V236Q892 222 912 207Q932 222 932 236V285Z" fill="url(#diamond)"/>
+<path fill="#d08a4c" d="M899 285V243Q899 232 912 223Q925 232 925 243V285Z"/>
+<path d="M902 285V247Q902 237 912 230Q922 237 922 247V285Z" fill="#1e3139"/>
+<path d="M402 291H1200V400H0V320Z" fill="#eab363"/>
+<path d="M875 280H948L969 298H850Z" fill="#f3c57d"/>
+<path fill="#a65e40" d="M863 287H956V290H863ZM851 294H970V297H851ZM913 303H937L1130 340H1029Z"/>
+<path d="M345 279L880 278L492 336L670 400H0Z" fill="#777734"/>
+<path d="M0 298L614 285L371 342L709 400H0Z" fill="#355636"/>
+<path fill="#fae0a9" d="M914 293L723 324L829 400H743L667 325Z"/>
+<g><use href="#poplar" transform="translate(399 288) scale(0.91)" fill="#657536"/><use href="#poplar" transform="translate(574 284) scale(1.1)" fill="#29523f"/><use href="#poplar" transform="translate(601 288) scale(0.95)" fill="#657536"/><use href="#poplar" transform="translate(717 293) scale(0.53)" fill="#29523f"/><use href="#poplar" transform="translate(778 289) scale(0.57)" fill="#657536"/><use href="#poplar" transform="translate(1022 289) scale(0.86)" fill="#29523f"/><use href="#poplar" transform="translate(1096 283) scale(1.7)" fill="#657536"/><use href="#poplar" transform="translate(1080 281) scale(1.5)" fill="#29523f"/><use href="#poplar" transform="translate(1148 290) scale(2.4)" fill="#657536"/><use href="#poplar" transform="translate(1175 287) scale(2.6)" fill="#29523f"/>
+<use href="#canopy" transform="translate(18 333) scale(2.6)" fill="#254b38"/><use href="#canopy" transform="translate(175 314) scale(1.15)" fill="#526c37"/><use href="#canopy" transform="translate(316 317) scale(0.83)" fill="#a68b36"/><use href="#canopy" transform="translate(449 302) scale(0.79)" fill="#254b38"/><use href="#canopy" transform="translate(523 309) scale(0.72)" fill="#526c37"/><use href="#canopy" transform="translate(623 291) scale(0.39)" fill="#a68b36"/><use href="#canopy" transform="translate(803 287) scale(0.28)" fill="#254b38"/><use href="#canopy" transform="translate(987 295) scale(0.38)" fill="#526c37"/><use href="#canopy" transform="translate(1096 319) scale(0.87)" fill="#a68b36"/><use href="#canopy" transform="translate(1167 326) scale(1.1)" fill="#254b38"/></g>
+<path fill="#1a3d34" d="M0 200Q138 273 129 299Q280 280 374 359Q474 322 650 400H0ZM1200 253Q1144 230 1046 302Q981 301 928 365L822 400H1200Z"/>
+<path fill="#122f2f" d="M1200 211Q1126 249 1117 329L988 400H1200ZM0 247Q168 330 344 400H0Z"/>
+<g color="#bd993e"><use href="#sprig" transform="translate(46 345) scale(1.4)"/><use href="#sprig" transform="translate(240 362) scale(1.4)"/><use href="#sprig" transform="translate(360 379) scale(1.4)"/><use href="#sprig" transform="translate(1014 345) scale(1.4)"/><use href="#sprig" transform="translate(1112 362) scale(1.4)"/><use href="#sprig" transform="translate(1178 379) scale(1.4)"/></g>
+<g fill="#c94d2d"><circle cx="104" cy="307" r="4"/><circle cx="152" cy="326" r="5"/><circle cx="189" cy="345" r="6"/><circle cx="219" cy="364" r="7"/><circle cx="221" cy="323" r="8"/><circle cx="274" cy="342" r="4"/><circle cx="343" cy="361" r="5"/><circle cx="371" cy="320" r="6"/><circle cx="413" cy="339" r="7"/><circle cx="1071" cy="358" r="8"/><circle cx="1114" cy="317" r="4"/><circle cx="1180" cy="336" r="5"/></g>
+</svg>

@@ -1,30 +1,50 @@
-/* Shared navigation: four everyday destinations, with utilities under More. */
-.topbar { background: #0c111bf5; border-bottom-color: #293141; backdrop-filter: blur(20px); }
-.topbar-inner { min-height: 78px; padding-block: 12px; }
-.brand { gap: 10px; }
-.brand-mark { width: 37px; height: 37px; border-radius: 11px; background: #b39aed; color: #171026; box-shadow: none; font-size: .61rem; }
-.brand-copy > span { font-size: .87rem; font-weight: 650; letter-spacing: -.02em; }
-.brand-copy small { font-size: .55rem; letter-spacing: .09em; color: #99a7bc; }
-.nav-pillbar { flex-wrap: nowrap; background: none; border: 0; padding: 0; gap: 4px; }
-.nav-pillbar a, .nav-overflow > summary { display: flex; align-items: center; min-height: 44px; padding: 10px 16px; color: #b1bdd0; font-size: .8rem; font-weight: 600; }
-.nav-pillbar a.active { background: #2d2540; color: #e8ddff; box-shadow: none; }
-.nav-overflow { position: relative; }
-.nav-overflow > summary { cursor: pointer; list-style: none; border-radius: 11px; gap: 12px; }
-.nav-overflow > summary::-webkit-details-marker { display: none; }
-.nav-overflow > summary.active, .nav-overflow[open] > summary { background: #2d2540; color: #e8ddff; }
-.nav-overflow-menu { position: absolute; right: 0; top: calc(100% + 12px); width: 260px; padding: 8px; background: #151e2d; border: 1px solid #3a475e; border-radius: 14px; box-shadow: 0 16px 40px #0005; }
-.nav-overflow-menu a { padding: 13px 14px; }
-[data-install-aycf] { display: block; width: 100%; min-height: 48px; text-align: left; padding: 13px 14px; border: 0; border-top: 1px solid #354157; margin-top: 5px; background: transparent; color: #cdb8fa; font: inherit; font-size: .8rem; cursor: pointer; border-radius: 0 0 8px 8px; }
-[data-install-aycf]:hover { background: #2d2540; }
-[data-install-aycf][hidden] { display: none; }
-.nav-more-menu { background: #151e2d; }
-@media (max-width: 1023.98px) {
-  .topbar-inner { min-height: 62px; padding-block: 10px; }
-  .bottom-nav { background: #131b29f7; border-color: #3b4558; gap: 2px; border-radius: 17px; }
-  .bottom-nav .active, .nav-more[open] > summary { background: #352a4c; color: #e7dcff; box-shadow: none; }
-  .bottom-nav a, .nav-more summary { font-weight: 600; }
-  .bottom-nav > a { white-space: normal; line-height: 1.2; }
+.topbar { position: sticky; top: 0; z-index: 1030; background: var(--panel); border-bottom: 1px solid var(--line); }
+.topbar-inner, .brand, .topbar-tools, .nav-pillbar { display: flex; align-items: center; }
+.topbar-inner { min-height: 74px; justify-content: space-between; gap: 10px; padding-block: env(safe-area-inset-top) 0; }
+.brand { gap: 11px; color: var(--text); font: 700 1.43rem/1.08 var(--display); letter-spacing: -.04em; }
+.brand:hover { color: var(--accent); }
+.topbar-tools { gap: 18px; }
+.icon-button { display: grid; place-items: center; border: 1px solid var(--line); background: var(--panel-2); border-radius: 50%; width: 44px; height: 44px; color: var(--accent-2); }
+.icon-button:hover { background: var(--tint); }
+.mobile-bookmark, #theme-button[aria-pressed=false] svg:last-child, #theme-button[aria-pressed=true] svg:first-child { display: none; }
+.nav-pillbar { gap: 3px; }
+.nav-pillbar a, .nav-overflow > summary, .nav-more-menu a, [data-install-aycf] {
+  display: flex; align-items: center; min-height: 44px; padding: 10px 16px; color: var(--muted); font-size: .9rem; font-weight: 700; border-radius: 12px;
 }
-@media (max-width: 767.98px) {
-  .brand-copy small { display: block; }
+.nav-overflow { position: relative; }
+.nav-overflow > summary, .nav-more > summary { list-style: none; cursor: pointer; gap: 8px; }
+.nav-overflow > summary::-webkit-details-marker, .nav-more > summary::-webkit-details-marker { display: none; }
+.nav-pillbar .active, .bottom-nav .active, [data-nav-menu][open] > summary { background: var(--tint); color: var(--accent-2); }
+.nav-pillbar a:hover, .nav-more-menu a:hover, [data-nav-menu] > summary:hover, [data-install-aycf]:hover { background: var(--panel-3); color: var(--accent); }
+.nav-overflow-menu, .nav-more-menu {
+  width: min(300px,100vw - 24px); padding: 8px; background: var(--panel); border: 1px solid var(--line);
+  border-radius: 16px; box-shadow: 0 10px 38px #121d1829; overflow-y: auto; max-height: calc(100dvh - 115px);
+}
+.nav-overflow-menu { position: absolute; right: 0; top: calc(100% + 12px); }
+[data-install-aycf] { width: 100%; border: 0; border-top: 1px solid var(--line); margin-top: 5px; background: transparent; color: var(--accent); cursor: pointer; border-radius: 0 0 8px 8px; }
+.bottom-nav { display: none; }
+@media (max-width: 1023.98px) {
+  .desktop-nav { display: none; }
+  .topbar-inner { min-height: 62px; }
+  .topbar-tools { gap: 6px; }
+  .brand { font-size: 1.22rem; gap: 8px; }
+  .brand img { width: 34px; height: 34px; }
+  .mobile-bookmark { display: grid; border: 0; background: transparent; }
+  .bottom-nav {
+    display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0,1fr); gap: 2px;
+    position: fixed; z-index: 1040; left: 0; right: 0; bottom: 0;
+    padding: 7px max(6px,env(safe-area-inset-right)) calc(7px + env(safe-area-inset-bottom)) max(6px,env(safe-area-inset-left));
+    background: var(--panel); border-top: 1px solid var(--line); box-shadow: 0 -4px 16px #20190709;
+  }
+  .bottom-nav > a, .nav-more > summary {
+    display: flex; flex-direction: column-reverse; align-items: center; justify-content: center; gap: 5px;
+    min-height: 53px; height: 100%; border-radius: 13px; text-align: center; line-height: 1.15;
+    font-size: clamp(.64rem,2.9vw,.82rem); font-weight: 700; color: var(--muted);
+  }
+  .nav-more-menu { position: fixed; right: 10px; bottom: calc(76px + env(safe-area-inset-bottom)); }
+  main { padding-bottom: calc(102px + env(safe-area-inset-bottom)); }
+}
+@media (max-width: 355px) {
+  .brand { font-size: 1.1rem; }
+  .topbar-tools { gap: 0; }
 }

@@ -8,7 +8,9 @@
 </style>
 {% endblock %}
 {% block content %}
-<section class="page-header d-block"><div><div class="eyebrow mb-2">Availability alerts</div><h1 class="hero-title mb-3" style="max-width:760px">Watch a single AYCF leg.</h1><p class="hero-subtitle mb-0">Track a route for one date, a range, or indefinitely. Any-date watches stay enabled until you pause or delete them and alert when the route appears on any scanned AYCF date.</p></div></section>
+{% from "_illustrations.html" import postcard %}
+{{ postcard('lucerne', 'Flight watches', 'Availability alerts') }}
+<p class="hero-subtitle mb-4">Track a route for one date, a range, or indefinitely. Any-date watches stay enabled until you pause or delete them and alert when the route appears on any scanned AYCF date.</p>
 <div class="watch-actions"><form method="post" action="{{ url_for('watches.test_notification') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-outline-light" type="submit">🔔 Test notification</button></form><form method="post" action="{{ url_for('watches.check_now') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-outline-light" type="submit">↻ Check now</button></form></div>
 
 <div class="row g-3 mb-4">

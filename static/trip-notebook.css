@@ -10,5 +10,5 @@
 .compare-trips td, .compare-trips th { min-width: 150px; max-width: 300px; white-space: normal; }
 @media (max-width: 800px) { .saved-trip-grid { grid-template-columns: minmax(0,1fr); } }
 
-.compare-trips th:first-child {position:sticky; left:0; background:#101725; z-index:1;}
-.table-responsive:focus-visible {outline:2px solid #c4b5fd; outline-offset:4px;}
+.compare-trips th:first-child {position:sticky; left:0; background:var(--panel); z-index:1;}
+.table-responsive:focus-visible {outline:2px solid var(--focus-ring); outline-offset:4px;}

@@ -1,13 +1,12 @@
 {% extends "base.html" %}
 {% block title %}Flights · AYCF Flight OS{% endblock %}
 {% block content %}
-<section class="pt-2 pt-md-3 mb-4">
-  <div class="eyebrow mb-2">Cached inventory</div>
-  <div class="d-flex flex-wrap justify-content-between align-items-end gap-3">
-    <div><h1 class="h2 route mb-2">Found flights</h1><div class="muted">Last known AYCF availability, refreshed as each route is checked.</div></div>
-    <a class="btn btn-outline-light" href="{{ url_for('index') }}">← Planner</a>
-  </div>
-</section>
+{% from "_illustrations.html" import postcard %}
+{{ postcard('warsaw', 'Found flights', 'Saved scan') }}
+<div class="d-flex justify-content-between align-items-center gap-2 flex-wrap mb-3">
+  <div class="muted">Last known AYCF availability, refreshed as each route is checked.</div>
+  <a class="btn btn-outline-light" href="{{ url_for('index') }}">← Planner</a>
+</div>
 
 {% if scope_ctx.run and scope_ctx.run.departure_end %}
 <p class="small muted mb-3">This scan’s departure window ends on <strong><time datetime="{{ scope_ctx.run.departure_end[:10] }}">{{ scope_ctx.run.departure_end[:10] }}</time></strong>. Later dates are outside this scan’s live search window.</p>

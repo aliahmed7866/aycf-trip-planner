@@ -1,1 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512"><rect width="512" height="512" rx="108" fill="#5135c8"/><text x="256" y="290" text-anchor="middle" fill="white" font-family="system-ui,sans-serif" font-size="150" font-weight="800">AY</text><path d="m80 325 352-95-117 120-45 70-35-65z" fill="#70ddff"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
+  <title>AYCF</title>
+  <rect width="512" height="512" rx="112" fill="#123e35"/>
+  <circle cx="286" cy="199" r="92" fill="#f8a74d"/>
+  <path fill="#fff0cb" d="M52 331L190 119L257 222L307 161L447 331H368L306 229L250 298L190 209L109 331Z"/>
+  <path fill="#8bb695" d="M60 354Q184 292 270 322L231 351Q282 320 343 319Q410 319 452 353Q335 340 216 409Q205 379 282 340Q188 336 60 354Z"/>
+  <path fill="#fff0cb" d="M328 139L353 129L351 90L359 85L374 120L410 104Q427 99 419 111L382 135L381 172L373 178L362 144L337 152L333 167L327 168L326 151L313 137L318 134Z"/>
+</svg>
