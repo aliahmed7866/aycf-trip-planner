@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 manual=false
-[ "${1:-}" != "--restart" ] || manual=true
+case "${1:-}" in --restart|--hub-update) manual=true ;; esac
 requested_port="${PORT:-}"
 requested_ref="${AYCF_DEPLOY_REF:-}"
 ENV_FILE="${AYCF_CONFIG_DIR:-$HOME/.config/aycf}/env"
@@ -63,12 +63,19 @@ services_healthy() {
 }
 
 # The lock belongs to this open file description, shared with the short Python
-# helper. It is released by the OS even if Android kills the updater. Close fd 9
-# in persistent web/admin children so they cannot retain the deployment lock.
+# helper. Close both descriptors in persistent web/admin children.
+# A detached Hub update already owns the phone-wide gate. Scheduled and
+# command-line runs acquire it here, before the first Git operation.
+if [ "${AYCF_HUB_UPDATE_TARGET:-}" != aycf ]; then
+  mkdir -p "$HOME/.local/state/termux-apps"
+  exec 8>>"$HOME/.local/state/termux-apps/change.lock"
+fi
 exec 9>"$LOCK_FILE"
 if ! python - <<'PYLOCK'
-import fcntl
+import fcntl, os
 try:
+    if os.environ.get("AYCF_HUB_UPDATE_TARGET") != "aycf":
+        fcntl.flock(8, fcntl.LOCK_EX | fcntl.LOCK_NB)
     fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
 except BlockingIOError:
     raise SystemExit(1)
@@ -78,6 +85,7 @@ then
   [ -z "${AYCF_DEPLOY_RESULT:-}" ] || write_result "$AYCF_DEPLOY_RESULT" "deferred busy"
   exit 0
 fi
+unset AYCF_HUB_UPDATE_TARGET
 export AYCF_APP_DIR="$APP_DIR" AYCF_STATE_DIR="$STATE_DIR"
 
 cd "$APP_DIR"
@@ -114,7 +122,7 @@ start_web() {
     return
   fi
   printf "\n[AYCF startup] %s\n" "$(date -u +%FT%TZ)" >> "$LOG_DIR/web.log"
-  nohup bash "$APP_DIR/termux/run-web.sh" >> "$LOG_DIR/web.log" 2>&1 < /dev/null 9>&- &
+  nohup bash "$APP_DIR/termux/run-web.sh" >> "$LOG_DIR/web.log" 2>&1 < /dev/null 8>&- 9>&- &
 }
 start_admin() {
   [ -f "$APP_DIR/termux/run-admin.sh" ] || return 0
@@ -123,14 +131,14 @@ start_admin() {
     return
   fi
   printf "\n[AYCF startup] %s\n" "$(date -u +%FT%TZ)" >> "$LOG_DIR/admin.log"
-  nohup bash "$APP_DIR/termux/run-admin.sh" >> "$LOG_DIR/admin.log" 2>&1 < /dev/null 9>&- &
+  nohup bash "$APP_DIR/termux/run-admin.sh" >> "$LOG_DIR/admin.log" 2>&1 < /dev/null 8>&- 9>&- &
 }
 wait_healthy() {
   log "Waiting up to ${AYCF_STARTUP_TIMEOUT:-120}s for the local apps to start..."
   python "$APP_DIR/termux/service_health.py" --wait | tee "$STATE_DIR/startup-status.txt"
 }
 
-if [ "$TARGET" = "$CURRENT" ] && [ ! -e "$PENDING" ] && ! "$manual"; then
+if [ "$TARGET" = "$CURRENT" ] && [ ! -e "$PENDING" ] && [ "${1:-}" != --restart ]; then
   stage=configuration
   reconcile_admin
   if python termux/service_health.py admin --missing && ! python termux/checkout_processes.py "$APP_DIR" --running admin; then
@@ -150,6 +158,24 @@ fi
 if ! git merge-base --is-ancestor "$CURRENT" "$TARGET"; then
   status "blocked non-fast-forward target=$TARGET current=$CURRENT"
   exit 1
+fi
+
+# A manual restart of an unchanged checkout, shared dependencies, and a
+# pending interrupted install can require both processes to be replaced.
+restart_admin=true
+restart_web=true
+if [ "$TARGET" != "$CURRENT" ] && [ ! -e "$PENDING" ]; then
+  changed="$(git diff --no-renames --name-only "$CURRENT" "$TARGET")"
+  restart_admin=false
+  restart_web=false
+  while IFS= read -r file; do
+    case "$file" in
+      termux/admin_hub.py|termux/hub_*.py|termux/auto-deploy.sh|termux/apps.json.example|termux/static/*|termux/templates/*|termux/run-admin.sh|termux/port_contract.py|termux/ensure_admin.py|termux/repair-apps.py) restart_admin=true ;;
+      watch_app.py|templates/*|static/*|termux/run-web.sh) restart_web=true ;;
+      tests/*|docs/*|*.md|.github/*) ;;
+      *) restart_admin=true; restart_web=true ;;
+    esac
+  done <<< "$changed"
 fi
 
 # Write before the merge so a killed updater or failed install can resume.
@@ -193,14 +219,27 @@ stage=configuration
 reconcile_admin
 bash ./termux/schedule-morning.sh >/dev/null 2>&1 || true
 bash ./termux/schedule-deploy.sh >/dev/null 2>&1 || true
+restart_one() {
+  local kind="$1"
+  if [ -n "${PREFIX:-}" ] && [ -f "$APP_DIR/termux/hub_services.py" ]; then
+    python "$APP_DIR/termux/hub_services.py" stop-for-update "$kind"
+  fi
+  python "$APP_DIR/termux/checkout_processes.py" "$APP_DIR" "$kind"
+  "start_$kind"
+}
 stage=restart
-if [ -n "${PREFIX:-}" ] && [ -f "$APP_DIR/termux/hub_services.py" ]; then
-  python "$APP_DIR/termux/hub_services.py" stop-for-update
+# Avoid taking both services offline. If the new Hub fails, the planner stays up.
+if "$restart_admin"; then
+  restart_one admin
+elif python termux/service_health.py admin --missing && ! python termux/checkout_processes.py "$APP_DIR" --running admin; then
+  start_admin
 fi
-python "$APP_DIR/termux/checkout_processes.py" "$APP_DIR" web admin
-# Preserve the control panel even if the planner fails to start.
-start_admin
-start_web
+if "$restart_web" && [ ! -e "$STATE_DIR/planner.down" ]; then
+  python "$APP_DIR/termux/service_health.py" admin --wait
+  restart_one web
+elif ! services_healthy web && ! python termux/checkout_processes.py "$APP_DIR" --running web; then
+  start_web
+fi
 if wait_healthy; then
   rm -f "$PENDING"
   status "healthy $TARGET $(date -u +%FT%TZ)"

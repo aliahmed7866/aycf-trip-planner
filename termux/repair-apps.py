@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Repair installed Hub apps and dedicate ports without discarding local edits."""
 import argparse
-from contextlib import ExitStack
 import fcntl
 import json
 import os
@@ -45,11 +44,9 @@ def main():
     from termux import hub_services
     failed = []
     # Use the same locks as panel controls and detached Hub updates.
-    with ExitStack() as stack:
-        deploy_lock = stack.enter_context((hub.STATE_DIR / 'deploy.flock').open('a'))
-        fcntl.flock(deploy_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        for row in sorted(rows, key=lambda r: r['id']):
-            stack.enter_context(hub.runtime_action(row['id']))
+    with hub.runtime_actions(row['id'] for row in rows):
+        for row in rows:
+            hub.verify_owner(row)
         snapshots = {row['id']: hub._off_file(row).exists() for row in rows}
         hub_services.install()
         updated = []

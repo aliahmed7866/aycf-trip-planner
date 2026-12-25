@@ -130,9 +130,9 @@
         "bash",
         "$APP_ROOT/termux/install-places.sh"
       ],
-      "port": 8084,
-      "health_url": "http://127.0.0.1:8084/health",
-      "open_url": "http://127.0.0.1:8084",
+      "port": 8094,
+      "health_url": "http://127.0.0.1:8094/health",
+      "open_url": "http://127.0.0.1:8094",
       "working_dir": "~/Places",
       "update_branch": "main",
       "update_command": [
