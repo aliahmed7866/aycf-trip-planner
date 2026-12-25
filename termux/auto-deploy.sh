@@ -103,6 +103,14 @@ if [ -n "$(git -c core.fileMode=false status --porcelain --untracked-files=no)" 
   exit 0
 fi
 
+# Termux:API executes the registered paths directly. A manual Hub check runs
+# through bash and can repair an older checkout even if Git is already current.
+for entry in termux/auto-deploy.sh termux/morning-gate.sh; do
+  if [ -f "$entry" ] && [ ! -L "$entry" ] && [ ! -x "$entry" ]; then
+    chmod u+x "$entry"
+  fi
+done
+
 if pgrep -f 'termux/runtime.py morning' >/dev/null 2>&1 || pgrep -f 'termux/automated_morning.py' >/dev/null 2>&1; then
   log "Morning scan is active; deployment deferred."
   status "deferred scan-active $(date -u +%FT%TZ)"
@@ -170,8 +178,10 @@ if [ "$TARGET" != "$CURRENT" ] && [ ! -e "$PENDING" ]; then
   restart_web=false
   while IFS= read -r file; do
     case "$file" in
-      termux/admin_hub.py|termux/hub_*.py|termux/auto-deploy.sh|termux/apps.json.example|termux/static/*|termux/templates/*|termux/run-admin.sh|termux/port_contract.py|termux/ensure_admin.py|termux/repair-apps.py) restart_admin=true ;;
+      termux/admin_hub.py|termux/hub_*.py|termux/apps.json.example|termux/static/*|termux/templates/*|termux/run-admin.sh|termux/port_contract.py|termux/ensure_admin.py|termux/repair-apps.py) restart_admin=true ;;
       watch_app.py|templates/*|static/*|termux/run-web.sh) restart_web=true ;;
+      # These are read afresh at the next scheduled wake.
+      termux/auto-deploy.sh|termux/morning-gate.sh|termux/schedule-deploy.sh|termux/schedule-morning.sh) ;;
       tests/*|docs/*|*.md|.github/*) ;;
       *) restart_admin=true; restart_web=true ;;
     esac
