@@ -54,7 +54,7 @@
   {% include 'hub_cards.html' %}
   </div>
   <p id="no-apps" class="empty" hidden>{{ 'No apps match your search.' if section == 'home' else 'No apps match this filter. Try All apps or a different search.' }}</p>
-  {% if section == 'manage' %}<section class="bulk-actions"><div><h2>Restart running apps</h2><p class="muted">Stopped apps stay stopped. Apps currently updating are skipped.</p></div><form method="post" action="{{ url_for('restart_all') }}" data-operation="Requesting app restarts…"><input type="hidden" name="csrf_token" value="{{ csrf }}"><button class="secondary">Restart running apps</button></form></section>{% endif %}
+  {% if section == 'manage' %}<section class="bulk-actions"><div><h2>Restart running apps</h2><p class="muted">Stopped apps stay stopped. Wait for any current update to finish.</p></div><form method="post" action="{{ url_for('restart_all') }}" data-operation="Requesting app restarts…"><input type="hidden" name="csrf_token" value="{{ csrf }}"><button id="restart-running" class="secondary" {% if apps and apps[0].busy_app %}disabled{% endif %}>Restart running apps</button></form></section>{% endif %}
   {% if section == 'manage' %}<noscript><p class="notice">Reload this page to check the latest app and update status.</p></noscript>{% endif %}
   <footer class="page-footer"><span>PERSONAL HUB</span><span>Your tools, on your device.</span></footer>
 </main>

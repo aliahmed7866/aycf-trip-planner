@@ -204,7 +204,19 @@ def test_hub_controls_stay_readable_during_updates_and_status_failure(tmp_path, 
             for name in ('Start', 'Stop', 'Restart', 'Updating…', 'Run morning scan'):
                 playwright.expect(cards.nth(0).get_by_role('button', name=name, exact=True)).to_be_disabled()
             playwright.expect(cards.nth(1).locator('.badge').get_by_text('Status unavailable', exact=True)).to_be_visible()
-            playwright.expect(cards.nth(1).get_by_role('button', name='Start', exact=True)).to_be_enabled()
+            start = cards.nth(1).get_by_role('button', name='Start', exact=True)
+            waiting = cards.nth(1).get_by_text('Controls will return when AYCF Trip Planner finishes updating.')
+            playwright.expect(waiting).to_be_visible()
+            playwright.expect(start).to_be_disabled()
+            playwright.expect(page.locator('#restart-running')).to_be_disabled()
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            # The other app can be started as soon as the update ends, even
+            # when its own status check still times out.
+            apps[0]['update_status'] = {'state': 'success', 'message': 'Update installed.'}
+            page.locator('#refresh-status').click()
+            playwright.expect(start).to_be_enabled()
+            playwright.expect(page.locator('#restart-running')).to_be_enabled()
+            playwright.expect(waiting).to_have_count(0)
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
             artifact_dir = os.environ.get('BROWSER_ARTIFACT_DIR')
             if artifact_dir:

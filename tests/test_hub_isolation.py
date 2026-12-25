@@ -170,3 +170,30 @@ def test_nine_app_refresh_and_power_are_scoped_to_the_selected_service(home, mon
     monkeypatch.setattr(subprocess, 'run', Mock(return_value=subprocess.CompletedProcess([], 1, '', 'no runsv')))
     with pytest.raises(RuntimeError, match='no runsv'):
         hub.supervisor_status('app3')
+
+
+def test_next_app_can_start_immediately_when_success_is_visible(home, monkeypatch):
+    from termux import hub_update
+    monkeypatch.setitem(sys.modules, 'admin_hub', hub)
+    monkeypatch.setattr(hub_update, 'update', lambda *args: ('success', 'done'))
+    original = hub_update.save
+    events = []
+
+    def save(path, state, message):
+        original(path, state, message)
+        if state == 'success':
+            # Make the request before handler return or Python shutdown.
+            with hub.runtime_action('expenses'):
+                events.append('next app')
+            with pytest.raises(RuntimeError, match='already running'):
+                with hub.runtime_action('notes'):
+                    pytest.fail('Receipt is still being published')
+
+    monkeypatch.setattr(hub_update, 'save', save)
+    with hub.runtime_action('notes', update=True) as descriptors:
+        fds = [os.dup(fd) for fd in descriptors]
+    monkeypatch.setattr(sys, 'argv', ['hub_update.py', 'notes', *map(str, fds)])
+    hub_update.main()
+    assert events == ['next app']
+    with hub.runtime_action('notes'):
+        assert hub.update_status('notes')['state'] == 'success'

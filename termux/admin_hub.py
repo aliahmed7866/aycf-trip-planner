@@ -959,7 +959,7 @@ def start_update(target: dict) -> None:
     with runtime_action(target['id'], update=True) as descriptors:
         path.write_text(json.dumps({"state":"queued","message":"Update queued…","updated_at":int(time.time())}))
         with open(path.with_suffix('.log'),'w') as log:
-            subprocess.Popen([sys.executable,str(APP_ROOT/'termux/hub_update.py'),target['id'],str(descriptors[0])],
+            subprocess.Popen([sys.executable,str(APP_ROOT/'termux/hub_update.py'),target['id'],*map(str, descriptors)],
                 cwd=APP_ROOT,env={**os.environ,'AYCF_APP_DIR':str(APP_ROOT),'AYCF_STATE_DIR':str(STATE_DIR),'AYCF_ADMIN_REGISTRY':str(REGISTRY_PATH)},
                 stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,start_new_session=True,pass_fds=descriptors)
 
@@ -1078,9 +1078,8 @@ def _workspace_snapshot():
         apps = list(pool.map(_present_app, registry))
     installing = next((x['name'] for x in apps
                        if x.get('update_status', {}).get('state') in {'queued', 'running'}), '')
-    if installing:
-        for item in apps:
-            item['busy_app'] = installing
+    for item in apps:
+        item['busy_app'] = installing
     return apps, {"running": sum(x['state'] == 'running' for x in apps),
                   "total": len(apps), "attention": sum(x['attention'] for x in apps)}
 

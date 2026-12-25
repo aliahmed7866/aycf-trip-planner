@@ -94,20 +94,28 @@ def update(target, hub, log):
 
 def main():
     import admin_hub as hub
-    app_id=sys.argv[1]
-    # Parent passes an already-locked file descriptor; it remains held throughout.
-    lock_fd=int(sys.argv[2])
-    target=hub._find_app(app_id)
-    path=hub.update_path(app_id)
-    if target is None: save(path,'error','App no longer exists in the registry.');return
-    with open(path.with_suffix('.log'),'a',buffering=1) as log:
-        save(path,'running','Pulling latest changes and checking the app…')
+    app_id = sys.argv[1]
+    # A stock older Hub sends only the per-app descriptor. New versions also
+    # hand over the workspace locks so a Hub restart cannot free the gate.
+    lock_fd, *shared = map(int, sys.argv[2:])
+    path = hub.update_path(app_id)
+    with open(path.with_suffix('.log'), 'a', buffering=1) as log:
+        save(path, 'running', 'Pulling latest changes and checking the app…')
         try:
-            state,message=update(target,hub,log)
-            save(path,state,message)
+            target = hub._find_app(app_id)
+            if target is None:
+                raise RuntimeError('App no longer exists in the registry.')
+            state, message = update(target, hub, log)
         except Exception as exc:
-            print(str(exc),file=log)
-            save(path,'error',str(exc))
+            print(str(exc), file=log)
+            state, message = 'error', str(exc)
+    # As soon as the UI sees a final result it may dispatch another app.
+    # Release the workspace first, keeping this app protected until the
+    # atomic receipt is visible. Python shutdown can otherwise delay release.
+    for fd in reversed(shared):
+        os.close(fd)
+    save(path, state, message)
     os.close(lock_fd)
+
 
 if __name__=='__main__': main()

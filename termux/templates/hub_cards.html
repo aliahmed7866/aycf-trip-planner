@@ -14,7 +14,7 @@
       {% set rate_limit = app.get('rate_limit', {}) %}
       {% if rate_limit.get('notice') %}<div class="update-status" role="status"><strong>{{ rate_limit.label }}</strong><p>{{ rate_limit.guidance }}</p></div>{% endif %}
       {% if section == 'manage' and rate_limit.get('budget_text') %}<p class="muted">{{ rate_limit.budget_text }}</p>{% endif %}
-      {% if app.busy_app and not updating %}<p class="muted">Controls will return when {{ app.busy_app }} finishes updating.</p>{% endif %}
+      {% if app.busy_app and not updating %}<p class="muted update-status">Controls will return when {{ app.busy_app }} finishes updating.</p>{% endif %}
       {% if app.update_status %}<div class="update-status {{ app.update_status.state }}" role="status"><strong>{{ app.update_status.label }}</strong><p>{{ app.update_status.message }}</p>{% if app.update_status.updated_at %}<time data-timestamp="{{ app.update_status.updated_at }}">Last update attempt</time>{% endif %}<a href="{{ url_for('update_log',app_id=app.id) }}">View update log ↗</a></div>{% endif %}
       {% if app.runtime_warning %}<div class="runtime-warning update-status" role="status"><strong>Runtime needs attention</strong><p>{% if app.worker_warning %}The Notes reminder worker and the web service disagree. Retry Start or Stop to apply the setting to both.{% elif app.healthy %}The endpoint responds, but the configured launcher does not confirm it is running. Review the runtime details before restarting.{% else %}Service supervision is unavailable. Start or Restart can attempt to restore it.{% endif %}</p></div>{% endif %}
       {% if app.service == 'notes' %}<p class="muted">Start and Stop also control scheduled reminders.</p>{% endif %}
