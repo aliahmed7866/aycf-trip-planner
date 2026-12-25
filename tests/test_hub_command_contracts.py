@@ -85,6 +85,11 @@ def test_status_and_command_actions_share_directory_and_environment(isolated, mo
 
 @pytest.mark.parametrize('name,job_id,script', [('schedule-morning.sh','2608','morning-gate.sh'),('schedule-deploy.sh','2610','auto-deploy.sh')])
 def test_scheduled_triggers_use_the_actual_checkout_path(tmp_path, name, job_id, script):
+    # A plain fast-forward must leave both persisted paths runnable without
+    # depending on setup or registration to set permissions again.
+    source = ROOT / 'termux' / script
+    assert source.stat().st_mode & 0o100, f'Commit {script} with the executable bit'
+    assert source.read_bytes().startswith(b'#!/data/data/com.termux/files/usr/bin/bash\n')
     root=tmp_path/'custom-checkout';(root/'termux').mkdir(parents=True)
     for filename in (name,script):
         shutil.copyfile(ROOT/'termux'/filename,root/'termux'/filename)

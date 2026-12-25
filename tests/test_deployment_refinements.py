@@ -326,6 +326,8 @@ def test_missing_time_zone_data_is_reported_before_stopping_services(deployment)
 @pytest.mark.parametrize("file,admin,web", [
     ("termux/admin_hub.py", True, False),
     ("watch_app.py", False, True),
+    ("termux/morning-gate.sh", False, False),
+    ("termux/auto-deploy.sh", False, False),
     ("requirements-termux.txt", True, True),
     ("README.md", False, False),
 ])
@@ -370,3 +372,27 @@ def test_hub_update_on_current_revision_keeps_healthy_servers_running(deployment
     assert not (state / 'admin-starts').exists()
     assert started.stat().st_mtime == 1
     assert not (state / 'pip-calls').exists()
+
+
+def test_hub_check_repairs_only_scheduled_permissions_on_current_checkout(deployment):
+    repo, state, started, run = deployment
+    started.touch()
+    os.utime(started, (1, 1))
+    scripts = repo / 'termux'
+    gate = scripts / 'morning-gate.sh'
+    gate.write_text('touch "$AYCF_STATE_DIR/unexpected-scan"\n')
+    for args in (['add', 'termux/morning-gate.sh'], ['commit', '-qm', 'Register morning'], ['push', '-q']):
+        subprocess.run(['git', *args], cwd=repo, check=True)
+    jobs = [gate, scripts / 'auto-deploy.sh']
+    for job in jobs:
+        job.chmod(0o600)
+    other = scripts / 'personal.sh'
+    other.write_text('exit 1\n')
+    other.chmod(0o600)
+    result = run('--hub-update')
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert all(job.stat().st_mode & 0o777 == 0o700 for job in jobs)
+    assert not os.access(other, os.X_OK)
+    assert not (state / 'unexpected-scan').exists()
+    assert not (state / 'admin-starts').exists()
+    assert started.stat().st_mtime == 1
