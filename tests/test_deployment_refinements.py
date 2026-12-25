@@ -251,6 +251,15 @@ def test_detached_hub_update_survives_replacing_its_own_server(deployment, nativ
                                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
         wait_for(lambda: session.get(admin + '/health', timeout=1).json().get('service') == 'aycf-admin')
         wait_for(lambda: session.get(f'http://127.0.0.1:{web_port}/health', timeout=1).json().get('ok'))
+        # An actual change to both services exercises the rolling restart.
+        upstream = repo.parent / 'next'
+        subprocess.run(['git', 'clone', '-qb', 'deploy/termux', str(repo.parent / 'origin.git'), str(upstream)], check=True)
+        for name in ('watch_app.py', 'termux/admin_hub.py'):
+            with (upstream / name).open('a') as stream:
+                stream.write('# shared release\n')
+        subprocess.run(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+                        'commit', '-qam', 'Change both servers'], cwd=upstream, check=True)
+        subprocess.run(['git', 'push', '-q'], cwd=upstream, check=True)
         token = session.get(admin + '/workspace-status', timeout=3).json()['csrf']
         response = session.post(admin + '/apps/aycf/update', data={'csrf_token': token},
                                 allow_redirects=False, timeout=3)
@@ -312,3 +321,52 @@ def test_missing_time_zone_data_is_reported_before_stopping_services(deployment)
             assert not (state / 'admin-starts').exists()
         finally:
             web.terminate()
+
+
+@pytest.mark.parametrize("file,admin,web", [
+    ("termux/admin_hub.py", True, False),
+    ("watch_app.py", False, True),
+    ("requirements-termux.txt", True, True),
+    ("README.md", False, False),
+])
+def test_changed_revision_replaces_only_affected_apps(deployment, file, admin, web):
+    repo, state, started, run = deployment
+    started.touch()
+    os.utime(started, (1, 1))
+    upstream = repo.parent / 'author'
+    subprocess.run(['git', 'clone', '-qb', 'deploy/termux', str(repo.parent / 'origin.git'), str(upstream)], check=True)
+    with (upstream / file).open('a') as f:
+        f.write('# change\n')
+    subprocess.run(['git', 'add', file], cwd=upstream, check=True)
+    subprocess.run(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+                    'commit', '-qm', 'Small update'], cwd=upstream, check=True)
+    subprocess.run(['git', 'push', '-q'], cwd=upstream, check=True)
+    result = run('--restart')
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (state / 'admin-starts').exists() == admin
+    assert (started.stat().st_mtime != 1) == web
+
+
+def test_scheduled_installer_skips_if_another_app_is_switching(deployment):
+    repo, state, started, run = deployment
+    gate = repo.parent / '.local/state/termux-apps/change.lock'
+    gate.parent.mkdir(parents=True)
+    with gate.open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        result = run('--restart')
+        assert result.returncode == 0 and 'already running' in result.stdout
+        assert not started.exists() and not (state / 'admin-starts').exists()
+        assert not (state / 'deploy-pending').exists()
+    assert run('--restart').returncode == 0
+
+
+def test_hub_update_on_current_revision_keeps_healthy_servers_running(deployment):
+    repo, state, started, run = deployment
+    started.touch()
+    os.utime(started, (1, 1))
+    result = run('--hub-update')
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (state / 'deploy-status.txt').read_text().startswith('current ')
+    assert not (state / 'admin-starts').exists()
+    assert started.stat().st_mtime == 1
+    assert not (state / 'pip-calls').exists()

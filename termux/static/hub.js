@@ -113,6 +113,8 @@
       document.getElementById('running-count').textContent = data.totals.running;
       document.getElementById('attention-count').textContent = data.totals.attention;
       document.querySelectorAll('input[name="csrf_token"]').forEach(input => { input.value = data.csrf; });
+      const restart = document.getElementById('restart-running');
+      if (restart) restart.disabled = Boolean(data.busy);
       lastChecked = Date.now();
       connection.textContent = 'Live · checked ' + new Date(lastChecked).toLocaleTimeString(undefined, {hour: '2-digit', minute: '2-digit'});
       connection.classList.remove('stale');

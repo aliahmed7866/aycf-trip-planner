@@ -3,7 +3,9 @@ from __future__ import annotations
 import fcntl
 import re
 import sys
+import stat
 import tempfile
+import threading
 import hmac
 import ipaddress
 import json
@@ -15,7 +17,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -61,6 +63,11 @@ def app_environment(item: dict[str, Any]) -> dict[str, str]:
     """Use one environment contract for status, control, setup and update commands."""
     env = {**os.environ, "AYCF_APP_DIR": str(APP_ROOT), "AYCF_STATE_DIR": str(STATE_DIR),
            "AYCF_ADMIN_REGISTRY": str(REGISTRY_PATH), "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
+    if item.get("id") != "aycf":
+        # The planner's generic bind port and launch flags belong to its own
+        # checkout. Passing them through a launcher can bind the wrong server.
+        for key in ("PORT", "AYCF_SERVICE_MANAGED", "AYCF_HUB_ONLY", "AYCF_DEPLOY_RESULT"):
+            env.pop(key, None)
     prefix = APP_PREFIXES.get(item.get("id"))
     if prefix:
         env[prefix + "_APP_DIR"] = str(item.get("working_dir") or APP_ROOT)
@@ -287,6 +294,65 @@ def _normalize_registry_app(item: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
+def _resolve_endpoints(rows, merged):
+    """Use the launcher's saved port when only an example address is present."""
+    for row in rows:
+        app_id = row['id']
+        fields = merged[app_id].get('_custom_fields', [])
+        old = row.get("port")
+        if not old:
+            continue
+        try:
+            port = port_contract.saved_port(app_id, HOME, _service_dir('muso').parent, CONFIG_DIR)
+            if port is None or not 1024 <= port <= 65535 or port == old:
+                continue
+        except (ValueError, TypeError, OSError, KeyError):
+            continue  # port_contract.issues reports invalid settings
+        # Older setups copied the entire example, including the old Places port.
+        legacy = app_id == 'places' and old == 8084 and any(
+            other.get('port') == old and other['id'] != app_id for other in rows)
+        if 'port' in fields and not legacy:
+            continue
+        row['port'] = port
+        for key, suffix in (('open_url', ''), ('health_url', '/api/health' if app_id == 'muso' else '/health')):
+            if row.get(key) == f'http://127.0.0.1:{old}{suffix}':
+                row[key] = f'http://127.0.0.1:{port}{suffix}'
+
+
+def _check_ownership(rows):
+    """Never dispatch a power action through a service belonging to a neighbour."""
+    owners = {}
+    reserved = {'aycf-admin': 'Admin Hub', 'aycf-web': 'aycf', 'aycf': 'aycf',
+                'notes-reminders': 'notes', 'notes': 'notes', 'places': 'places',
+                'muso': 'muso', 'akhlaq-hub': 'akhlaq', 'mediahub': 'mediahub',
+                'sunscape': 'sunscape', 'expense-manager': 'expenses'}
+    known = {_service_dir(service).resolve(): owner for service, owner in reserved.items()}
+    for row in rows:
+        service = str(row.get('service') or '')
+        if not service and row.get('manager') == 'command' and row['id'] in ('muso', 'places'):
+            service = row['id']
+        if service:
+            if (not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]*', service) or
+                    reserved.get(service, row['id']) != row['id'] or service.endswith('-deploy') or
+                    known.get(_service_dir(service).resolve(), row['id']) != row['id'] or
+                    _service_dir(service).resolve().name.endswith('-deploy')):
+                row['control_conflict'] = 'This service belongs to another app or updater. Check the saved service name.'
+                continue
+            owners.setdefault(('service', _service_dir(service).resolve()), []).append(row)
+        root = Path(row['working_dir'])
+        if root.is_dir() and root.resolve() != HOME.resolve():
+            owners.setdefault(('checkout', root.resolve()), []).append(row)
+    for (kind, _), group in owners.items():
+        if len(group) > 1:
+            for row in group:
+                row['control_conflict'] = f'Shared {kind} for ' + ', '.join(a['name'] for a in group) + '. Check the app registry.'
+
+
+def verify_owner(item):
+    if item.get('control_conflict'):
+        raise RuntimeError(item['control_conflict'])
+
+
 def _load_registry() -> list[dict[str, Any]]:
     merged: dict[str, dict[str, Any]] = {}
     order: list[str] = []
@@ -322,6 +388,8 @@ def _load_registry() -> list[dict[str, Any]]:
                             row["_custom_fields"].append(key)
             merged[app_id] = row
     rows = [_normalize_registry_app(merged[app_id]) for app_id in order]
+    _resolve_endpoints(rows, merged)
+    _check_ownership(rows)
     problems = port_contract.issues(rows, os.environ.get('AYCF_ADMIN_PORT', '8079'),
                                     HOME, _service_dir('muso').parent, CONFIG_DIR)
     for row in rows:
@@ -439,20 +507,55 @@ def _app_health(app: dict[str, Any]) -> tuple[bool, str]:
     return _health(url, identity) if identity and url else _health(url)
 
 
+# Command-based launchers sometimes fork several tools. Serialise just these
+# fallbacks across browser tabs. Local HTTP checks can still overlap.
+_status_command_lock = threading.Lock()
+
+
+def supervisor_status(service):
+    """Use runit's state only while a live supervisor has the OK FIFO open."""
+    directory = _service_dir(service)
+    folder = directory / 'supervise'
+    try:
+        if stat.S_ISFIFO((folder / 'ok').stat().st_mode):
+            fd = os.open(folder / 'ok', os.O_WRONLY | os.O_NONBLOCK)
+            try:
+                data = (folder / 'status').read_bytes()
+                if len(data) == 20 and data[19] in (0, 1, 2):
+                    pid = int.from_bytes(data[12:16], 'little')
+                    if pid and data[19] == 1:
+                        return 'running', f'run: {service} (pid {pid})'
+                    if not pid and data[19] == 0:
+                        return 'stopped', f'down: {service}'
+            finally:
+                os.close(fd)
+    except OSError:
+        pass
+    with _status_command_lock:
+        proc = subprocess.run(['sv', 'status', str(directory)], capture_output=True, text=True, timeout=4, check=False)
+    detail = (proc.stdout or proc.stderr).strip()
+    if proc.returncode or not proc.stdout.startswith(('run:', 'down:')):
+        raise RuntimeError(detail or 'Service supervisor returned no status')
+    return ('running' if proc.stdout.startswith('run:') else 'stopped'), detail
+
+
 def app_status(app: dict[str, Any]) -> dict[str, Any]:
     pids = []
-    if app.get("manager") == "command":
-        runtime, detail = _command_status(app)
+    service = app.get("service")
+    command = app.get("manager") == "command"
+    if command and app.get("id") in ("places", "muso"):
+        candidate = _service_dir(app["id"])
+        if ((candidate / 'run').is_file() and (candidate / 'supervise/status').is_file()
+                and (app["id"] == 'places' or (candidate / '.muso-managed').exists())):
+            service, command = app["id"], False
+    if command:
+        with _status_command_lock:
+            runtime, detail = _command_status(app)
         available = runtime != "missing"
-    elif _service_available(app):
+    elif service and _service_available({**app, "service": service}):
         available = True
         try:
-            proc = subprocess.run(["sv", "status", str(_service_dir(str(app["service"])))],
-                                  capture_output=True, text=True, timeout=4, check=False)
-            detail = (proc.stdout or proc.stderr).strip()
-            if proc.returncode or not proc.stdout.startswith(("run:", "down:")):
-                raise RuntimeError(detail or "Service supervisor returned no status")
-            runtime = "running" if proc.stdout.startswith("run:") else "stopped"
+            runtime, detail = supervisor_status(str(service))
         except (OSError, subprocess.SubprocessError, RuntimeError) as exc:
             runtime, detail = "unavailable", str(exc)[-500:]
     else:
@@ -463,10 +566,8 @@ def app_status(app: dict[str, Any]) -> dict[str, Any]:
     worker_mismatch = False
     if app.get("service") == "notes" and (_service_dir("notes-reminders") / "run").is_file():
         try:
-            worker = subprocess.run(["sv", "status", str(_service_dir("notes-reminders"))],
-                                    capture_output=True, text=True, timeout=3, check=False)
-            worker_state = {"run": "running", "down": "stopped"}.get(worker.stdout.partition(":")[0], "unavailable")
-        except (OSError, subprocess.SubprocessError):
+            worker_state, _ = supervisor_status("notes-reminders")
+        except (OSError, subprocess.SubprocessError, RuntimeError):
             worker_state = "unavailable"
         worker_mismatch = worker_state != runtime or worker_state == "unavailable"
         detail += f" · Reminders {worker_state}"
@@ -733,8 +834,12 @@ def change_power(app, action):
     """Called with the per-app operation lock held until the outcome is verified."""
     if action not in {"start", "stop", "restart"}:
         raise ValueError("Unknown power action")
+    app = _find_app(app['id']) or app
+    verify_owner(app)
+    if app.get('port_conflict') and action == 'stop':
+        raise RuntimeError(app['port_conflict'] + ' No stop was sent.')
     if action != 'stop':
-        current = _find_app(app['id']) or app
+        current = app
         if current.get('port_conflict'):
             raise RuntimeError(current['port_conflict'] + ' Run the Hub app repair to synchronize ports.')
         if current.get('port') and not port_contract.available(current['port']) and not _app_health(current)[0] and not _owned_pids(current):
@@ -794,17 +899,34 @@ def update_path(app_id: str) -> Path:
     return STATE_DIR / "hub-updates" / (app_id+".json")
 
 
+def runtime_action(app_id: str, *, update=False):
+    return runtime_actions([app_id], planner_install=update and app_id == 'aycf')
+
+
 @contextmanager
-def runtime_action(app_id: str):
-    """Serialize control dispatch with detached updates, including concurrent POSTs."""
-    path = update_path(app_id)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path.with_suffix('.lock'), 'a') as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise RuntimeError("An update or runtime action is already running for this app. Wait for it to finish.")
-        yield
+def runtime_actions(app_ids, *, planner_install=False):
+    """Take app locks and one shared lock for the entire verified operation."""
+    (STATE_DIR / 'hub-updates').mkdir(parents=True, exist_ok=True)
+    shared = HOME / '.local/state/termux-apps'
+    shared.mkdir(mode=0o700, parents=True, exist_ok=True)
+    resources = [(update_path(key).with_suffix('.lock'),
+                  'An update or runtime action is already running for this app.')
+                 for key in sorted(set(app_ids))]
+    resources.append((shared / 'change.lock', 'Another app is being updated or switched. Wait for it to finish.'))
+    # The planner installer takes this lock itself, including scheduled launches.
+    if not planner_install:
+        resources.append((STATE_DIR / 'deploy.flock', 'An AYCF update is running. Wait for it to finish.'))
+    with ExitStack() as stack:
+        handles = []
+        for file, message in resources:
+            handle = stack.enter_context(file.open('a'))
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise RuntimeError(message) from None
+            handles.append(handle.fileno())
+        # Close, never explicitly unlock. The detached updater inherits duplicates.
+        yield tuple(handles)
 
 
 def tail_update_log(path: Path, limit: int = 16000) -> str:
@@ -833,14 +955,13 @@ def update_status(app_id: str) -> dict:
 def start_update(target: dict) -> None:
     if not target.get("update_ready"): raise RuntimeError("Update is not configured for this app.")
     path=update_path(target['id']);path.parent.mkdir(parents=True,exist_ok=True)
-    with open(path.with_suffix('.lock'),'a') as lock:
-        try: fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
-        except BlockingIOError: raise RuntimeError("An update is already running for this app.")
+    verify_owner(target)
+    with runtime_action(target['id'], update=True) as descriptors:
         path.write_text(json.dumps({"state":"queued","message":"Update queued…","updated_at":int(time.time())}))
         with open(path.with_suffix('.log'),'w') as log:
-            subprocess.Popen([sys.executable,str(APP_ROOT/'termux/hub_update.py'),target['id'],str(lock.fileno())],
+            subprocess.Popen([sys.executable,str(APP_ROOT/'termux/hub_update.py'),target['id'],*map(str, descriptors)],
                 cwd=APP_ROOT,env={**os.environ,'AYCF_APP_DIR':str(APP_ROOT),'AYCF_STATE_DIR':str(STATE_DIR),'AYCF_ADMIN_REGISTRY':str(REGISTRY_PATH)},
-                stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,start_new_session=True,pass_fds=(lock.fileno(),))
+                stdin=subprocess.DEVNULL,stdout=log,stderr=subprocess.STDOUT,start_new_session=True,pass_fds=descriptors)
 
 
 def _find_app(app_id: str) -> dict[str, Any] | None:
@@ -874,6 +995,28 @@ def _system_status() -> dict[str, str]:
     return {"storage": f"{free_gb:.1f} GB free", "storage_pct": f"{used_pct}% used", "load": load_text, "uptime": uptime}
 
 
+def local_revision(root):
+    # Most Termux clones have a loose ref. Also support packed refs and detached HEAD.
+    try:
+        git = root / '.git'
+        value = (git / 'HEAD').read_text().strip()
+        if value.startswith('ref: refs/heads/'):
+            ref = value[5:]
+            if '..' in ref or not re.fullmatch(r'refs/heads/[a-zA-Z0-9._/-]+', ref):
+                return ''
+            try:
+                value = (git / ref).read_text().strip()
+            except FileNotFoundError:
+                with (git / 'packed-refs').open() as refs:
+                    value = next((line.partition(' ')[0] for line in refs
+                                  if line.strip().endswith(' ' + ref)), '')
+        if re.fullmatch(r'[0-9a-f]{40,64}', value):
+            return value[:10]
+    except (OSError, ValueError):
+        pass
+    return ''
+
+
 def _present_app(item: dict[str, Any]) -> dict[str, Any]:
     managed = app_status(item)
     managed["preference"] = service_preference(item)
@@ -900,17 +1043,21 @@ def _present_app(item: dict[str, Any]) -> dict[str, Any]:
             message = 'This checkout has diverged from the deployment branch. Review the update log.'
     update['message'] = message
     managed['update_status'] = update if state else {}
-    managed['attention'] = (managed['state'] in {'starting', 'unavailable', 'missing'}
+    managed['attention'] = (bool(managed.get('control_conflict')) or managed['state'] in {'starting', 'unavailable', 'missing'}
                             or managed['drift'] or bool(managed.get('runtime_warning')) or bool(managed.get('port_conflict'))
                             or state in {'error', 'deferred'}
                             or bool(managed.get('rate_limit', {}).get('notice')))
     managed['revision'] = ''
     root = Path(str(managed.get('working_dir') or ''))
     if (root / '.git').exists():
+        managed['revision'] = local_revision(root)
+        if managed['revision']:
+            return managed
         try:
-            revision = subprocess.check_output(
-                ['git', '--no-pager', 'rev-parse', '--short=10', 'HEAD'], cwd=root,
-                text=True, stderr=subprocess.DEVNULL, timeout=2).strip()
+            with _status_command_lock:
+                revision = subprocess.check_output(
+                    ['git', '--no-pager', 'rev-parse', '--short=10', 'HEAD'], cwd=root,
+                    text=True, stderr=subprocess.DEVNULL, timeout=2).strip()
             if re.fullmatch(r'[0-9a-f]{7,40}', revision):
                 managed['revision'] = revision
         except (OSError, subprocess.SubprocessError):
@@ -927,8 +1074,12 @@ def _launcher_snapshot():
 
 def _workspace_snapshot():
     registry = _load_registry()
-    with ThreadPoolExecutor(max_workers=max(1, min(5, len(registry)))) as pool:
+    with ThreadPoolExecutor(max_workers=max(1, min(2, len(registry)))) as pool:
         apps = list(pool.map(_present_app, registry))
+    installing = next((x['name'] for x in apps
+                       if x.get('update_status', {}).get('state') in {'queued', 'running'}), '')
+    for item in apps:
+        item['busy_app'] = installing
     return apps, {"running": sum(x['state'] == 'running' for x in apps),
                   "total": len(apps), "attention": sum(x['attention'] for x in apps)}
 
@@ -980,15 +1131,19 @@ def create_app() -> Flask:
         if not (session.get("admin_authenticated") or _trusted_local_request()) or not _csrf_ok():
             return redirect(url_for("index"))
         count = 0
-        for target in _load_registry():
-            try:
-                with runtime_action(str(target["id"])):
-                    if _off_file(target).exists() or app_status(target)["state"] not in {"running", "starting"}:
-                        continue
-                    change_power(target, "restart")
-                    count += 1
-            except Exception as exc:
-                flash(f"{target['name']}: {exc}")
+        targets = _load_registry()
+        try:
+            with runtime_actions(target['id'] for target in targets):
+                for target in targets:
+                    try:
+                        if _off_file(target).exists() or app_status(target)["state"] not in {"running", "starting"}:
+                            continue
+                        change_power(target, "restart")
+                        count += 1
+                    except Exception as exc:
+                        flash(f"{target['name']}: {exc}")
+        except (OSError, RuntimeError, ValueError) as exc:
+            flash(str(exc))
         flash(f"Restart confirmed for {count} running apps.")
         return redirect(url_for("manage"))
 
@@ -1041,6 +1196,7 @@ def create_app() -> Flask:
             return redirect(url_for("manage"))
         try:
             with runtime_action(app_id):
+                verify_owner(target)
                 if action in {"start", "stop", "restart"}:
                     change_power(target, action)
                     outcome = "is off" if action == "stop" else "is running and healthy"
@@ -1081,6 +1237,7 @@ def create_app() -> Flask:
                 return redirect(url_for('manage'))
         try:
             with runtime_action(app_id):
+                verify_owner(target)
                 if _off_file(target).exists():
                     raise RuntimeError("Turn the app on before running this action.")
                 pid = _start_command(target, [str(x) for x in action["command"]], str(action.get("log") or f"admin-{app_id}-{action_id}.log"))

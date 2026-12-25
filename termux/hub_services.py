@@ -130,16 +130,22 @@ def install_akhlaq(app):
     hub._recover_supervisor('akhlaq-hub')
 
 
-def stop_for_update():
+def stop_for_update(kinds=()):
     """Hold our native services down while checkout processes are replaced."""
+    selected = set(kinds or SERVICES)
+    if selected.difference(SERVICES):
+        raise ValueError('Unknown AYCF service')
     # Validate every target before stopping a working server. A custom service
     # must not be discovered only after checkout process cleanup has killed it.
     for kind, service in SERVICES.items():
         run = hub._service_dir(service) / 'run'
         if run.exists() and not _ours(run, kind):
             raise RuntimeError(f'{service} has a custom launcher; left it unchanged.')
-    _retire_legacy_web()
+    if 'web' in selected:
+        _retire_legacy_web()
     for kind, service in SERVICES.items():
+        if kind not in selected:
+            continue
         directory = hub._service_dir(service)
         run = directory / 'run'
         if not _ours(run, kind):
@@ -185,7 +191,7 @@ def install():
 if __name__ == '__main__':
     if sys.argv[1:] == ['install']:
         install()
-    elif sys.argv[1:] == ['stop-for-update']:
-        stop_for_update()
+    elif sys.argv[1:2] == ['stop-for-update']:
+        stop_for_update(sys.argv[2:])
     else:
         start(sys.argv[1])

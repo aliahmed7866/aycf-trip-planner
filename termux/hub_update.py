@@ -18,8 +18,10 @@ def save(path, state, message):
 
 def update(target, hub, log):
     root=Path(target['working_dir'])
+    hub.verify_owner(target)
     env=hub.app_environment(target)
     app_id=target['id']
+    env['AYCF_HUB_UPDATE_TARGET'] = app_id
     def run(command):
         proc=subprocess.run(command,cwd=root,env=env,stdout=log,stderr=subprocess.STDOUT,timeout=1200)
         if proc.returncode: raise RuntimeError('Update failed. Open the update log for details.')
@@ -32,18 +34,18 @@ def update(target, hub, log):
         with tempfile.TemporaryDirectory(dir=hub.STATE_DIR) as scratch:
             receipt = Path(scratch) / 'result'
             env['AYCF_DEPLOY_RESULT'] = str(receipt)
-            proc = subprocess.run(['bash', str(root / 'termux/auto-deploy.sh'), '--restart'],
+            proc = subprocess.run(['bash', str(root / 'termux/auto-deploy.sh'), '--hub-update'],
                                   cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT, timeout=1200)
             result = receipt.read_text().strip() if receipt.exists() else ''
         if result.startswith(('deferred', 'blocked')):
             return 'deferred', result
-        if proc.returncode or not result.startswith('healthy '):
+        if proc.returncode or not result.startswith(('healthy ', 'current ')):
             raise RuntimeError('AYCF update failed: ' + (result or f'updater exited {proc.returncode} without a result') +
                                '. Open the update log for details.')
         if hub._off_file(target).exists():
             if hub.app_status(target)['state'] != 'stopped':
                 raise RuntimeError('Admin Hub updated, but the stopped planner could not be confirmed.')
-            return 'success', 'Admin Hub was restarted. The planner remains off. Commit ' + result.split()[1][:12]
+            return 'success', 'Admin Hub is ready. The planner remains off. Commit ' + result.split()[1][:12]
     else:
         dirty=subprocess.check_output(['git','-c','core.fileMode=false','status','--porcelain','--untracked-files=no'],cwd=root,text=True).strip()
         if dirty: raise RuntimeError('Local file changes found. Update stopped to preserve them.')
@@ -92,20 +94,28 @@ def update(target, hub, log):
 
 def main():
     import admin_hub as hub
-    app_id=sys.argv[1]
-    # Parent passes an already-locked file descriptor; it remains held throughout.
-    lock_fd=int(sys.argv[2])
-    target=hub._find_app(app_id)
-    path=hub.update_path(app_id)
-    if target is None: save(path,'error','App no longer exists in the registry.');return
-    with open(path.with_suffix('.log'),'a',buffering=1) as log:
-        save(path,'running','Pulling latest changes and checking the app…')
+    app_id = sys.argv[1]
+    # A stock older Hub sends only the per-app descriptor. New versions also
+    # hand over the workspace locks so a Hub restart cannot free the gate.
+    lock_fd, *shared = map(int, sys.argv[2:])
+    path = hub.update_path(app_id)
+    with open(path.with_suffix('.log'), 'a', buffering=1) as log:
+        save(path, 'running', 'Pulling latest changes and checking the app…')
         try:
-            state,message=update(target,hub,log)
-            save(path,state,message)
+            target = hub._find_app(app_id)
+            if target is None:
+                raise RuntimeError('App no longer exists in the registry.')
+            state, message = update(target, hub, log)
         except Exception as exc:
-            print(str(exc),file=log)
-            save(path,'error',str(exc))
+            print(str(exc), file=log)
+            state, message = 'error', str(exc)
+    # As soon as the UI sees a final result it may dispatch another app.
+    # Release the workspace first, keeping this app protected until the
+    # atomic receipt is visible. Python shutdown can otherwise delay release.
+    for fd in reversed(shared):
+        os.close(fd)
+    save(path, state, message)
     os.close(lock_fd)
+
 
 if __name__=='__main__': main()
