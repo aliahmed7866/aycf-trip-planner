@@ -659,3 +659,117 @@ def test_two_aycf_legs_show_each_wait_and_both_fees_in_the_journey(page_app):
     assert 'MAN → BUD → WAW → KUT' in response.text
     assert '3h 30m at WAW' in response.text
     assert '£29.99' in response.text and '€19.98 AYCF' in response.text
+
+
+def test_cash_lookup_without_scan_is_explicit_exact_and_requires_csrf(page_app,monkeypatch):
+    from feeder_kiwi import lookup_days
+    from feeder_trips import KIWI_SOURCE
+    from unittest.mock import Mock
+    page_app.config['FEEDER_TEST_REPORT']['opportunities'] = []
+    day = lookup_days()[1]
+    quote = dict(origin='MAN',destination='BCN',airline='Vueling',flight_number='VY123',
+                 price_gbp=45, departure=day+'T07:30Z',arrival=day+'T09:50Z',
+                 observed_at=datetime.now(timezone.utc).isoformat(),source=KIWI_SOURCE)
+    client = page_app.test_client()
+    provider = Mock(return_value=([quote], False))
+    monkeypatch.setattr('feeder_kiwi.fetch_kiwi', provider)
+    assert 'Find fares · free' in client.get('/feeder-trips').text
+    form = dict(action='lookup', hub='Barcelona', date='all')
+    assert client.post('/feeder-trips',data=form).status_code == 400
+    form['csrf_token']='valid'
+    for change in [dict(hub='MIL'),dict(hub='MAN'),dict(hub='LON'),dict(hub='BCN,BUD'),
+                   dict(hub='https://invalid'),dict(date='2039-08-31')]:
+        assert client.post('/feeder-trips',data=dict(form, **change)).status_code == 400
+    provider.assert_not_called()
+    result = client.post('/feeder-trips', data=form, follow_redirects=True)
+    assert result.status_code == 200
+    assert 'MAN → BCN · Barcelona' in result.text and 'VY123' in result.text
+    assert '£45.00' in result.text and 'No onward match' in result.text
+    assert '0 priced connections' in result.text
+    client.get('/feeder-trips?via=BCN&budget=all')
+    client.get('/feeder-trips/ryanair?via=BCN')
+    client.post('/feeder-trips', data=form, follow_redirects=True)
+    assert provider.call_count == 1 and provider.call_args.args == ('BCN',lookup_days())
+    assert not page_app.config['FEEDER_TEST_STORE'].usage()['usage_24h']
+
+
+def test_airline_lookup_on_phone_connects_and_filters_without_extra_search(page_app,monkeypatch):
+    import threading
+    from werkzeug.serving import make_server
+    from feeder_free_store import FreeFareFeed
+    from feeder_trips import KIWI_SOURCE
+    playwright = pytest.importorskip('playwright.sync_api')
+    day = page_app.config['FEEDER_TEST_DAY']
+    store = page_app.config['FEEDER_TEST_STORE']
+    FreeFareFeed(store).set_enabled(False)
+    calls = []
+    def lookup(hub, days, now):
+        calls.append((hub,days))
+        def flight(name,number,price,hour):
+            return dict(origin='MAN',destination='BUD',airline=name,flight_number=number,
+                        price_gbp=price,departure=f'{day}T{hour:02d}:00Z',arrival=f'{day}T{hour+2:02d}:00Z',
+                        observed_at=now.isoformat(),source=KIWI_SOURCE)
+        return [flight('easyJet','U21001',22,13),flight('Vueling','VY101',29,7),
+                flight('Jet2','LS100',42,6)],False
+    monkeypatch.setattr('feeder_kiwi.fetch_kiwi',lookup)
+    store.save_offer(dict(origin='MAN',destination='BUD',airline='Vueling',flight_number='VY101',
+                          price_gbp=30,departure=day+'T07:00Z',arrival=day+'T09:00Z',
+                          observed_at=datetime.now(timezone.utc).isoformat(),source='Manually checked'))
+    server = make_server('127.0.0.1',0,page_app,threaded=True)
+    thread = threading.Thread(target=server.serve_forever,daemon=True)
+    thread.start()
+    try:
+        with playwright.sync_playwright() as p:
+            browser=p.chromium.launch()
+            page=browser.new_page(viewport={'width':320,'height':760})
+            page.set_default_timeout(7000)
+            errors=[]
+            page.on('pageerror',lambda e:errors.append(str(e)))
+            page.goto(f'http://127.0.0.1:{server.server_port}/feeder-trips')
+            assert not calls
+            page.get_by_role('button',name='Compare airlines · free').click()
+            expect=playwright.expect
+            expect(page.locator('#lookup-airport')).to_have_value('BUD')
+            expect(page.locator('#lookup-date')).to_have_value(day)
+            expect(page.locator('#matches-title')).to_have_text('1 priced connection')
+            expect(page.locator('#connections')).to_contain_text('VY101')
+            expect(page.locator('#fare-results')).to_contain_text('£30.00')
+            expect(page.locator('#fare-results')).to_contain_text('Transfer outside limits')
+            expect(page.locator('#fare-results')).to_contain_text('Over budget · fits AYCF')
+            page.locator('#fare-filter').fill('easy jet')
+            expect(page.locator('.fare-line:visible')).to_have_count(1)
+            expect(page.locator('[data-alternative]')).to_be_hidden()
+            page.get_by_role('link',name='All prices',exact=True).click()
+            expect(page.locator('#matches-title')).to_have_text('2 priced connections')
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            page.locator('[data-enter-hub]').click()
+            page.locator('#fare-text').fill('MAN → BUD · 07:00 – 10:30 · Vueling VY 123 · £31')
+            page.locator('#fare-read').click()
+            expect(page.locator('#fare-airline')).to_have_value('Vueling')
+            expect(page.locator('#fare-number')).to_have_value('VY123')
+            page.locator('#fare-text').fill('MAN → BUD · 07:00 – 10:30 · easyJet EZY1234 · £53.95')
+            page.locator('#fare-read').click()
+            expect(page.locator('#fare-airline')).to_have_value('easyJet')
+            expect(page.locator('#fare-number')).to_have_value('U21234')
+            expect(page.locator('#fare-price')).to_have_value('53.95')
+            page.locator('#fare-text').fill('MAN → BUD · 07:00 – 10:30 · Ryanair VY 123 · £31')
+            page.locator('#fare-read').click()
+            expect(page.locator('#fare-help')).to_contain_text('Check the airline')
+            assert calls == [('BUD',[day])] and not errors and not store.usage()['usage_24h']
+            browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_manual_all_prices_opt_in_and_airline_number_validation(page_app):
+    client = page_app.test_client()
+    client.get('/feeder-trips')
+    form = dict(manual_form(page_app.config['FEEDER_TEST_DAY']), airline='Vueling',
+                flight_number='VLG 123', price_gbp='40')
+    assert client.post('/feeder-trips', data=form).status_code == 400
+    assert client.post('/feeder-trips?budget=all',data=dict(form,airline='Jet2')).status_code == 400
+    response = client.post('/feeder-trips?budget=all',data=form,follow_redirects=True)
+    assert '1 priced connection' in response.text and 'VY123' in response.text
+    assert '0 priced connections' in client.get('/feeder-trips').text

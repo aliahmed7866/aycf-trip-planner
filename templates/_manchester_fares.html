@@ -1,32 +1,42 @@
 <section id="fare-results" class="manchester-section" aria-label="Direct flights from Manchester">
   <details open class="fare-list">
-    <summary>Airport prices from MAN{% if values.leave_on %} · {{ values.leave_on }}{% endif %}</summary>
-    <p class="fare-caption">Direct flights at all prices, including those that miss a connection. Times are local. Prices can change.</p>
+    <summary>{% if via %}{{ fare_count }} priced departure{{ '' if fare_count == 1 else 's' }}{% else %}Airport prices from MAN{% endif %}{% if values.leave_on %} · {{ (values.leave_on|manchester_time)[:10] }}{% endif %}</summary>
+    <p class="fare-caption">{% if via %}Local times · one adult · all prices. Confirm seats and bags before booking.{% else %}Direct flights at all prices, including those that miss a connection. Times are local. Prices can change.{% endif %}</p>
     {% if fare_count %}
     <div class="fare-tools" hidden>
       <label class="visually-hidden" for="fare-filter">Filter Manchester flights</label>
-      <input class="form-control" type="search" id="fare-filter" placeholder="Airport, code or airline" autocomplete="off">
+      <input class="form-control" type="search" id="fare-filter" placeholder="{{ 'Airline or flight number' if via else 'Airport, code or airline' }}" autocomplete="off">
       <p role="status" class="fare-caption" data-filter-count></p>
     </div>
     {% endif %}
     <div class="daily-fares">
     {% for day in visible_days %}
     <section class="fare-day" data-date="{{ day.date }}">
-      <h3>{{ day.label }} <span>Ryanair · {{ day.state|lower }}</span></h3>
-      {% if day.wanted %}<p>{{ day.priced }} of {{ day.wanted }} transfer airports priced</p>{% endif %}
+      <h3>{{ day.label }} <span>{% if via %}{{ day.rows|length }} fare{{ '' if day.rows|length == 1 else 's' }}{% else %}Ryanair · {{ day.state|lower }}{% endif %}</span></h3>
+      {% if day.wanted and not via %}<p>{{ day.priced }} of {{ day.wanted }} transfer airports priced</p>{% endif %}
       {% for row in day.rows %}
       <div class="fare-line" data-flight="{{ row.hub }} {{ row.name }} {{ row.airline }} {{ row.number }}">
-        <div><strong>{{ row.hub }}</strong> {{ row.name }}
-          <small>{{ row.dep }} → {{ row.arr }}{{ ' +1' if row.next_day }} · {{ row.airline }} {{ row.number }}</small>
+        <div>{% if via %}<strong>{{ row.airline }}</strong> {{ row.number }}
+          <small>{{ row.dep }} MAN → {{ row.arr }}{{ ' +1' if row.next_day }} {{ row.hub }}</small>
+          {% else %}<strong>{{ row.hub }}</strong> {{ row.name }}
+          <small>{{ row.dep }} → {{ row.arr }}{{ ' +1' if row.next_day }} · {{ row.airline }} {{ row.number }}</small>{% endif %}
           <small>{{ row.source }} · {{ row.seen|manchester_time }} UTC</small>
+          {% if row.baggage %}<small>{% if row.baggage.personalItem == 1 and not row.baggage.cabinBag and not row.baggage.checkedBag %}Small personal item only{% else %}Bags included · {{ row.baggage.personalItem }} small · {{ row.baggage.cabinBag }} cabin · {{ row.baggage.checkedBag }} checked{% endif %}</small>{% endif %}
         </div>
         <div><strong>£{{ row.price }}</strong>
           <small class="{{ 'fare-fit' if row.fits }}">{{ row.reason }}</small>
           <a href="{{ row.link }}" rel="noopener noreferrer" target="_blank" aria-label="Recheck {{ row.hub }} for £{{ row.price }}">Recheck ↗</a>
         </div>
+      {% if row.alternative %}{% set alt = row.alternative %}
+      <p class="fare-other" data-alternative>
+        {{ alt.source }} · {{ alt.observed_at|manchester_time }} UTC ·
+        {% if alt.booking_url %}<a target="_blank" rel="noopener noreferrer" href="{{ alt.booking_url }}">£{{ alt.price_gbp }} ↗</a>{% else %}£{{ alt.price_gbp }}{% endif %}
+      </p>
+      {% endif %}
       </div>
       {% else %}
-      <p>{{ 'No current prices returned. Other flights may be available.' if day.state in ('Checked', 'Partial') else free_plan.message }}</p>
+      {% if via %}<p>No current quote. Other flights may be available.</p>
+      {% else %}<p>{{ 'No current prices returned. Other flights may be available.' if day.state in ('Checked', 'Partial') else free_plan.message }}</p>{% endif %}
       {% endfor %}
       {% if day.rows|length > 3 %}<button type="button" class="btn btn-outline-light btn-sm" data-show-fares hidden></button>{% endif %}
     </section>

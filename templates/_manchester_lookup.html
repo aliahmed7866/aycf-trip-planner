@@ -1,0 +1,43 @@
+<section id="cash-lookup" class="surface" aria-label="Find a flight from Manchester">
+  <form method="post" class="lookup-form" data-fare-check>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <input type="hidden" name="action" value="lookup">
+    <div>
+      <label for="lookup-airport">Fly from MAN to</label>
+      <input type="search" class="form-control" name="hub" id="lookup-airport" list="cash-airports"
+             autocomplete="off" placeholder="City or code" maxlength="60" value="{{ via or '' }}" required>
+      <datalist id="cash-airports">
+        {% for code,name in airports|dictsort(by='value') %}<option value="{{ code }}">{{ name }}</option>{% endfor %}
+      </datalist>
+    </div>
+    <div>
+      <label for="lookup-date">Departure</label>
+      <select class="form-select" name="date" id="lookup-date">
+        <option value="all">All four days</option>
+        {% for day in lookup_days %}<option value="{{ day }}" {% if values.leave_on == day %}selected{% endif %}>{{ (day|manchester_time)[:10] }}</option>{% endfor %}
+      </select>
+    </div>
+    <button class="btn btn-primary">Find fares · free</button>
+  </form>
+  <p class="fare-caption">Direct flights with Ryanair, easyJet, Vueling and more via Kiwi.com.</p>
+</section>
+{% if via %}
+<section id="lookup-results" aria-label="Fare search results">
+  <div class="manchester-heading">
+    <h2>MAN → {{ via }} · {{ airports[via] }}</h2>
+    <a href="{{ url_for('feeders.page', **dict(values, via='', leave_on='')) }}">Clear search</a>
+  </div>
+  <div id="lookup-status" role="status">
+    {% if lookup.note or lookup.pause %}<p class="fare-caption">{{ lookup.note or lookup.pause }}
+      {% if lookup.cached %}Checked {{ lookup.checked|manchester_time }} UTC. Reused for up to 15 minutes.{% endif %}</p>
+    {% else %}<p class="fare-caption">Showing saved prices. Use Find fares to check this route again.</p>{% endif %}
+    {% if total_matches or higher_count %}
+      <div class="lookup-links">
+        {% if total_matches %}<a href="#connections">{{ total_matches }} matching journey{{ '' if total_matches == 1 else 's' }} ↓</a>{% endif %}
+        {% if higher_count and values.budget != 'all' %}<a href="{{ url_for('feeders.page', **dict(values, budget='all')) }}#connections">{{ higher_count }} more at £40 or above →</a>{% endif %}
+      </div>
+    {% endif %}
+  </div>
+</section>
+{% include "_manchester_fares.html" %}
+{% endif %}

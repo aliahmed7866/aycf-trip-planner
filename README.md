@@ -28,11 +28,30 @@ The **Manchester connections** shortcut on Search shows the cheapest current
 one-way cash fare in the four-day window. That price covers just the first
 flight. Open the shortcut to see which flights connect to AYCF.
 
-The default search pairs Ryanair or easyJet flights **under £40 per adult**
+**Find fares · free** checks one exact airport for one day or all four
+Manchester dates. Type an airport code such as BCN or choose an airport
+from the list. **Compare airlines · free** on a connecting airport fills in
+the date for you. Results appear in AYCF even with no current Wizz scan.
+Use **Clear search** to see all airports again.
+
+The new comparison uses [Kiwi.com flight search](https://www.kiwi.com/en/pages/mcp/)
+only when requested. It sends the airports, dates and flight preferences for
+one adult in economy. No account, API key, installation or SerpApi credit is
+needed. It covers direct flights on Ryanair, easyJet, Vueling, Jet2, Eurowings,
+Norwegian, Transavia, Aer Lingus and Pegasus when returned. A listed airport
+does not guarantee a route. Only exact airports can form a connection.
+
+Kiwi.com prices come from a travel agent. Check the included bags and the
+price at checkout. AYCF keeps one row per departure with the lower current
+quote and shows the other source when it has one. A higher price from the
+same seller replaces its older price. A partial search can miss flights.
+An empty search cannot establish that a flight has sold out.
+
+The default search pairs Manchester flights **under £40 per adult**
 with up to two AYCF flights to Egypt, Saudi Arabia, Georgia or Armenia. Choose
 **All prices** to compare higher fares that meet the same airport and timing
-rules. The price switch only changes which journeys are displayed. It does
-not change the automated budget, SerpApi allowance or manual fare limit.
+rules. **All prices** also accepts manual quotes at £40 and above. The automated
+budget and SerpApi allowance stay the same.
 Cards show airport-local times and separate the first flight in pounds from
 AYCF fees in euros. Use **Filters** to change the country, travel date,
 transfer limits, number of AYCF flights or sorting.
@@ -73,9 +92,9 @@ price means there is no current quote to show. Other flights may exist.
   coverage. The existing caps are six automatic searches within eight daily
   searches, and 220 per rolling 31 days. SerpApi can be paused independently.
 
-**Find fares** shows missing connections first, with the local arrival window.
-Choose **Check Google · free** or open the dated Google Flights or Skyscanner
-link. To save a flight from another page, use **Add a fare** and **Fill in
+**Check hubs** shows missing connections first, with the local arrival window.
+Open **Arrival windows and booking links** to check Google or use a dated
+Google Flights or Skyscanner link. To save a flight from another page, use **Add a fare** and **Fill in
 details**. Pasted text stays in the browser. Review the times, dates, flight
 number and price before confirming.
 
@@ -90,8 +109,10 @@ Missing-fare hub cards show the local arrival window a Manchester flight must
 meet, with an external search link and an optional SerpApi check. You can also
 save a fare you have checked yourself. The planner keeps provider observations
 in `feeder_quotes.sqlite3`, separate from Wizz scan data; it accepts only exact
-airport matches and recent observations. Fares older than six hours and AYCF
-records older than 24 hours cannot form priced connections.
+airport matches and recent observations. Kiwi.com quotes expire after 15 minutes.
+AYCF allows up to 24 of these searches per rolling day, including failures,
+with one search at a time and a six-hour pause after blocking. The default
+age limits for other fares and AYCF records are six and 24 hours respectively.
 
 These are outbound separate-ticket opportunities. Recheck fares and every AYCF
 seat before buying. AYCF fees, bags, hotels, ground travel and the return journey

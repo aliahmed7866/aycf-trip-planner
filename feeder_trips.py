@@ -14,11 +14,14 @@ from urllib.parse import urlsplit
 from airport_catalog import airport_code, airport_labels, country_for
 from scan_scope import (AIRPORT_GROUPS, concrete_route_allowed, endpoint_excluded,
                         endpoint_matches, journey_hubs, normalize_name, transit_scope)
-from short_trips import UK_ZONE, flight_local_times, airport_zone, local_datetime
+from feeder_catalog import BOARD_CODES, PROVIDER_NAMES, fare_zone
+from short_trips import UK_ZONE, flight_local_times, local_datetime
 
 UTC = timezone.utc
 DEFAULT_COUNTRIES = ('Egypt', 'Saudi Arabia', 'Georgia', 'Armenia')
 MANCHESTER_DAYS = 4
+KIWI_SOURCE = 'Kiwi.com'
+KIWI_TTL = timedelta(minutes=15)
 
 
 def _now(value=None):
@@ -72,7 +75,7 @@ def _offer_airport(value):
     code = str(value or '').strip().upper()
     if not re.fullmatch(r'[A-Z]{3}', code):
         raise ValueError('Use exact three-letter airport codes, such as MAN or WAW.')
-    zone = UK_ZONE if code == 'MAN' else airport_zone(code)
+    zone = UK_ZONE if code == 'MAN' else fare_zone(code)
     if zone is None:
         raise ValueError('The airport timezone is not available.')
     return code, zone
@@ -111,21 +114,29 @@ def normalize_offer(offer, now=None):
         raise ValueError('Enter a positive GBP fare with at most two decimal places.')
     if str(offer.get('currency') or 'GBP').upper() != 'GBP':
         raise ValueError('Only fares quoted in GBP can be matched to the pound budget.')
-    airline = {'ryanair': 'Ryanair', 'easyjet': 'easyJet', 'easy jet': 'easyJet'}.get(
-        str(offer.get('airline') or '').strip().casefold())
-    number = str(offer.get('flight_number') or '').strip().upper()
-    if not airline or not number or len(number) > 24:
-        raise ValueError('Choose Ryanair or easyJet and enter a flight number.')
+    carrier = PROVIDER_NAMES.get(str(offer.get('airline') or '').strip().casefold())
+    number = ''.join(str(offer.get('flight_number') or '').upper().split())
+    if number[:3] in BOARD_CODES:
+        number = BOARD_CODES[number[:3]] + number[3:]
+    if not carrier or number[:2] not in carrier[1] or not re.fullmatch(r'[A-Z0-9]{2}[0-9]{1,4}', number):
+        raise ValueError('Choose the airline and enter its matching flight number, such as VY7755.')
+    airline = carrier[0]
     link = str(offer.get('booking_url') or '').strip()
     if link:
         parsed = urlsplit(link)
         if parsed.scheme not in {'http', 'https'} or not parsed.hostname or parsed.username or parsed.password:
             raise ValueError('The booking link must be an ordinary http or https URL.')
-    return {'origin': origin, 'destination': destination, 'airline': airline,
+    result = {'origin': origin, 'destination': destination, 'airline': airline,
             'flight_number': number, 'departure': departure.isoformat(),
             'arrival': arrival.isoformat(), 'price_gbp': format(price, '.2f'),
             'currency': 'GBP', 'observed_at': observed.isoformat(),
             'source': str(offer.get('source') or 'manual')[:120], 'booking_url': link}
+    bags = offer.get('baggage')
+    fields = ('personalItem', 'cabinBag', 'checkedBag')
+    if (result['source'] == KIWI_SOURCE and isinstance(bags, dict)
+            and all(type(bags.get(k)) is int and 0 <= bags[k] <= 5 for k in fields)):
+        result['baggage'] = {key: bags[key] for key in fields}
+    return result
 
 
 def feeder_opportunities(db, run_id, scope, countries=DEFAULT_COUNTRIES, now=None,
@@ -262,22 +273,34 @@ def feeder_opportunities(db, run_id, scope, countries=DEFAULT_COUNTRIES, now=Non
 
 
 def current_fares(offers, now=None):
-    """Use the latest price for each flight before applying any budget."""
+    """Compare the current agency quote with the latest existing fare per flight."""
     current = _now(now)
     age_limit = timedelta(hours=_hours_setting('AYCF_FEEDER_FARE_MAX_AGE_HOURS', 6))
-    latest = {}
+    latest, agency = {}, {}
     for raw in offers:
         try:
             offer = normalize_offer(raw, now=current)
         except (ValueError, TypeError):
             continue
-        if (_timestamp(offer['departure']) <= current
-                or current - _timestamp(offer['observed_at']) > age_limit):
+        is_agency = offer['source'] == KIWI_SOURCE
+        age = current - _timestamp(offer['observed_at'])
+        if (_timestamp(offer['departure']) <= current or age > age_limit
+                or (is_agency and age >= KIWI_TTL)):
             continue
         key = (offer['destination'], offer['airline'], ''.join(offer['flight_number'].split()),
                offer['departure'], offer['arrival'])
-        if key not in latest or offer['observed_at'] > latest[key]['observed_at']:
-            latest[key] = offer
+        quotes = agency if is_agency else latest
+        if key not in quotes or offer['observed_at'] > quotes[key]['observed_at']:
+            quotes[key] = offer
+    # A retailer can quote a different amount for the same flight. Compare
+    # only after superseded observations from each channel have been removed.
+    for key, quote in agency.items():
+        other = latest.get(key)
+        if not other:
+            latest[key] = quote
+            continue
+        primary, alternative = sorted((other, quote), key=lambda item: Decimal(item['price_gbp']))
+        latest[key] = dict(primary, alternative=alternative)
     return list(latest.values())
 
 

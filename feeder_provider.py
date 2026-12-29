@@ -12,26 +12,13 @@ from urllib.parse import urlencode
 from dateutil import tz
 import requests
 
-from short_trips import airport_zone
+from feeder_catalog import PROVIDER_NAMES, fare_zone
 
 
 UTC = timezone.utc
 SOURCE = 'Google Flights via SerpApi'
 ENDPOINT = 'https://serpapi.com/search'
 MAN_ZONE = tz.gettz('Europe/London')
-_CARRIERS = {
-    'ryanair': ('Ryanair', {'FR', 'RK', 'RR', 'AL', 'OE'}),
-    'ryanair uk': ('Ryanair', {'FR', 'RK'}),
-    'malta air': ('Ryanair', {'FR', 'AL'}),
-    'buzz': ('Ryanair', {'FR', 'RR'}),
-    'lauda europe': ('Ryanair', {'FR', 'OE'}),
-    'laudamotion': ('Ryanair', {'FR', 'OE'}),
-    'easyjet': ('easyJet', {'U2', 'EC', 'DS'}),
-    'easyjet uk': ('easyJet', {'U2'}),
-    'easyjet europe': ('easyJet', {'U2', 'EC'}),
-    'easyjet switzerland': ('easyJet', {'U2', 'DS'}),
-}
-
 PROVIDER_MESSAGES = {
     'invalid_key': 'SerpApi rejected the API key. Check the saved key and restart AYCF.',
     'forbidden': 'SerpApi denied access for this account. Check your SerpApi account status.',
@@ -157,12 +144,12 @@ def _normalize_offer(offer, hub, travel_date, observed_at, booking_url):
             return None
         if origin.get('id') != 'MAN' or destination.get('id') != hub:
             return None
-        airline = _CARRIERS.get(str(flight.get('airline', '')).strip().casefold())
+        airline = PROVIDER_NAMES.get(str(flight.get('airline', '')).strip().casefold())
         number = re.fullmatch(r'([A-Z0-9]{2})\s*([0-9]{1,4})', str(flight.get('flight_number', '')).strip())
         if not airline or not number or number[1] not in airline[1]:
             return None
         departure = _local_clock(origin.get('time'), MAN_ZONE)
-        arrival = _local_clock(destination.get('time'), airport_zone(hub))
+        arrival = _local_clock(destination.get('time'), fare_zone(hub))
         duration = arrival.astimezone(UTC) - departure.astimezone(UTC)
         if departure.date().isoformat() != travel_date or not timedelta(0) < duration <= timedelta(hours=18):
             return None
@@ -189,7 +176,7 @@ def fetch_serpapi_offers(hub: str | tuple[str, ...], travel_date: str, api_key: 
     hubs = hub if isinstance(hub, tuple) else (hub,)
     if (not 1 <= len(hubs) <= 5 or any(not isinstance(code, str)
             or not re.fullmatch(r'[A-Z]{3}', code) or code == 'MAN'
-            or airport_zone(code) is None for code in hubs) or len(set(hubs)) != len(hubs)):
+            or fare_zone(code) is None for code in hubs) or len(set(hubs)) != len(hubs)):
         raise ProviderError('invalid_request')
     try:
         if not isinstance(travel_date, str) or date.fromisoformat(travel_date).isoformat() != travel_date:

@@ -129,7 +129,7 @@
     if (!next.getElementById('connections')) throw new Error('Results unavailable');
     // Preserve forms, keyboard focus and expanded evidence. No full-page reload.
     let complete = true;
-    for (const id of ['connections', 'manchester-stats', 'fare-results', 'missing-fares', 'fare-observations', 'free-source', 'google-source', 'serpapi-source']) {
+    for (const id of ['lookup-status', 'connections', 'manchester-stats', 'fare-results', 'missing-fares', 'fare-observations', 'free-source', 'google-source', 'serpapi-source']) {
       const current = document.getElementById(id), replacement = next.getElementById(id);
       if (!current || !replacement) continue;
       const active = document.activeElement;
@@ -211,6 +211,12 @@
   box.hidden = false;
   const field = name => document.getElementById('fare-' + name);
   const help = field('help');
+  const boardCodes = JSON.parse(box.dataset.boardCodes);
+  const airlines = Array.from(field('airline').options, option => ({
+    name: option.value, codes: option.dataset.codes.split(' ')
+  }));
+  const prefix = new RegExp('\\b(' + [...Object.keys(boardCodes), ...airlines.flatMap(item => item.codes)].join('|') +
+    ')\\s*([0-9]{1,4})\\b', 'gi');
   let day = '';
   document.addEventListener('click', event => {
     const link = event.target.closest('[data-enter-hub]');
@@ -248,7 +254,7 @@
     const route = text.match(/\b([A-Z]{3})\s*(?:→|->|–|—|-|to)\s*([A-Z]{3})\b/i);
     const times = [...text.matchAll(/\b([01]?\d|2[0-3]):([0-5]\d)\s*(am|pm)?\b/gi)];
     const prices = [...text.matchAll(/(?:£|GBP)\s*(\d+(?:\.\d{1,2})?)(?![\d.,])/gi)];
-    const numbers = [...text.matchAll(/\b(FR|RK|RR|AL|OE|U2|EC|DS)\s*(\d{1,4})\b/gi)];
+    const numbers = [...text.matchAll(prefix)];
     const fail = message => { help.textContent = message; };
     if (!travelDay) return fail('Choose Add a fare on the airport card to set your Manchester departure date.');
     const dates = text.match(/\b\d{4}-\d{2}-\d{2}\b/g) || [];
@@ -263,19 +269,25 @@
       return fail('Paste just one flight with two times and one £ price, or enter the details below.');
     }
     const amount = Number(prices[0][1]);
-    if (amount <= 0 || amount >= 40) return fail('This fare is outside the under-£40 budget.');
+    if (amount <= 0 || amount > 10000) return fail('Check the GBP price.');
+    if (amount > Number(field('price').max)) return fail('This fare is outside the under-£40 budget. Choose All prices to include it.');
     const number = numbers[0];
-    if (number && ((/easy\s*jet/i.test(text) && !/^(U2|EC|DS)$/i.test(number[1])) ||
-        (/ryanair/i.test(text) && /^(U2|EC|DS)$/i.test(number[1])))) return fail('Check the airline and flight number.');
-    const airline = number ? (/^(U2|EC|DS)$/i.test(number[1]) ? 'easyJet' : 'Ryanair')
-      : (/easy\s*jet/i.test(text) ? 'easyJet' : /ryanair/i.test(text) ? 'Ryanair' : '');
+    const compact = value => value.toLowerCase().replace(/\s+/g, '');
+    const named = airlines.filter(item => compact(text).includes(compact(item.name)));
+    const rawCode = number?.[1].toUpperCase();
+    const code = boardCodes[rawCode] || rawCode;
+    const byNumber = number && airlines.find(item => item.codes.includes(code));
+    if (named.length > 1 || (named.length && byNumber && named[0] !== byNumber)) {
+      return fail('Check the airline and flight number.');
+    }
+    const airline = (byNumber || named[0])?.name;
     if (!airline) return fail('Check the airline and fill in the details below.');
     const arrival = new Date(travelDay + 'T12:00:00Z');
     if (/\+\s*1\b|next day/i.test(text)) arrival.setUTCDate(arrival.getUTCDate() + 1);
     field('departure').value = travelDay + 'T' + clock(times[0]);
     field('arrival').value = arrival.toISOString().slice(0,10) + 'T' + clock(times[1]);
     field('airline').value = airline;
-    field('number').value = number ? number[1].toUpperCase() + number[2] : '';
+    field('number').value = number ? code + number[2] : '';
     field('price').value = amount.toFixed(2);
     box.closest('form').querySelector('[name="checked_now"]').checked = false;
     help.textContent = (number ? '' : 'Enter the flight number. ') +

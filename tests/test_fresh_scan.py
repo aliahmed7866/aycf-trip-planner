@@ -43,7 +43,9 @@ def fresh(monkeypatch, tmp_path):
 def test_reset_preserves_searchable_flights_history_and_pacing_and_backs_up(fresh, monkeypatch):
     db, today, past, root = fresh
     state = limits.record_rate_limit()
-    monkeypatch.setattr(limits.time, 'time', lambda: state['cooldown_until']+1)
+    # Advancing the shared time module can move date.today() to tomorrow
+    # during the last 15 minutes of the day and hide the current fixture.
+    monkeypatch.setattr(limits, 'time', Mock(wraps=limits.time, time=lambda: state['cooldown_until']+1))
     pacing_before = limits._path().read_bytes()
     def scan(force=False, *, locked_db=None, before_scan=None):
         before_scan()

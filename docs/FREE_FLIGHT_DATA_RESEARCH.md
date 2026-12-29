@@ -1,5 +1,59 @@
 # Manchester connections and fare coverage
 
+## On-demand airline comparison on 29 December 2026
+
+[Kiwi.com's public flight search](https://www.kiwi.com/en/pages/mcp/) returned
+structured flight offers in GBP without a login or key. Its [October update](https://media.kiwi.com/company-news/from-chat-to-boarding-pass-kiwi-com-expands-ai-native-flight-search/)
+describes live pricing and the handoff to Kiwi.com. Treat this as a selection
+of agency quotes. The service can change, and the price or seats may change
+before checkout.
+
+### What worked in a personal, read-only check
+
+- MAN to BCN on 31 December returned four direct flights across easyJet,
+  Vueling and Ryanair. The four-day search covering 29 December through
+  1 January returned twelve departures, including multiple flights by the
+  same airline. A second identical search reused the saved response.
+- MAN to BUD from 30 December through 1 January returned six Ryanair
+  departures. A separate MAN to LTN query returned an explicit empty list.
+- The existing Ryanair feed and Kiwi.com quoted different prices for the same
+  BCN flight. AYCF compares the newest Kiwi.com quote with the newest eligible
+  observation from its existing sources. The lower current fare leads and a
+  second seller remains visible without duplicating a connection.
+- No Wizz account, phone database, SerpApi key or paid credit was used.
+  The onward joins, rate limits and phone layout use controlled test data.
+
+### Why use a separate lookup
+
+The [Ryanair API documentation](https://services-api.ryanair.com/mcp-server/docs)
+describes an exact flight search. The live tool list available to this
+client exposed airport and route lookups only, and a search returned
+“tool not found”. Keep the existing indicative fare finder. The public Google
+Flights reader also stopped at a browser requirement during the BCN check.
+
+[easyJet offers a ChatGPT integration](https://www.easyjet.com/en/news/airline/story/easyjet-chatgpt-flights-package-holidays).
+[Vueling's Manchester deals page](https://www.vueling.com/en-gb/flights-from-manchester-to-barcelona)
+lists previous prices without the exact flights needed for a transfer.
+Neither was used as a source of bookable seats in the planner.
+
+### Local controls
+
+Only an explicit form submission can send a search to Kiwi.com. A search
+uses one protocol handshake and one read-only flight query. The phone
+allows one in progress, three seconds between starts, a 15-minute cache
+and at most 24 searches in a rolling day. These are local limits. Requests
+never retry automatically. Rate limits or access refusals pause the source
+for six hours. Other failures pause it for five minutes. Existing automatic
+jobs, pauses, Wizz requests and SerpApi allowances are unchanged.
+
+Only a one-way, single-segment GBP result for one adult on the requested
+airport pair and Manchester departure dates can qualify. Airport timezones
+must agree with the flight duration. The extra cash airports do not add
+Wizz routes. The manual form recognises VY and LS alongside the previously
+supported codes. It also recognises common three-letter flight board codes.
+A dated quote is evidence of a price when checked. Check every separate
+ticket again before paying.
+
 ## Four-day scan follow-up on 24 December 2026
 
 The Termux worker now searches Ryanair across destinations for each of four
