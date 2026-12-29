@@ -4,7 +4,8 @@ import os
 import secrets
 import subprocess
 import sys
-from datetime import date, datetime, timedelta
+import time
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -23,6 +24,7 @@ from recommendation_preferences import scan_scope_with_preferences
 from scan_scope import load_scope, normalize_name, origin_options, save_scope, scan_plan, scope_fingerprint, scope_summary, scan_window, scan_run_id
 from scanner import CurrentRouteGraph, WizzAYCFClient, _STATION_ALIASES
 from session_vault import SessionVault
+from wizz_rate_limit import WizzRateLimited
 
 ROOT = Path(__file__).resolve().parent
 
@@ -75,6 +77,75 @@ def _env_float(name: str, default: float, minimum: float, maximum: float) -> flo
     except ValueError:
         value = default
     return max(minimum, min(maximum, value))
+
+
+def _home_progress(status, pdf_run_id, *, scope_id=None, requested_at=None):
+    """Only expose recent, relevant counters. Never send worker logs or credentials."""
+    def count(value):
+        return value if type(value) is int and 0 <= value < 10**10 else 0
+
+    now = time.time()
+    updated = count(status.get("updated_at"))
+    state = status.get("state")
+    running = state in ("running", "renewing_auth")
+    cooldown = status.get("cooldown_until")
+    blocked = (state == "rate_limited" and type(cooldown) in (float, int)
+               and now < cooldown < 10**10)
+    if blocked:
+        retry = datetime.fromtimestamp(cooldown, timezone.utc).strftime("%d %b, %H:%M UTC")
+        return dict(label="Paused", badge="Scan paused", active=False, blocked=True,
+                    message=f"Rate limit reached. Next check no earlier than {retry}.")
+    if not 0 <= now - updated <= (900 if running else 86400):
+        return None
+    if not status.get("pdf_run_id") and running:
+        return dict(label="Preparing", badge="Preparing scan", active=True,
+                    message="Checking Wizz access and preparing routes.", updated=updated)
+    changed = bool(status.get("pdf_run_id") and status["pdf_run_id"] != pdf_run_id)
+    if changed:
+        # A manual scan can download a new daily PDF after the form opened.
+        # Follow that launch across publications, never across scan settings.
+        started = count(status.get("started_at"))
+        if not (scope_id and status.get("scope_id") == scope_id and count(requested_at)
+                and requested_at <= started <= requested_at + 120):
+            return None
+    elif not pdf_run_id or not status.get("pdf_run_id"):
+        return None
+    progress = status.get("progress")
+    progress = progress if isinstance(progress, dict) else {}
+    total = count(progress.get("total_groups"))
+    done = min(total, count(progress.get("completed_groups")))
+    reused = count(progress.get("reused_airport_checks"))
+    if running:
+        label = "Scanning"
+        message = "Checking flights in the background."
+        if state == "renewing_auth":
+            message = "Checking Wizz access before continuing."
+        elif total and done == total:
+            message = "Route checks finished. Updating saved results."
+        elif count(progress.get("eta_seconds")):
+            hours, minutes = divmod((progress["eta_seconds"] + 59) // 60, 60)
+            eta = (f"{hours} h " if hours else "") + (f"{minutes} min" if minutes else "")
+            message = f"About {eta.strip()} left."
+        if reused:
+            message += f" Reused {reused:,} airport {'check' if reused == 1 else 'checks'}."
+    elif state == "complete":
+        label, message = "Complete", "Scan complete. You can search saved flights."
+    elif state == "partial":
+        label, message = "Incomplete", "Some checks are still pending. You can search saved flights."
+    else:
+        label, message = "Paused", "Scan paused. See system status for details."
+    if changed:
+        message += " Wizz updated the route list. Reload to see the new airports."
+    budget = progress.get("request_budget")
+    pace = ""
+    if running and isinstance(budget, dict) and count(budget.get("limit_per_minute")):
+        pace = f"App limit · {count(budget.get('requests_60s'))}/{budget['limit_per_minute']} requests in 60s"
+    badge = f"Scanning {100 * done // total}%" if running and total else (
+        "Scanning" if running else "Scan " + label.lower())
+    return dict(label=label, badge=badge, message=message, active=running, updated=updated,
+                complete=state == "complete", routes_changed=changed,
+                total=total, done=done, pace=pace,
+                summary=f"{done:,} of {total:,} verified · {total - done:,} pending")
 
 
 def create_app(*, local_catalogue=False):
@@ -218,19 +289,34 @@ def create_app(*, local_catalogue=False):
         search_origins = {name: {"country": country_for(name),
                                  "code": "" if normalize_name(name) in PDF_AIRPORT_GROUPS else airport_code(name)}
                           for name in departures}
-        if scope_ctx["partial"]:
-            from termux.run_state import read_status
-            scan_status = read_status()
-            if (scan_status.get("state") == "partial" and scan_status.get("deferred_to_window")
-                    and scan_status.get("pdf_run_id") == scope_ctx["run_id"]):
-                scope_ctx["deferred_scan"] = scan_status
+        from termux.run_state import read_status
+        scan_status = read_status()
+        progress = _home_progress(scan_status, scope_ctx["run_id"])
+        partial = scope_ctx["partial"] and scan_status.get("state") == "partial"
+        if partial and scan_status.get("deferred_to_window") and scan_status.get("pdf_run_id") == scope_ctx["run_id"]:
+            scope_ctx["deferred_scan"] = scan_status
+        if progress and not (progress["active"] or progress.get("blocked") or partial):
+            progress = None  # Idle coverage comes from the current inventory.
         vault = _vault_or_none()
         return render_template(
             "index.html", scope_ctx=scope_ctx, search_origins=search_origins,
+            scan_progress=progress,
+            progress_url=url_for("morning_progress", scan=scope_ctx["run_id"], scope=scope_ctx["scope_id"]),
             connected=bool(vault and vault.exists()),
             default_start=date.today().isoformat(), default_return=(date.today() + timedelta(days=2)).isoformat(),
             cache_stats=db.stats(scope_ctx["run_id"] or ""),
         )
+
+    @app.get("/morning/progress")
+    def morning_progress():
+        # Reading the worker's atomic status file never recalculates the
+        # catalogue, queries the flight database or reserves a Wizz request.
+        from termux.run_state import read_status
+        response = jsonify(_home_progress(read_status(), request.args.get("scan"),
+                                           scope_id=request.args.get("scope"),
+                                           requested_at=session.get("manual_scan_requested")))
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     @app.post("/settings/scan-scope")
     def update_scan_scope():
@@ -262,10 +348,18 @@ def create_app(*, local_catalogue=False):
 
     @app.post("/morning/run")
     def run_morning_now():
+        inline = request.accept_mimetypes.best == "application/json"
         if not csrf_ok():
+            if inline:
+                return jsonify(ok=False), 400
             flash("Your form expired. Please try again.", "warning")
             return redirect(url_for("index"))
-        launch_morning_scan(); flash("Morning cache scan started in the background. Refresh this page for status.", "info")
+        requested = int(time.time())
+        launch_morning_scan()
+        if inline:
+            session["manual_scan_requested"] = requested
+            return jsonify(requested=requested), 202
+        flash("Scan requested. See Your flight scan for progress.", "info")
         return redirect(url_for("index"))
 
     @app.post("/scan")
@@ -452,7 +546,14 @@ def create_app(*, local_catalogue=False):
         if not csrf_ok():
             flash("Your refresh form expired. Please try again.", "warning")
             return redirect(url_for("index"))
-        refresh_direct_snapshot(cache_root, os.environ.get("AYCF_PDF_URL", "https://multipass.wizzair.com/aycf-availability.pdf")); graph.invalidate(); flash("Official Wizz PDF route data refreshed. Run the morning scan to refresh live AYCF availability.", "success"); return redirect(url_for("index"))
+        try:
+            refresh_direct_snapshot(cache_root, os.environ.get("AYCF_PDF_URL", "https://multipass.wizzair.com/aycf-availability.pdf"))
+        except WizzRateLimited as exc:
+            flash(str(exc), "warning")
+        else:
+            graph.invalidate()
+            flash("Official Wizz PDF route data refreshed. Run the morning scan to refresh live AYCF availability.", "success")
+        return redirect(url_for("index"))
 
     @app.get("/service-worker.js")
     def service_worker():

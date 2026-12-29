@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import threading
 import time
+from itertools import islice
 import requests as http_requests
 from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from scanner import WizzAvailabilityUnknown, WizzSessionExpired, WizzIntegrationChanged, WizzRequestRejected
@@ -169,15 +170,19 @@ class ParallelFetcher:
         return result
 
     def run(self, items, on_result, on_unknown=None):
-        items = list(items)
-        if not items:
-            return
+        items = iter(items)
         with ThreadPoolExecutor(max_workers=self.workers, thread_name_prefix="aycf") as pool:
-            futures = {pool.submit(self._job, item): item for item in items}
-            handled = set()
+            # One active job and one queued job per worker. Release each result
+            # as soon as it is persisted instead of retaining a day's futures.
+            futures = {}
             try:
-                for future in as_completed(futures):
-                    handled.add(future)
+                while True:
+                    for item in islice(items, 2 * self.workers - len(futures)):
+                        futures[pool.submit(self._job, item)] = item
+                    if not futures:
+                        break
+                    future = next(as_completed(futures))
+                    item = futures.pop(future)
                     try:
                         result = future.result()
                     except PRESERVABLE_FAILURES as exc:
@@ -188,7 +193,7 @@ class ParallelFetcher:
                     except WizzAvailabilityUnknown as exc:
                         if on_unknown is None:
                             raise
-                        on_unknown(futures[future], exc)
+                        on_unknown(item, exc)
                         continue
                     on_result(result)
             except BaseException as stopped:
@@ -202,9 +207,8 @@ class ParallelFetcher:
                 pool.shutdown(wait=True, cancel_futures=True)
                 other_stop = None
                 for future in futures:
-                    if future in handled or future.cancelled():
+                    if future.cancelled():
                         continue
-                    handled.add(future)
                     try:
                         result = future.result()
                     except PRESERVABLE_FAILURES as exc:

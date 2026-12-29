@@ -14,7 +14,7 @@ from session_vault import SessionVault
 from scanner import WizzSessionExpired
 from station_resolver import prepare_required_stations
 from scan_observability import log as print
-from daily_verification import DailyVerification, group_verified_today, verified_today
+from daily_verification import DailyVerification, verified_group_counts, verified_today
 from scan_service_errors import ServicePause
 from termux.run_state import write_status
 
@@ -58,8 +58,7 @@ def _small_gaps(jobs, total, daily):
     """Only isolate a few unverified airports after at least 95% coverage."""
     if not jobs or len(jobs) > 20 or len(jobs) * 20 > total:
         return set()
-    missing = {daily.key(a, b, job[3]) for job in jobs for a, b in job[6]
-               if daily.get(a, b, job[3]) is None}
+    missing = daily.missing_keys(jobs)
     return missing if len(missing) <= 20 else set()
 
 
@@ -113,12 +112,6 @@ def _run_locked(db, force: bool = False, *, before_scan=None) -> dict:
     route_pairs = [(a, b) for _, a, b in route_entries]
     run_id = scan_run_id(generated, scope, route_pairs)
 
-    station_names = set()
-    for _, origin, destination in route_entries:
-        from scan_scope import route_requests
-        for a, b in route_requests(origin, destination, scope):
-            station_names.update((a, b))
-
     scan_end = departure_end.isoformat() if days[-1] == departure_end.date() else days[-1].isoformat()
     db.upsert_pdf_run(run_id, generated.isoformat(), departure_start.isoformat(), scan_end, len(route_pairs), scope_id=scope_id, scope=scope)
     from scan_inventory import preserve_inventory
@@ -126,59 +119,75 @@ def _run_locked(db, force: bool = False, *, before_scan=None) -> dict:
     current = db.get_pdf_run(run_id)
     # Manual runs resume unfinished work too. Only the explicit fresh action
     # resets it; cache expiry must not make an interrupted long scan start over.
-    refreshing = bool(current and current.get('scanned_at'))
     all_jobs = scan_jobs(plan, scope, days)
-
-    daily_cache = DailyVerification(db)
-
-    def fresh(job):
-        return bool(group_verified_today(db, run_id, job[1], job[2], job[3], job[6]))
-
-    if current and current.get("scanned_at") and before_scan is None and all(fresh(job) for job in all_jobs):
+    verified = {} if before_scan is not None else verified_group_counts(db, run_id, all_jobs)
+    if (before_scan is None and current and current.get("scanned_at")
+            and len(verified) == len(all_jobs)):
         return {"ok": True, "skipped": True, "state": "already_current", "reason": "Selected checks already verified today (UTC)", "pdf_run_id": run_id, "scope_id": scope_id}
 
-    state = SessionVault().load()
-    if not state:
-        raise WizzSessionExpired("No saved Wizz session; authentication renewal is required.")
-    coordinator = CapturedRequestWizzClient(state, cache_ttl=int(os.environ.get("AYCF_LIVE_CACHE_SECONDS", "300")), min_delay=0.2)
-    if not _apply_wizz_runtime(coordinator):
-        coordinator.bootstrap()
-    station_report = prepare_required_stations(coordinator, sorted(station_names))
-
-    print(f"[AYCF] Scan catalog: current AYCF PDF only | {len(all_route_pairs)} routes.", flush=True)
-    print(f"[AYCF] PDF {generated.isoformat()} | scope {scope_id} | priority {len(primary_routes)} routes + hubs {len(hub_routes)} routes | {plan['checks']} checks | workers {workers} | global start interval {start_interval:.2f}s | stations {station_report['resolved']}/{station_report['required']} resolved", flush=True)
-    print(f"[AYCF] Scope: {scope_summary(scope)}", flush=True)
-    print(f"[AYCF] Extra connection coverage: {plan['connection_coverage']}", flush=True)
-    print("[AYCF] Daily verification: successful airport/date checks, including empty results, are reused for the UTC day.", flush=True)
-    if station_report["unresolved"]:
-        raise RuntimeError("Station preflight failed before live scanning. Unresolved scoped stations: " + ", ".join(station_report["unresolved"]))
-    directory = scope.get('_route_directory', {})
-    if directory:
-        print(f"[AYCF] Airport route directory active: {len(directory['routes'])} departure airports; captured {directory['captured_at']}. Requests use listed directional pairs where the origin is covered.", flush=True)
-        print("[AYCF] PDF city departures use directory-covered airports when available. Unlisted city members are not inferred; explicitly named airports retain fallback checks. This narrows scan coverage, not seat availability.", flush=True)
-    else:
-        print("[AYCF] No fresh airport route directory. City groups may include unconfirmed airport pairs; refresh via the Chrome connection capture.", flush=True)
-    print("[AYCF] Station preflight OK for selected scope.", flush=True)
-    coordinator.daily_verification = daily_cache if before_scan is None else None
+    jobs = all_jobs
+    daily_cache = None
+    all_keys = {DailyVerification.key(a, b, j[3]) for j in all_jobs for a, b in j[6]}
+    missing = all_keys
+    if before_scan is None:
+        daily_cache = DailyVerification(db)
+        daily_cache.preload(all_jobs)
+        jobs = daily_cache.restore_groups(run_id, jobs, verified)
+        missing = daily_cache.missing_keys(jobs)
+    reused = len(all_keys - missing)
     prior_partial = before_scan is None and _prior_partial(db, run_id)
-    probes = all_jobs
-    if prior_partial:
-        # Don't use the few unresolved routes as all three preflight probes.
-        verified = next((job for job in all_jobs if fresh(job)), None)
-        if verified:
-            probes = [verified, *all_jobs]
-    preflight = verify_scan_requests(coordinator, probes)
-    if not preflight.get("ok"):
-        return preflight
-    print(f"[AYCF] Captured-request preflight OK ({preflight.get('response')})." if preflight.get("ok") else f"[AYCF] Preflight skipped: {preflight.get('reason')}", flush=True)
-    if before_scan is not None:
-        before_scan()
-        refreshing = False
-    resolved_station_ids = dict(coordinator.station_ids)
+    coordinator = None
+    if jobs:
+        station_names = {station for job in jobs for a, b in job[6]
+                         if DailyVerification.key(a, b, job[3]) in missing for station in (a, b)}
+        state = SessionVault().load()
+        if not state:
+            raise WizzSessionExpired("No saved Wizz session; authentication renewal is required.")
+        coordinator = CapturedRequestWizzClient(state, cache_ttl=int(os.environ.get("AYCF_LIVE_CACHE_SECONDS", "300")), min_delay=0.2)
+        if not _apply_wizz_runtime(coordinator):
+            coordinator.bootstrap()
+        station_report = prepare_required_stations(coordinator, sorted(station_names))
+
+        print(f"[AYCF] Scan catalog: current AYCF PDF only | {len(all_route_pairs)} routes.", flush=True)
+        print(f"[AYCF] PDF {generated.isoformat()} | scope {scope_id} | priority {len(primary_routes)} routes + hubs {len(hub_routes)} routes | {plan['checks']} checks | workers {workers} | global start interval {start_interval:.2f}s | stations {station_report['resolved']}/{station_report['required']} resolved", flush=True)
+        print(f"[AYCF] Scope: {scope_summary(scope)}", flush=True)
+        print(f"[AYCF] Extra connection coverage: {plan['connection_coverage']}", flush=True)
+        print("[AYCF] Daily verification: successful airport/date checks, including empty results, are reused for the UTC day.", flush=True)
+        if station_report["unresolved"]:
+            raise RuntimeError("Station preflight failed before live scanning. Unresolved scoped stations: " + ", ".join(station_report["unresolved"]))
+        directory = scope.get('_route_directory', {})
+        if directory:
+            print(f"[AYCF] Airport route directory active: {len(directory['routes'])} departure airports; captured {directory['captured_at']}. Requests use listed directional pairs where the origin is covered.", flush=True)
+            print("[AYCF] PDF city departures use directory-covered airports when available. Unlisted city members are not inferred; explicitly named airports retain fallback checks. This narrows scan coverage, not seat availability.", flush=True)
+        else:
+            print("[AYCF] No fresh airport route directory. City groups may include unconfirmed airport pairs; refresh via the Chrome connection capture.", flush=True)
+        print("[AYCF] Station preflight OK for selected scope.", flush=True)
+        coordinator.daily_verification = daily_cache
+        # A verified probe needs no station resolution or live request.
+        # Leave a way to resume when the only missing airport is unavailable.
+        probe = next((job for job in all_jobs if job[1:4] in verified
+                      and daily_cache.get(*job[6][0], job[3]) is not None), None)
+        probes = [probe, *jobs] if probe else jobs
+        deferred = {}
+        preflight = verify_scan_requests(coordinator, probes, deferred=deferred)
+        if not preflight.get("ok"):
+            return preflight
+        print(f"[AYCF] Captured-request preflight OK ({preflight.get('response')}).", flush=True)
+        if before_scan is not None:
+            before_scan()
+            daily_cache = DailyVerification(db)
+            daily_cache.preload(all_jobs)
+            observation = getattr(coordinator, 'verified_probe', None)
+            if observation:
+                daily_cache.save(*observation)
+        daily_cache.deferred.update(deferred)
+        jobs = daily_cache.restore_groups(run_id, jobs, verified)
+        resolved_station_ids = dict(coordinator.station_ids)
 
     def client_factory():
         client = CapturedRequestWizzClient(state, cache_ttl=int(os.environ.get("AYCF_LIVE_CACHE_SECONDS", "300")), min_delay=0.2)
         # Preflight may have rotated the endpoint. Do not reload stale disk metadata.
+        client.daily_verification = daily_cache
         client.dynamic_url = coordinator.dynamic_url
         client.captured_request_method = coordinator.captured_request_method
         client.captured_template_type = coordinator.captured_template_type
@@ -188,49 +197,35 @@ def _run_locked(db, force: bool = False, *, before_scan=None) -> dict:
         return client
 
     fetcher = ParallelFetcher(client_factory, workers=workers, start_interval=start_interval, daily_cache=daily_cache)
-    total_checks = len(route_entries) * len(days)
+    total_checks = len(all_jobs)
     progress_every = max(1, int(os.environ.get("AYCF_PROGRESS_EVERY", "10")))
-    stats = {"route_day_checks": 0, "flights_found": 0, "resumed_flights": 0, "resumed": 0, "processed": 0, "live_requests": coordinator.live_requests, "no_availability": coordinator.no_availability_responses, "wallet_redirects": coordinator.wallet_redirects, "html_retries": coordinator.html_retries, "airport_verified": 0, "airport_unknown": 0}
-    started = time.time()
-
-    def make_jobs():
-        jobs = []
-        for job in all_jobs:
-            tier, origin, destination, day, _, _, _ = job
-            cached_count = None
-            info = group_verified_today(db, run_id, origin, destination, day, job[6])
-            if info:
-                cached_count = int(info['flight_count'])
-            else:
-                retained = daily_cache.group(job[6], day)
-                if retained is not None:
-                    observed, flights = retained
-                    db.replace_route_check(run_id, origin, destination, day, flights,
-                                           checked_pairs=job[6], observed_at=observed,
-                                           flight_timestamp=daily_cache.flight_timestamp)
-                    cached_count = len(flights)
-            if cached_count is not None:
-                stats["resumed"] += 1
-                stats["resumed_flights"] += cached_count
-                stats["flights_found"] += cached_count
-                stats["processed"] += 1
-                continue
-            jobs.append(job)
-        return jobs
-
+    cached_flights = sum(verified.values())
+    stats = {"route_day_checks": 0, "flights_found": cached_flights, "resumed_flights": cached_flights,
+             "resumed": len(verified), "processed": len(verified),
+             "live_requests": getattr(coordinator, "live_requests", 0),
+             "no_availability": getattr(coordinator, "no_availability_responses", 0),
+             "wallet_redirects": getattr(coordinator, "wallet_redirects", 0),
+             "html_retries": getattr(coordinator, "html_retries", 0),
+             "airport_verified": 0, "airport_unknown": 0}
     refresh_policy = 'daily'
-    pending_units = 0
 
-    def progress():
-        pacing = fetcher.limiter.status()
-        remaining = max(0, pending_units - stats['airport_verified'] - stats['airport_unknown'])
-        elapsed = max(0, time.time() - started)
-        observed = elapsed / stats['airport_verified'] if stats['airport_verified'] else 0
-        eta = int(round(remaining * max(pacing['effective_request_interval'], observed)))
+    def progress(pacing=None):
+        nonlocal last_update
+        last_update = time.monotonic()
+        pacing = pacing or fetcher.limiter.status()
+        budget = pacing['request_budget']
+        remaining = len(outstanding)
+        completed = planned - remaining
+        elapsed = max(0, time.monotonic() - started)
+        observed = elapsed / completed if completed else 0
+        interval = max(pacing['effective_request_interval'], 60 / budget['limit_per_minute'], observed)
+        eta = int(round(remaining * interval))
         value = {'completed_groups': stats['route_day_checks'] + stats['resumed'],
                  'total_groups': total_checks, 'resumed_groups': stats['resumed'],
                  'airport_verified': stats['airport_verified'], 'airport_unknown': stats['airport_unknown'],
+                 'planned_airport_requests': planned, 'reused_airport_checks': reused,
                  'remaining_airport_requests': remaining, 'eta_seconds': eta,
+                 'request_budget': budget,
                  'live_requests': stats['live_requests'], 'flights_found': stats['flights_found'],
                  'effective_request_interval': pacing['effective_request_interval']}
         write_status('running', f"{value['completed_groups']}/{total_checks} groups complete; about {eta // 60} minutes remaining.",
@@ -239,6 +234,14 @@ def _run_locked(db, force: bool = False, *, before_scan=None) -> dict:
 
     def on_result(result):
         unknown = result.get("unknown", [])
+        group = result["origin"], result["destination"], result["day"]
+        for a, b in result.get('checked_pairs', []):
+            outstanding.discard(daily_cache.key(a, b, result['day']))
+        if unknown:
+            for a, b in pending[group][6]:
+                key = daily_cache.key(a, b, result['day'])
+                if key in daily_cache.deferred:
+                    outstanding.discard(key)
         stats['airport_verified'] += len(result.get('checked_pairs', []))
         stats['airport_unknown'] += len(unknown)
         db.replace_route_check(run_id, result["origin"], result["destination"], result["day"],
@@ -249,20 +252,23 @@ def _run_locked(db, force: bool = False, *, before_scan=None) -> dict:
             print(f"[AYCF] {len(unknown)} airport checks pending for {result['origin']} -> {result['destination']} on {result['day']}: " + "; ".join(unknown), flush=True)
         else:
             stats["route_day_checks"] += 1
-            pending.pop((result["origin"], result["destination"], result["day"]), None)
+            pending.pop(group, None)
         stats["flights_found"] += len(result["flights"])
         stats["processed"] += 1
         stats["live_requests"] += result["live_requests"]
         stats["no_availability"] += result["no_availability"]
         stats["wallet_redirects"] += result["wallet_redirects"]
         stats["html_retries"] += result["html_retries"]
-        if stats["processed"] == 1 or stats["processed"] % progress_every == 0 or stats["processed"] == total_checks:
-            elapsed = max(1.0, time.time() - started)
+        if (stats["processed"] - stats["resumed"] == 1 or stats["processed"] % progress_every == 0
+                or stats["processed"] == total_checks):
+            elapsed = max(1.0, time.monotonic() - started)
             rate = (stats["processed"] - stats["resumed"]) / elapsed
             route_label = f"{'/'.join(result['origin_variants'])} -> {'/'.join(result['destination_variants'])}"
             pacing = fetcher.limiter.status()
             budget = pacing['request_budget']
             print(f"[AYCF] {stats['processed']}/{total_checks} | {result['tier']} | {route_label} {result['day']} | complete groups {stats['route_day_checks']} | partial groups {len(unknown_checks)} | airport checks verified {stats['airport_verified']} / unknown {stats['airport_unknown']} | resumed {stats['resumed']} | flights {stats['flights_found']} (cached {stats['resumed_flights']}) | requests {stats['live_requests']} | no-availability {stats['no_availability']} | rate limits {pacing['rate_limit_responses']} | spacing {pacing['effective_request_interval']:.2f}s | managed attempts/min {budget['requests_60s']}/{budget['limit_per_minute']} | {rate:.2f} groups/s", flush=True)
+            progress(pacing)
+        elif time.monotonic() - last_update >= 15:
             progress()
 
     unknown_checks = []
@@ -271,10 +277,12 @@ def _run_locked(db, force: bool = False, *, before_scan=None) -> dict:
         unknown_checks.append(job)
         print(f"[AYCF] Pending: {exc}", flush=True)
 
-    jobs = make_jobs()
     pending = {job[1:4]: job for job in jobs}
     retry_gaps = _small_gaps(jobs, total_checks, daily_cache) if prior_partial else set()
-    pending_units = sum(len(job[6]) for job in jobs)
+    outstanding = daily_cache.missing_keys(jobs)
+    outstanding.difference_update(daily_cache.deferred)
+    planned = len(outstanding)
+    started = last_update = time.monotonic()
     scan_id = db.start_scan(run_id, refreshing=True,
                            pending_checks=[(job[1], job[2], job[3]) for job in jobs])
     progress()

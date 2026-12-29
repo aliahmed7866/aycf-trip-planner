@@ -1,7 +1,7 @@
 import json
 import os
 import sqlite3
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -259,11 +259,11 @@ class ScanCacheDB:
 
     def replace_route_check(self, pdf_run_id: str, origin: str, destination: str, travel_day: date,
                             flights: Iterable[Flight], *, complete=True, checked_pairs=None,
-                            observed_at=None, flight_timestamp=None):
+                            observed_at=None, flight_timestamp=None, connection=None):
         rows = list(flights)
         now = observed_at or datetime.utcnow().isoformat()
         day = travel_day.isoformat()
-        with self.connect() as db:
+        with (self.connect() if connection is None else nullcontext(connection)) as db:
             if complete:
                 db.execute("DELETE FROM route_flights WHERE pdf_run_id=? AND origin=? AND destination=? AND travel_date=?", (pdf_run_id, origin, destination, day))
             else:

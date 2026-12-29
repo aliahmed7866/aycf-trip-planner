@@ -1,18 +1,20 @@
 {% extends "base.html" %}
 {% block title %}Plan a trip · AYCF{% endblock %}
 {% block body_class %}planner-home{% endblock %}
-{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='planner-home.css', v='20261224-dusk') }}">{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='planner-home.css', v='20261229-scan') }}">{% endblock %}
 {% block content %}
 {% set system = navigation_items|default([])|selectattr('endpoint', 'equalto', 'system_health.page')|first %}
 {% set short_trips = navigation_items|default([])|selectattr('endpoint', 'equalto', 'short_trips.page')|first %}
 {% set feeders = navigation_items|default([])|selectattr('endpoint', 'equalto', 'feeders.page')|first %}
+{% set tracking = scan_progress and not login_notice %}
+{% set busy = tracking and (scan_progress.active or scan_progress.blocked) %}
 {% from "_illustrations.html" import icon, landscapes %}
 <header class="postcard planner-welcome">
   <img class="postcard-art" id="home-landscape" src="{{ url_for('static', filename='landscapes/lucerne.svg') }}" alt="{{ landscapes.lucerne[2] }}" fetchpriority="high">
   <div>
     <p class="eyebrow">Trip planner</p>
     <h1>Where next?</h1>
-    {% if not login_notice %}<a class="scan-indicator {% if not scope_ctx.ready %}scan-indicator-pending{% endif %}" href="#scan-overview"><span aria-hidden="true"></span>{% if scope_ctx.deferred_scan %}{{ scope_ctx.deferred_scan.unknown_checks }} pending{% elif scope_ctx.partial %}Scan incomplete{% elif scope_ctx.ready %}Scan complete{% else %}Scan needed{% endif %}<span aria-hidden="true">↗</span></a>{% endif %}
+    {% if not login_notice %}<a class="scan-indicator {% if tracking or not scope_ctx.ready %}scan-indicator-pending{% endif %}" href="#scan-overview"><span aria-hidden="true"></span><span id="scan-badge">{% if scope_ctx.deferred_scan %}{{ scope_ctx.deferred_scan.unknown_checks }} pending{% elif tracking %}{{ scan_progress.badge }}{% elif scope_ctx.partial %}Scan incomplete{% elif scope_ctx.ready %}Scan complete{% else %}Scan needed{% endif %}</span><span aria-hidden="true">↗</span></a>{% endif %}
   </div>
   <label class="scene-picker" hidden>
     <span class="scene-pin">{{ icon('pin') }}</span><span class="scene-rotate">{{ icon('rotate') }}</span>
@@ -29,8 +31,8 @@
 
 {% if not scope_ctx.usable and not login_notice %}
 <section class="home-notice" aria-labelledby="scan-needed-title">
-  <div><h2 id="scan-needed-title">{% if connected %}Start with a flight scan{% else %}Set up your Wizz connection{% endif %}</h2><p>{% if connected %}Scan your selected routes to find available flights. You can set up your search below while you wait.{% else %}Connect Wizz, then run your first scan to start finding routes.{% endif %}</p></div>
-  {% if connected %}<form method="post" action="{{ url_for('run_morning_now') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-primary" type="submit">Run scan <span aria-hidden="true">↗</span></button></form>{% elif system %}<a class="btn btn-primary" href="{{ system.href }}">Set up Wizz <span aria-hidden="true">↗</span></a>{% endif %}
+  <div><h2 id="scan-needed-title">{% if busy %}{{ scan_progress.badge }}{% elif connected %}Start with a flight scan{% else %}Set up your Wizz connection{% endif %}</h2><p>{% if connected %}You can set up your search below while you wait.{% else %}Connect Wizz, then run your first scan to start finding routes.{% endif %}</p></div>
+  {% if connected %}<form method="post" data-start-scan action="{{ url_for('run_morning_now') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-primary" type="submit" {% if busy %}disabled{% endif %}>Run scan <span aria-hidden="true">↗</span></button></form>{% elif system %}<a class="btn btn-primary" href="{{ system.href }}">Set up Wizz <span aria-hidden="true">↗</span></a>{% endif %}
 </section>
 {% endif %}
 
@@ -133,16 +135,27 @@
 
     {% for item in navigation_items|default([]) if item.endpoint == 'notebook.page' %}<a class="home-inline-link saved-trip-shortcut" href="{{ item.href }}">Your saved trips <span aria-hidden="true">→</span></a>{% endfor %}
     <section class="scan-overview" id="scan-overview" aria-labelledby="scan-overview-title" tabindex="-1">
-      <div class="scan-heading"><h2 id="scan-overview-title">Your flight scan</h2><span class="scan-label {% if scope_ctx.ready and not login_notice %}scan-label-ready{% endif %}">{% if login_notice %}Refresh paused{% elif scope_ctx.partial %}Incomplete{% elif scope_ctx.ready %}Complete{% else %}Not ready{% endif %}</span></div>
-      <p class="scan-explanation">{% if login_notice %}{{ login_notice.message }}{% elif scope_ctx.deferred_scan %}{{ scope_ctx.deferred_scan.message }}{% elif scope_ctx.partial %}Saved flights are searchable. Refresh to check for changes and fill gaps.{% elif scope_ctx.usable %}Your selected routes are ready to explore.{% else %}A scan finds available flights on your selected routes.{% endif %}</p>
-      {% if cache_stats.latest_verified_at %}<p class="field-help">Most recent route check · {{ cache_stats.latest_verified_at[:16]|replace('T', ' ') }} UTC</p>{% endif %}
+      <div class="scan-heading"><h2 id="scan-overview-title">Your flight scan</h2><span class="scan-label {% if scope_ctx.ready and not login_notice and not tracking %}scan-label-ready{% endif %}">{% if login_notice %}Refresh paused{% elif tracking %}{{ scan_progress.label }}{% elif scope_ctx.partial %}Incomplete{% elif scope_ctx.ready %}Complete{% else %}Not ready{% endif %}</span></div>
+      <div id="scan-update" role="status" {% if progress_url and not login_notice %}data-url="{{ progress_url }}" data-active="{{ 'yes' if tracking and scan_progress.active else 'no' }}"{% endif %}>
+        <div id="scan-counts" {% if not tracking or not scan_progress.total %}hidden{% endif %}>
+          <progress aria-label="Verified route and date checks" max="{{ scan_progress.total if tracking and scan_progress.total else 1 }}" value="{{ scan_progress.done if tracking and scan_progress.done else 0 }}"></progress>
+          <span>{{ scan_progress.summary if tracking else '' }}</span>
+        </div>
+        <p class="scan-explanation">{% if login_notice %}{{ login_notice.message }}{% elif scope_ctx.deferred_scan %}{{ scope_ctx.deferred_scan.message }}{% elif tracking %}{{ scan_progress.message }}{% elif scope_ctx.partial %}Saved flights are searchable. Refresh to check for changes and fill gaps.{% elif scope_ctx.usable %}Your selected routes are ready to explore.{% else %}A scan finds available flights on your selected routes.{% endif %}</p>
+        <p id="scan-pace" class="field-help">{{ scan_progress.pace if tracking else '' }}</p>
+        <a href="{{ url_for('index') }}" id="scan-reload" {% if not tracking or not scan_progress.blocked %}hidden{% endif %}>Reload latest scan ↗</a>
+      </div>
+      {% if cache_stats.latest_verified_at %}<p class="field-help">Last check at page load · {{ cache_stats.latest_verified_at[:16]|replace('T', ' ') }} UTC</p>{% endif %}
       <dl class="scan-numbers"><div><dt>Saved flights</dt><dd>{{ cache_stats.cached_flights if scope_ctx.usable else 0 }}</dd></div><div><dt>Routes in scope</dt><dd>{{ scope_ctx.pairs|length }}</dd></div></dl>
       <div class="scan-session"><span class="session-dot {% if connected and not login_notice %}session-saved{% endif %}" aria-hidden="true"></span>{% if login_notice %}Awaiting verification{% elif connected %}Wizz session saved{% else %}Wizz setup needed{% endif %}</div>
-      {% if scope_ctx.usable and not login_notice %}<form method="post" action="{{ url_for('run_morning_now') }}" class="scan-refresh"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-outline-light" type="submit" {% if not connected %}disabled aria-describedby="wizz-setup-help"{% endif %}>Refresh scan <span aria-hidden="true">↻</span></button></form>{% endif %}
+      {% if scope_ctx.usable and not login_notice %}<form method="post" {% if connected %}data-start-scan{% endif %} action="{{ url_for('run_morning_now') }}" class="scan-refresh"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-outline-light" type="submit" {% if not connected %}disabled aria-describedby="wizz-setup-help"{% elif busy %}disabled{% endif %}>Refresh scan <span aria-hidden="true">↻</span></button></form>{% endif %}
       {% if not connected %}<p class="field-help" id="wizz-setup-help">{% if scope_ctx.usable %}You can search saved flights. Connect Wizz to refresh.{% else %}Connect Wizz before starting a scan.{% endif %}{% if system %} <a href="{{ system.href }}">Open Wizz setup →</a>{% endif %}</p>{% endif %}
       <details class="scan-details" id="scope-settings"><summary>Coverage &amp; settings <span class="picker-chevron" aria-hidden="true"></span></summary><div><p class="field-help">{{ scope_ctx.scope.origins|length }} scan bases · {{ scope_ctx.checks }} planned checks. Choose airports, hubs and exclusions for your morning scan.</p><a class="home-inline-link" href="{{ url_for('scan_settings.page') }}">Manage scan settings <span aria-hidden="true">↗</span></a>{% if system %}<a class="home-inline-link" href="{{ system.href }}">View system status <span aria-hidden="true">↗</span></a>{% endif %}</div></details>
     </section>
   </aside>
 </div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='journey-form.js', v='20261229') }}" defer></script>{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='journey-form.js', v='20261229') }}" defer></script>
+{% if progress_url and not login_notice %}<script src="{{ url_for('static', filename='scan-progress.js', v='20261229') }}" defer></script>{% endif %}
+{% endblock %}
