@@ -17,7 +17,8 @@ from itinerary_search import cached_scan_itineraries
 from search_cache import SearchCache, scan_readiness
 from search_support import (DEFAULT_MAX_STOPS, DEFAULT_MIN_TRANSFER, DEFAULT_MAX_LAYOVER,
                             DEFAULT_MAX_JOURNEY, env_int as _env_int, form_int as _form_int,
-                            city_lookup, approved_connections, decorate_itineraries, append_unique)
+                            city_lookup, scanned_departures, discovery_origins,
+                            approved_connections, decorate_itineraries, append_unique)
 from recommendation_preferences import scan_scope_with_preferences
 from scan_scope import load_scope, normalize_name, origin_options, save_scope, scan_plan, scope_fingerprint, scope_summary, scan_window, scan_run_id
 from scanner import CurrentRouteGraph, WizzAYCFClient, _STATION_ALIASES
@@ -211,6 +212,12 @@ def create_app(*, local_catalogue=False):
     @app.get("/")
     def index():
         scope_ctx = current_scope_run()
+        from airport_catalog import country_for, PDF_AIRPORT_GROUPS
+        departures = (scanned_departures(db, scope_ctx["run_id"], scope_ctx["scope"], date.today())
+                      if scope_ctx["usable"] else scope_ctx["scope"]["origins"])
+        search_origins = {name: {"country": country_for(name),
+                                 "code": "" if normalize_name(name) in PDF_AIRPORT_GROUPS else airport_code(name)}
+                          for name in departures}
         if scope_ctx["partial"]:
             from termux.run_state import read_status
             scan_status = read_status()
@@ -219,7 +226,8 @@ def create_app(*, local_catalogue=False):
                 scope_ctx["deferred_scan"] = scan_status
         vault = _vault_or_none()
         return render_template(
-            "index.html", scope_ctx=scope_ctx, connected=bool(vault and vault.exists()),
+            "index.html", scope_ctx=scope_ctx, search_origins=search_origins,
+            connected=bool(vault and vault.exists()),
             default_start=date.today().isoformat(), default_return=(date.today() + timedelta(days=2)).isoformat(),
             cache_stats=db.stats(scope_ctx["run_id"] or ""),
         )
@@ -269,7 +277,9 @@ def create_app(*, local_catalogue=False):
         if not submitted_origins and request.form.get("origin"):
             submitted_origins = [request.form.get("origin")]
         raw_origins = [str(x).strip() for x in submitted_origins if str(x).strip()]
-        cities = city_lookup(graph)
+        scope_ctx = current_scope_run()
+        departures = scanned_departures(db, scope_ctx["run_id"], scope_ctx["scope"], date.today())
+        cities = city_lookup(graph, departures)
         canonical_origins = []
         for raw in raw_origins:
             city = cities.get(normalize_name(raw))
@@ -278,13 +288,15 @@ def create_app(*, local_catalogue=False):
         if any(not cities.get(normalize_name(raw)) for raw in raw_origins):
             flash("Choose starting airports from the current AYCF route list.", "warning")
             return redirect(url_for("index"))
-        if not canonical_origins:
-            flash("Select at least one starting airport.", "warning")
-            return redirect(url_for("index"))
         destination_raw = (request.form.get("destination") or "").strip()
         destination = cities.get(normalize_name(destination_raw)) if destination_raw else None
         if destination_raw and not destination:
             flash("Choose a destination from the current AYCF route list.", "warning")
+            return redirect(url_for("index"))
+        if not raw_origins and destination:
+            canonical_origins = discovery_origins(departures)
+        if not canonical_origins:
+            flash("Select a starting airport or search for a destination from any scanned airport.", "warning")
             return redirect(url_for("index"))
         canonical_origins = [o for o in canonical_origins if o != destination]
         if not canonical_origins:
@@ -300,13 +312,12 @@ def create_app(*, local_catalogue=False):
         min_transfer = _form_int("min_transfer_minutes", DEFAULT_MIN_TRANSFER, 120, 600)
         max_layover = DEFAULT_MAX_LAYOVER  # Discover up to 48h per connection; results filters narrow this.
         max_journey = DEFAULT_MAX_JOURNEY  # Journey duration is a reversible results filter.
-        wants_return = request.form.get("return_trip") == "on" and bool(destination)
+        wants_return = request.form.get("return_trip") == "on" and bool(destination and raw_origins)
         try:
             return_start = date.fromisoformat((request.form.get("return_start_date") or "").strip()) if wants_return else start_day
         except ValueError:
             return_start = start_day
         return_start = max(return_start, start_day)
-        scope_ctx = current_scope_run()
         if not scope_ctx["usable"]:
             flash("The new two-way scan scope has not completed yet. Run the morning cache first.", "warning")
             return redirect(url_for("index"))
@@ -333,7 +344,7 @@ def create_app(*, local_catalogue=False):
             return redirect(url_for("index"))
         outbound = decorate_itineraries(outbound, max_journey)[:max_results]
         returns = decorate_itineraries(returns, max_journey)[:max_results]
-        display_origins = raw_origins or canonical_origins
+        display_origins = raw_origins or ["Any scanned origin"]
         hubs = sorted({hub for row in outbound + returns for hub in row.get("hubs", [])})
         return render_template("results.html", outbound=outbound, returns=returns, origins=display_origins, origin=" + ".join(display_origins), destination=destination_raw or destination, start_date=start_day.isoformat(), return_start_date=return_start.isoformat() if wants_return else None, days=days, max_stops=max_stops, min_transfer_minutes=min_transfer, max_layover_minutes=max_layover, max_journey_minutes=max_journey, live_requests=0, return_requested=wants_return, result_source="morning-cache", cache_misses=len(search_db.missing), cache_stats=db.stats(cache_run_id), results_limited=(len(outbound) >= max_results or len(returns) >= max_results), result_hubs=hubs)
 

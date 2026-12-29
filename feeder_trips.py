@@ -285,8 +285,10 @@ def match_feeders(opportunities, offers, max_price_gbp=40, min_transfer_minutes=
                   max_layover_minutes=1440, now=None):
     """Return priced outbound journeys; fees in different currencies stay separate."""
     current = _now(now)
-    ceiling = Decimal(str(max_price_gbp))
-    if not ceiling.is_finite() or ceiling <= 0:
+    # An explicit unfiltered view may include higher prices for comparison.
+    # Scheduled searches and the default view keep the strict £40 ceiling.
+    ceiling = None if max_price_gbp is None else Decimal(str(max_price_gbp))
+    if ceiling is not None and (not ceiling.is_finite() or ceiling <= 0):
         raise ValueError('The feeder budget must be a positive GBP amount.')
     opportunities = opportunities.get('opportunities', []) if isinstance(opportunities, dict) else opportunities
     min_transfer_minutes = max(120, int(min_transfer_minutes))
@@ -294,7 +296,7 @@ def match_feeders(opportunities, offers, max_price_gbp=40, min_transfer_minutes=
     wizz_age_limit = timedelta(hours=_hours_setting('AYCF_FEEDER_WIZZ_MAX_AGE_HOURS', 24))
     by_hub = defaultdict(list)
     for offer in current_fares(offers, now=current):
-        if Decimal(offer['price_gbp']) < ceiling:
+        if ceiling is None or Decimal(offer['price_gbp']) < ceiling:
             by_hub[offer['destination']].append(offer)
     results, seen = [], set()
     for opportunity in opportunities:

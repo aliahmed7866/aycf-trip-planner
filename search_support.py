@@ -1,9 +1,12 @@
 """Shared search defaults, validation and presentation for both HTTP endpoints."""
+import json
 import os
 from datetime import datetime
 
 from flask import request
-from scan_scope import AIRPORT_GROUPS, normalize_name, journey_hubs, endpoint_matches, endpoint_excluded
+from airport_catalog import airport_code, airport_labels
+from scan_scope import (AIRPORT_GROUPS, normalize_name, journey_hubs, endpoint_matches,
+                        endpoint_excluded, endpoint_key, concrete_route_allowed)
 from scanner import CurrentRouteGraph
 
 DEFAULT_MAX_STOPS = 2
@@ -28,13 +31,73 @@ def env_int(name, default, minimum, maximum):
     return bounded_int(os.environ.get(name), default, minimum, maximum)
 
 
-def city_lookup(graph):
+def scanned_departures(db, run_id, scope, today):
+    """Map selectable airports to the route keys actually used by this scan.
+
+    A completed check covers its requested airports even when no seats
+    appeared. For partial groups only the saved flights identify departures.
+    """
+    if not run_id:
+        return {}
+    params = (run_id, today.isoformat())
+    with db.connect() as conn:
+        flights = conn.execute("""
+            SELECT DISTINCT origin, COALESCE(NULLIF(physical_origin, ''), origin),
+                            COALESCE(NULLIF(physical_destination, ''), destination)
+            FROM route_flights WHERE pdf_run_id=? AND travel_date>=?
+            ORDER BY origin, 2, 3""", params).fetchall()
+        checks = conn.execute("""
+            SELECT DISTINCT origin, destination, request_pairs_json, flight_count=0
+            FROM route_checks WHERE pdf_run_id=? AND travel_date>=? AND complete=1
+            ORDER BY origin, destination""", params).fetchall()
+
+    bases = {endpoint_key(name): name for name in scope.get('origins', [])}
+    labels = airport_labels()
+    departures = {}
+
+    def add(logical, physical, destination):
+        if not concrete_route_allowed(physical, destination, scope):
+            return
+        key = endpoint_key(physical)
+        # Keep configured names stable for saved searches. Older checks may
+        # contain IATA codes where recent scans use readable names.
+        label = bases.get(key, labels.get(physical.upper(), physical))
+        departures.setdefault(key, (label, logical))
+
+    for logical, physical, destination in flights:
+        add(logical, physical, destination)
+    for logical, destination, raw_pairs, empty in checks:
+        try:
+            pairs = json.loads(raw_pairs) if raw_pairs else []
+        except (ValueError, TypeError):
+            pairs = []
+        if not pairs and empty:
+            add(logical, logical, destination)
+        if isinstance(pairs, list):
+            for pair in pairs:
+                if isinstance(pair, list) and len(pair) == 2 and all(isinstance(s, str) and s for s in pair):
+                    add(logical, *pair)
+
+    order = sorted(departures, key=lambda key: (key not in bases, normalize_name(departures[key][0])))
+    return dict(departures[key] for key in order)
+
+
+def discovery_origins(departures):
+    """Search each cached route key once when no specific airport was selected."""
+    return sorted(set(departures.values()), key=normalize_name)
+
+
+def city_lookup(graph, departures=None):
     cities = {normalize_name(city): city for city in graph.cities()}
     for group, members in AIRPORT_GROUPS.items():
         city = cities.get(normalize_name(group))
         if city:
             for member in members:
                 cities.setdefault(normalize_name(member), city)
+    for label, logical in (departures or {}).items():
+        cities[normalize_name(label)] = logical
+        if normalize_name(label) not in AIRPORT_GROUPS and (code := airport_code(label)):
+            cities[normalize_name(code)] = logical
     return cities
 
 

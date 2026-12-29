@@ -26,6 +26,11 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
     free_feed = FreeFareFeed(store)
     google = GooglePageChecks(store)
 
+    @bp.app_template_global()
+    def manchester_preview(run):
+        from manchester_preview import cached_preview
+        return cached_preview(store, run)
+
     @bp.app_template_filter('manchester_time')
     def display_time(value):
         try:
@@ -36,6 +41,7 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
     def page_context():
         values = {name: request.args.get(name, default) for name, default in {
             'country': '', 'min_transfer': '180', 'max_layover': '1440', 'wizz_legs': '2', 'sort':'price', 'leave_on':'',
+            'budget': 'under40',
         }.items()}
         errors = []
         if values['country'] not in ('', *DEFAULT_COUNTRIES):
@@ -47,6 +53,8 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
             if values[name] not in choices:
                 errors.append('Choose a connection limit from the list.')
                 values[name] = default
+        if values['budget'] not in {'under40', 'all'}:
+            values['budget'] = 'under40'
         if values['sort'] not in {'price','duration','departure'}:
             values['sort'] = 'price'
         if values['leave_on']:
@@ -69,20 +77,36 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
         targets = {(target['hub'], target['date']):target for target in target_items}
         return values, errors, report, all_days, targets
 
-    def snapshot(report, days, targets):
+    def fallback_days(report, days, targets, plan):
+        # Try Ryanair first, then check missing connections independently
+        # even if the first source is cooling down.
+        if not plan['enabled'] or plan['running'] or plan['due_dates'] or not targets:
+            return []
+        return google.due_days(report, targets.values(), days)
+
+    def snapshot(report, days, targets, values):
         plan = free_feed.plan(days)
         offers = store.list_offers(from_day=datetime.now(UK_ZONE).date().isoformat())
-        matches = match_feeders(report, offers, min_transfer_minutes=report['min_transfer_minutes'],
-                               max_layover_minutes=report['max_layover_minutes'])
+        matches = match_feeders(report, offers, max_price_gbp=None,
+                                min_transfer_minutes=report['min_transfer_minutes'],
+                                max_layover_minutes=report['max_layover_minutes'])
         for trip in matches:
             offer = trip['feeder']
             offer['departure_local'] = datetime.fromisoformat(offer['departure']).astimezone(UK_ZONE).isoformat()
             offer['arrival_local'] = datetime.fromisoformat(offer['arrival']).astimezone(airport_zone(offer['destination'])).isoformat()
-        board = fare_board(days, targets, offers, matches, plan)
+        matches = [trip for trip in matches if trip['feeder']['departure_local'][:10] in days]
+        higher = [trip for trip in matches if Decimal(trip['feeder_price_gbp']) >= 40]
+        if values['budget'] != 'all':
+            matches = [trip for trip in matches if Decimal(trip['feeder_price_gbp']) < 40]
+        board = fare_board(days, targets, offers, matches, plan, all_prices=values['budget'] == 'all')
+        for day in board:
+            day['higher_count'] = sum(trip['feeder']['departure_local'][:10] == day['date'] for trip in higher)
+        plan['fallback_dates'] = fallback_days(report, days, targets, plan)
         google_status = google.status()
         # A new scan, expiry or a price outside the budget can change the board
         # even with an unchanged airline check time and no priced journeys.
-        revision = json.dumps([report, matches, board, google_status['pause'], google_status['usage'],
+        revision = json.dumps([report, matches, board, plan['state'], plan['fallback_dates'],
+                               google_status['pause'], google_status['usage'],
                                sorted(google_status['recent'].items())], sort_keys=True, separators=(',', ':'))
         plan['revision'] = hashlib.sha256(revision.encode()).hexdigest()[:24]
         return plan, offers, matches, board, google_status
@@ -98,9 +122,23 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
             return jsonify(message=errors[0]), 400
         if values['leave_on'] and values['leave_on'] not in days:
             days = []
-        results = free_feed.check_dates(days, automatic=True) if request.method == 'POST' else []
-        response = jsonify(plan=snapshot(report, days, targets)[0],
-                           changed=any(not item.get('cached', True) for item in results))
+        changed = False
+        if request.method == 'POST':
+            # A visible browser asks for one date per round-trip so early
+            # results appear immediately. Keep bulk Ryanair requests compatible.
+            step = request.form.get('step', '')
+            plan = free_feed.plan(days)
+            if step not in ('', 'next', 'fallback'):
+                return jsonify(message='Choose a valid fare check.'), 400
+            if step == 'fallback':
+                due = fallback_days(report, days, targets, plan)
+                if due:
+                    changed = bool(google.fill_gaps(report, targets.values(), due[:1]))
+            else:
+                batch = plan['due_dates'][:1] if step == 'next' else days
+                results = free_feed.check_dates(batch, automatic=True)
+                changed = any(not item.get('cached', True) for item in results)
+        response = jsonify(plan=snapshot(report, days, targets, values)[0], changed=changed)
         response.headers['Cache-Control'] = 'no-store'
         return response
 
@@ -221,10 +259,13 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
                     return redirect(url_for('feeders.page', **values))
                 else:
                     errors.append('Choose a valid action.')
-        current_free_plan, offers, matches, board, google_status = snapshot(report, days, all_targets)
+        current_free_plan, offers, matches, board, google_status = snapshot(report, days, all_targets, values)
         for offer in offers:
             offer['departure_local'] = datetime.fromisoformat(offer['departure']).astimezone(UK_ZONE).isoformat()
         matches = present_matches(matches, values['sort'], values['leave_on'])
+        visible_days = [day for day in board if not values['leave_on'] or day['date'] == values['leave_on']]
+        fare_count = sum(len(day['rows']) for day in visible_days)
+        higher_count = sum(day['higher_count'] for day in visible_days)
         covered = {(row['hub'], row['feeder']['departure_local'][:10]) for row in matches}
         target_items = list(targets.values())
         for target in target_items:
@@ -260,7 +301,8 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
                 groups.setdefault(target['date'], []).append(target)
             bundle = next((group[:5] for group in groups.values() if len(group) > 1), [])
         return render_template('feeder_trips.html', values=values, errors=errors, report=report,
-                               matches=matches[:100], total_matches=len(matches),
+                               matches=matches[:100], total_matches=len(matches), visible_days=visible_days,
+                               fare_count=fare_count, higher_count=higher_count,
                                targets=visible, google=google_status, bundle=bundle, missing_count=len(missing),
                                page_number=page_number, page_count=page_count,
                                hubs=hubs, countries=DEFAULT_COUNTRIES, connected=bool(api_key),

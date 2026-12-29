@@ -133,10 +133,18 @@ class FeederStore:
             connection.close()
 
     @staticmethod
-    def _put_offer(connection, offer, query_key=None):
+    def _put_offer(connection, offer, query_key=None, *, keep_newer=False):
         offer = dict(offer)
         offer_id = _offer_id(offer, query_key or "manual")
         offer["id"] = offer_id
+        if keep_newer:
+            # A successful page refresh can return an older cached price.
+            # Compare timestamps only within this exact source and flight.
+            row = connection.execute("SELECT payload FROM offers WHERE id=?", (offer_id,)).fetchone()
+            if row:
+                prior = json.loads(row["payload"])
+                if datetime.fromisoformat(prior["observed_at"]) > datetime.fromisoformat(offer["observed_at"]):
+                    return prior
         connection.execute("""
             INSERT INTO offers(id, origin, destination, departure_date, source, provider_query_key, payload)
             VALUES (?, ?, ?, ?, ?, ?, ?)

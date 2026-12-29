@@ -24,11 +24,18 @@ Read the [research and implementation notes](docs/FREE_TECH_ENHANCEMENTS.md).
 
 ## Manchester connections
 
-Open **More → Manchester connections** to find a Ryanair/easyJet flight from
-Manchester for **less than £40 per adult**, followed by up to two AYCF flights
-to Egypt, Saudi Arabia, Georgia or Armenia. The rebuilt planner puts complete
-journeys first, with exact airport/time matching, transfer windows, overnight
-labels and sorting by fare, whole-journey duration or departure.
+The **Manchester connections** shortcut on Search shows the cheapest current
+one-way cash fare in the four-day window. That price covers just the first
+flight. Open the shortcut to see which flights connect to AYCF.
+
+The default search pairs Ryanair or easyJet flights **under £40 per adult**
+with up to two AYCF flights to Egypt, Saudi Arabia, Georgia or Armenia. Choose
+**All prices** to compare higher fares that meet the same airport and timing
+rules. The price switch only changes which journeys are displayed. It does
+not change the automated budget, SerpApi allowance or manual fare limit.
+Cards show airport-local times and separate the first flight in pounds from
+AYCF fees in euros. Use **Filters** to change the country, travel date,
+transfer limits, number of AYCF flights or sorting.
 
 **Every current scan covers today and the next three Manchester dates.**
 Once Wizz preflight succeeds, Termux starts a separate no-key Ryanair lookup
@@ -38,11 +45,12 @@ find any onward flights. On completion, partial results or a current scan,
 AYCF checks for gaps and rematches all fresh prices. The existing Termux
 scheduler can catch up with the page closed. Android must allow Termux to run.
 
-**Tap a day** to filter the trips. Open **Airport prices from MAN** to see
-one fare per airport, local times and why a price might not make a trip.
-The featured fare prioritises real connections, then possible transfer airports,
-then other airports. Prices at £40 or more are for context only. A checked
-day can have no returned fares. A missing price does not mean sold out.
+**Tap a day** to see its journeys and prices. The day tiles show the airport
+alongside the fare, prioritising flights that connect. **Airport prices from
+MAN** lists the individual departures, even when multiple flights serve the
+same airport. Filter by name, airport code, airline or flight number. The
+list includes other fares for comparison and explains exclusions. A missing
+price means there is no current quote to show. Other flights may exist.
 
 - A new scan can refresh a Ryanair day after an hour. Routine checks use a
   six-hour cache. Up to 12 requests per rolling day are shared across the
@@ -54,9 +62,11 @@ day can have no returned fares. A missing price does not mean sold out.
   then pause for six hours. A route and date are cached for two hours.
   At most six of the eight daily page checks run automatically.
 - **Pause free checks** stops both automatic sources. To disable only the
-  Google fallback use **Sources → Google Flights**. Pauses survive updates.
-  While visible, the page catches up on due Ryanair dates and refreshes
-  results in place. Opening the page uses no SerpApi credit.
+  Google fallback use **Fare sources → Google Flights**. Pauses survive updates.
+  While visible, the page checks due Ryanair dates one at a time, then tries
+  eligible gaps through the same Google checks used by Termux. Prices and
+  connections appear in place as each date finishes. Opening the page uses
+  no SerpApi credit.
 - **SerpApi** remains optional. If already configured, a batch can check up
   to four dates every six hours, one request per date with up to five
   airports. It skips matching pairs and prioritises gaps in public page
@@ -72,7 +82,7 @@ number and price before confirming.
 If you have not configured SerpApi, the free Ryanair feed and manual entry still
 work. To add SerpApi, put `export AYCF_SERPAPI_KEY='your-own-free-key'` in the
 existing `$HOME/.config/aycf/env` (or your `AYCF_CONFIG_DIR` environment file),
-then restart AYCF. **Data sources → SerpApi → Test SerpApi connection** checks the
+then restart AYCF. **Fare sources → SerpApi → Test SerpApi connection** checks the
 loaded key and account allowance without spending a flight-search credit or
 showing the key. No credential migration or re-entry is needed for existing users.
 
@@ -205,7 +215,13 @@ python login_wizz.py
 
 ## Interactive search
 
-The main page puts route search first. Open **Start from** to choose multiple airports, add destinations or choose **Anywhere**, then set your travel date and search window. **More journey options** contains stops, connection comfort and return search. Short trips and Manchester connections have separate cards, while **Your flight scan** holds refresh controls and coverage settings.
+Open **Start from** to choose one or more airports from the current scan.
+The list includes checked departures outside the UK, reverse routes and
+transfer airports. Search by airport name, code or country. A completed
+check can have no seats, so selecting an airport does not guarantee a flight.
+Choose **Anywhere** to explore from an airport, or leave the start empty and
+enter a destination to search all scanned departures. The search reads the
+saved scan without adding routes to the next scan. Set your travel date and search window. **More journey options** contains stops, connection comfort and return search. Short trips and Manchester connections have separate cards, while **Your flight scan** holds refresh controls and coverage settings.
 
 The shared navigation keeps Search, Short trips, Flights and Watches visible; **More** contains Manchester connections, stability, scan settings, system status and app installation. On phones the form appears before the secondary tools.
 

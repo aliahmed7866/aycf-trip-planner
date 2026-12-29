@@ -144,6 +144,19 @@ def test_failure_and_partial_page_keep_previous_quotes(feed):
     assert feed.store.list_offers()==previous
 
 
+@pytest.mark.parametrize('partial', [False, True])
+def test_older_cached_price_cannot_replace_a_more_recent_fare(feed, partial):
+    first = {'offers':[offer(number='FR5678')], 'over_budget':[offer(price='70.00')]}
+    feed.refresh(DAY, fetcher=lambda *a, **kw: first, now=NOW)
+    cached = dict(offer(price='16.99'), observed_at=(NOW-timedelta(hours=4)).isoformat())
+    reply = {'offers':[cached], 'partial':partial}
+    feed.refresh(DAY, fetcher=lambda *a, **kw: reply, now=NOW+timedelta(hours=1), after_scan=True)
+    saved = {row['flight_number']:row for row in feed.store.list_offers()}
+    assert saved['FR1234']['price_gbp'] == '70.00'
+    assert saved['FR1234']['observed_at'] == NOW.isoformat()
+    assert ('FR5678' in saved) == partial
+
+
 def test_global_block_stops_other_dates_for_six_hours(feed):
     def fail(*a,**kw): raise FreeFeedError('blocked')
     assert feed.refresh(DAY,fetcher=fail,now=NOW)['state']=='error'

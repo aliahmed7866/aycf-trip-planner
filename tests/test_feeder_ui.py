@@ -32,6 +32,7 @@ def page_app(tmp_path, monkeypatch):
     monkeypatch.delenv('AYCF_SERPAPI_KEY', raising=False)
     import feeder_free_store
     monkeypatch.setattr(feeder_free_store, 'fetch_ryanair_day', lambda *a, **kw: {'offers': []})
+    monkeypatch.setattr('feeder_google.fetch_google', lambda *a, **kw: [])
     store = FeederStore(tmp_path / 'feeders.sqlite3')
     app = Flask(__name__, template_folder=str(ROOT / 'templates'), static_folder=str(ROOT / 'static'))
     app.secret_key = 'test'
@@ -530,3 +531,131 @@ def test_phone_four_date_prices_filtering_and_over_budget_explanation(page_app, 
     finally:
         server.shutdown()
         thread.join(timeout=5)
+
+
+def test_single_day_updates_use_fallback_only_for_gaps_and_always_respect_pause(page_app, monkeypatch):
+    from feeder_free_store import FreeFareFeed
+    from unittest.mock import Mock
+    day = page_app.config['FEEDER_TEST_DAY']
+    store = page_app.config['FEEDER_TEST_STORE']
+    feed = FreeFareFeed(store)
+    client = page_app.test_client()
+    finder = Mock(return_value={'offers': []})
+    fallback = Mock(return_value=[])
+    monkeypatch.setattr('feeder_free_store.fetch_ryanair_day', finder)
+    monkeypatch.setattr('feeder_google.fetch_google', fallback)
+    endpoint = '/feeder-trips/ryanair'
+    client.get('/feeder-trips')
+    request = dict(step='fallback', csrf_token='valid', hub='WMI', date='2025-01-01')
+    assert client.post(endpoint, data={'step': 'fallback'}).status_code == 400
+    assert not client.get(endpoint).json['plan']['fallback_dates']
+    assert not client.post(endpoint, data=request).json['changed']
+    finder.assert_not_called()
+    fallback.assert_not_called()
+    assert client.post(endpoint, data=dict(request, step='next')).json['plan']['fallback_dates'] == [day]
+    assert finder.call_count == 1
+    feed.set_google_enabled(False)
+    assert not client.post(endpoint, data=request).json['changed']
+    feed.set_google_enabled(True)
+    feed.set_enabled(False)
+    assert not client.post(endpoint, data=request).json['changed']
+    fallback.assert_not_called()
+    feed.set_enabled(True)
+    assert client.post(endpoint, data=request).json['changed']
+    assert not client.post(endpoint, data=request).json['changed']
+    assert fallback.call_count == 1 and fallback.call_args.args == ('BUD', day)
+    assert store.usage()['usage_24h'] == 0
+
+
+def test_phone_shows_fares_as_they_arrive_and_keeps_filter_and_matching_times(page_app, monkeypatch):
+    import threading
+    from werkzeug.serving import make_server
+    playwright = pytest.importorskip('playwright.sync_api')
+    day = page_app.config['FEEDER_TEST_DAY']
+    arrived, release = threading.Event(), threading.Event()
+    sources = []
+
+    def quote(now, number, price, hour):
+        return dict(origin='MAN', destination='BUD', airline='easyJet' if number.startswith('U2') else 'Ryanair',
+                    flight_number=number, price_gbp=price, departure=f'{day}T{hour:02d}:00Z',
+                    arrival=f'{day}T{hour+2:02d}:00Z', observed_at=now.isoformat())
+
+    def finder(date, now=None):
+        sources.append(('Ryanair', date))
+        # Cheap flights arrive too late for the 16:00 UTC AYCF departure.
+        return {'offers': [quote(now, 'FR100', '11.99', 13), quote(now, 'FR101', '14.50', 14)],
+                'over_budget': [quote(now, 'FR103', '55.00', 6)]}
+
+    def fallback(hub, date, now=None):
+        sources.append((hub, date))
+        arrived.set()
+        assert release.wait(15)
+        return [quote(now, 'U21234', '27.05', 7) | {'source': 'Google Flights (indicative)'}]
+
+    monkeypatch.setattr('feeder_free_store.fetch_ryanair_day', finder)
+    monkeypatch.setattr('feeder_google.fetch_google', fallback)
+    server = make_server('127.0.0.1', 0, page_app, threaded=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with playwright.sync_playwright() as p:
+            browser = p.chromium.launch()
+            page = browser.new_page(viewport={'width': 320, 'height': 730})
+            page.set_default_timeout(7000)
+            errors = []
+            page.on('pageerror', lambda error: errors.append(str(error)))
+            page.goto(f'http://127.0.0.1:{server.server_port}/feeder-trips?leave_on={day}&sort=duration')
+            page.evaluate('window.samePage = true')
+            assert arrived.wait(7)
+            expect = playwright.expect
+            expect(page.locator('#matches-title')).to_have_text('0 priced connections')
+            expect(page.locator('.fare-line:visible')).to_have_count(3)
+            expect(page.locator('.higher-fares')).to_contain_text('1 more connection')
+            page.locator('#fare-filter').fill('easyJet')
+            expect(page.locator('[data-filter-count]')).to_contain_text('No matching')
+            release.set()
+            expect(page.locator('#matches-title')).to_have_text('1 priced connection')
+            expect(page.locator('#fare-filter')).to_have_value('easyJet')
+            expect(page.locator('.fare-line:visible')).to_have_count(1)
+            expect(page.locator('.fare-line:visible')).to_contain_text('£27.05')
+            expect(page.locator('.fare-line:visible')).to_contain_text('Fits AYCF')
+            expect(page.locator('.manchester-trip')).to_contain_text('MAN → BUD → KUT')
+            expect(page.locator('.manchester-trip')).to_contain_text('7h 00m at BUD')
+            expect(page.locator('.manchester-trip')).to_contain_text('€9.99 AYCF')
+            expect(page.locator('.fare-days')).to_contain_text('£27.05')
+            assert page.evaluate('window.samePage')
+            page.locator('#fare-filter').fill('')
+            page.locator('[data-show-fares]').click()
+            expect(page.locator('.fare-line:visible')).to_have_count(4)
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            page.get_by_role('link', name='All prices', exact=True).click()
+            expect(page.locator('#matches-title')).to_have_text('2 priced connections')
+            expect(page.locator('#connections')).to_contain_text('£55.00')
+            assert 'sort=duration' in page.url and f'leave_on={day}' in page.url
+            assert sources == [('Ryanair', day), ('BUD', day)]
+            assert not errors
+            browser.close()
+    finally:
+        release.set()
+        server.shutdown()
+        server.server_close()
+        thread.join(5)
+
+
+def test_two_aycf_legs_show_each_wait_and_both_fees_in_the_journey(page_app):
+    day = page_app.config['FEEDER_TEST_DAY']
+    option = page_app.config['FEEDER_TEST_REPORT']['opportunities'][0]
+    first = option['legs'][0]
+    second = dict(first, flight_number='W6333', origin='WAW', origin_name='Warsaw Chopin',
+                  departure=day+'T21:00Z', arrival=day+'T23:00Z',
+                  departure_local=day+'T22:00+01:00', arrival_local=day+'T23:00Z')
+    first.update(destination='WAW', destination_name='Warsaw Chopin',
+                 arrival=day+'T17:30Z', arrival_local=day+'T18:30+01:00')
+    option.update(wizz_legs=2, final_arrival=second['arrival'], legs=[first, second])
+    client = page_app.test_client()
+    client.get('/feeder-trips')
+    response = client.post('/feeder-trips', data=manual_form(day), follow_redirects=True)
+    assert response.status_code == 200
+    assert 'MAN → BUD → WAW → KUT' in response.text
+    assert '3h 30m at WAW' in response.text
+    assert '£29.99' in response.text and '€19.98 AYCF' in response.text

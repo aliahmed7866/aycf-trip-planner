@@ -6,6 +6,54 @@
   let lastPlan = initial ? JSON.parse(initial.textContent) : null;
   let lastSignature = lastPlan ? signature(lastPlan) : '';
 
+  // Search the returned flights locally, including later departures at the same airport.
+  let filterText = '';
+  const expandedDays = new Set();
+  function filterFares() {
+    const list = document.getElementById('fare-results');
+    const tools = list?.querySelector('.fare-tools');
+    if (!tools) return;
+    tools.hidden = false;
+    const input = tools.querySelector('input');
+    if (input.value !== filterText) input.value = filterText;
+    const normalized = value => value.normalize('NFD').replace(/[\u0300-\u036f\s]/g, '').toLowerCase();
+    const query = normalized(filterText);
+    let total = 0;
+    for (const day of list.querySelectorAll('.fare-day')) {
+      const button = day.querySelector('[data-show-fares]');
+      const expanded = expandedDays.has(day.dataset.date);
+      let count = 0;
+      for (const row of day.querySelectorAll('[data-flight]')) {
+        const match = normalized(row.dataset.flight).includes(query);
+        if (match) count++;
+        row.hidden = !match || (!query && !expanded && count > 3);
+      }
+      day.hidden = Boolean(query && count === 0);
+      total += count;
+      if (button) {
+        button.hidden = Boolean(query);
+        button.textContent = expanded ? 'Show fewer' : `Show all ${count} flights`;
+        button.setAttribute('aria-expanded', String(expanded));
+      }
+    }
+    tools.querySelector('[data-filter-count]').textContent = !query ? '' :
+      total ? `${total} matching flight${total === 1 ? '' : 's'}` : 'No matching flights in the returned fares.';
+  }
+  document.addEventListener('input', event => {
+    if (event.target.id !== 'fare-filter') return;
+    filterText = event.target.value;
+    filterFares();
+  });
+  document.addEventListener('click', event => {
+    const button = event.target.closest('[data-show-fares]');
+    if (!button) return;
+    const day = button.closest('.fare-day').dataset.date;
+    if (expandedDays.has(day)) expandedDays.delete(day);
+    else expandedDays.add(day);
+    filterFares();
+  });
+  filterFares();
+
   // Native forms remain usable without JavaScript. Delegation also covers cards
   // updated after a background check; do not auto-refresh during navigation.
   document.addEventListener('submit', event => {
@@ -34,9 +82,18 @@
     day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'
   }).format(new Date(value));
 
+  function reportStatus(text, hideAtTop = false) {
+    message.textContent = text;
+    const live = document.querySelector('[data-live-check]');
+    if (live) {
+      live.hidden = hideAtTop;
+      live.textContent = text;
+    }
+  }
+
   function renderPlan(plan) {
     lastPlan = plan;
-    message.textContent = plan.message;
+    reportStatus(plan.message, plan.state === 'ready');
     const badge = panel.querySelector('[data-auto-badge]');
     badge.textContent = plan.enabled ? 'Automatic · free' : 'Automatic checks paused';
     badge.classList.toggle('success', plan.enabled);
@@ -72,10 +129,12 @@
     if (!next.getElementById('connections')) throw new Error('Results unavailable');
     // Preserve forms, keyboard focus and expanded evidence. No full-page reload.
     let complete = true;
-    for (const id of ['connections', 'manchester-stats', 'missing-fares', 'free-source', 'google-source', 'serpapi-source']) {
+    for (const id of ['connections', 'manchester-stats', 'fare-results', 'missing-fares', 'fare-observations', 'free-source', 'google-source', 'serpapi-source']) {
       const current = document.getElementById(id), replacement = next.getElementById(id);
       if (!current || !replacement) continue;
-      if (current.contains(document.activeElement)) { complete = false; continue; }
+      const active = document.activeElement;
+      const keepFilter = id === 'fare-results' && active?.id === 'fare-filter';
+      if (!keepFilter && current.contains(active)) { complete = false; continue; }
       const details = [current, ...current.querySelectorAll('details')];
       const newDetails = [replacement, ...replacement.querySelectorAll('details')];
       details.forEach((item, index) => {
@@ -84,6 +143,14 @@
         }
       });
       current.replaceWith(replacement);
+      if (id === 'fare-results') {
+        filterFares();
+        if (keepFilter) {
+          const field = document.getElementById('fare-filter');
+          field?.focus({preventScroll:true});
+          field?.setSelectionRange(active.selectionStart, active.selectionEnd);
+        }
+      }
     }
     return complete;
   }
@@ -102,21 +169,24 @@
       const status = await request(endpoint, { headers: { Accept: 'application/json' } });
       ({ plan } = await status.json());
       renderPlan(plan);
-      if (plan.enabled && plan.due_dates.length && !document.hidden && !navigating) {
-        message.textContent = 'Checking Ryanair fares in the background. You can keep browsing.';
+      const step = plan.due_dates.length ? 'next' : plan.fallback_dates.length ? 'fallback' : '';
+      if (plan.enabled && step && !document.hidden && !navigating) {
+        reportStatus(step === 'fallback' ? 'Checking Google Flights for missing connections…' :
+          'Checking Ryanair fares in the background. You can keep browsing.');
         const response = await request(endpoint, { method: 'POST',
-          headers: { Accept: 'application/json' }, body: new URLSearchParams({ csrf_token: token }) });
+          headers: { Accept: 'application/json' }, body: new URLSearchParams({ csrf_token: token, step }) });
         ({ plan, changed } = await response.json());
       }
       if (!navigating && (changed || signature(plan) !== lastSignature)) {
         if (await refreshResults()) lastSignature = signature(plan);
       }
       if (!navigating) renderPlan(plan);
-      if (plan.enabled && plan.due_dates.length) delay = 1500;
+      if (plan.enabled && (plan.due_dates.length || plan.fallback_dates.length)) delay = changed ? 250 : 3000;
+      else if (plan.running.length) delay = 5000;
     } catch (_) {
-      message.textContent = stopped
+      reportStatus(stopped
         ? 'Refresh this page to reconnect automatic checks. Saved fares are still available.'
-        : 'Could not update just now. We’ll retry automatically; saved fares are still available.';
+        : 'Could not update just now. We’ll retry automatically; saved fares are still available.');
     } finally {
       busy = false;
       if (plan) panel.querySelector('[data-free-check]').disabled = !plan.due_dates.length;

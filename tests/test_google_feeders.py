@@ -132,6 +132,53 @@ def test_explicit_age_and_network_errors():
     assert 'sensitive' not in str(exc.value)
 
 
+def test_new_google_price_remains_visible_when_it_no_longer_qualifies(tmp_path):
+    from feeder_free_store import FreeFareFeed
+    from manchester_planner import fare_board
+    store = FeederStore(tmp_path/'quotes.db')
+    free = FreeFareFeed(store)
+    pages = GooglePageChecks(store)
+    report = {'opportunities':[dict(hub='BUD', id='one', wizz_legs=1, oldest_checked=NOW.isoformat(),
+                                   first_departure=DAY+'T14:00:00+00:00', final_arrival=DAY+'T17:00:00+00:00')]}
+    pages.check('BUD', DAY, now=NOW, fetcher=lambda *a, **kw: parse(page_row(2999)))
+    assert match_feeders(report, store.list_offers(), now=NOW)
+    later = NOW + timedelta(hours=2)
+    session = MagicMock()
+    response = session.get.return_value.__enter__.return_value
+    response.status_code = 200
+    response.headers = {'Content-Type': 'text/html'}
+    response.iter_content.return_value = [html(page_row(5250), page_row(1999, currency='EUR')).encode()]
+    note = pages.check('BUD', DAY, now=later, fetcher=lambda *a, **kw: fetch_google(*a, session=session, **kw))
+    assert '0 under £40' in note
+    offers = store.list_offers()
+    assert not match_feeders(report, offers, now=later)
+    board = fare_board([DAY], {('BUD', DAY):{}}, offers, [], free.plan([DAY], later), now=later)
+    assert board[0]['featured']['price'] == '52.50'
+    assert board[0]['featured']['reason'] == 'Over budget'
+    # A cached result from the first page cannot bring the cheap fare back.
+    pages.check('BUD', DAY, now=later+timedelta(hours=2), fetcher=lambda *a, **kw: parse(page_row(2999)))
+    assert store.list_offers() == offers
+
+
+def test_gap_checks_use_selected_transfer_limits(tmp_path, monkeypatch):
+    from feeder_free_store import FreeFareFeed
+    store = FeederStore(tmp_path/'quotes.db')
+    FreeFareFeed(store)
+    pages = GooglePageChecks(store)
+    store.save_offer(parse(page_row())[0])
+    ranked = [dict(hub='BUD', date=DAY)]
+    # 4h30 is enough for the default filter but not a requested six-hour change.
+    report = {'opportunities':[dict(hub='BUD', id='one', wizz_legs=1, oldest_checked=NOW.isoformat(),
+                                   first_departure=DAY+'T14:00:00+00:00', final_arrival=DAY+'T17:00:00+00:00')]}
+    assert not pages.due_days(report, ranked, [DAY], now=NOW)
+    report['min_transfer_minutes'] = 360
+    assert pages.due_days(report, ranked, [DAY], now=NOW) == [DAY]
+    monkeypatch.setattr(feeder_automation, 'rank_feeder_targets', lambda *a, **kw: ranked)
+    api = Mock(return_value=[])
+    feeder_automation.run_auto_checks(store, report, 'test-key', now=NOW, bundle=True, fetcher=api)
+    assert api.call_count == 1
+
+
 def test_combined_live_request_leases_quotas_and_exact_airports(tmp_path):
     store = FeederStore(tmp_path/'quotes.db')
     data = [offer() for _ in range(3)]
@@ -224,21 +271,28 @@ def test_automatic_page_checks_rotate_unmatched_groups_and_reserve_manual_capaci
     store.save_offer(parse(page_row())[0])
     fetch = Mock(return_value=[])
     control.set_google_enabled(False)
+    assert not pages.due_days(report, ranked, days, now=NOW)
     assert pages.fill_gaps(report, ranked, days, now=NOW, fetcher=fetch) == []
     control.set_google_enabled(True)
     control.set_enabled(False)
+    assert not pages.due_days(report, ranked, days, now=NOW)
     assert pages.fill_gaps(report, ranked, days, now=NOW, fetcher=fetch) == []
     control.set_enabled(True)
+    assert pages.due_days(report, ranked, days, now=NOW) == days
+    assert pages.status(NOW)['usage'] == 0
     checks = pages.fill_gaps(report, ranked, days, now=NOW, fetcher=fetch)
     assert [r['date'] for r in checks] == days
     assert checks[1]['hubs'] == list(hubs[1:6])  # already connected via BUD
     assert all(len(r['hubs']) == 5 for r in checks)
+    assert not pages.due_days(report, ranked, days, now=NOW)
     assert not pages.fill_gaps(report, ranked, days, now=NOW, fetcher=fetch)
     assert fetch.call_count == 4 and not store.usage(NOW)['usage_24h']
     later = NOW + timedelta(hours=2)
+    assert pages.due_days(report, ranked, days, now=later) == days[:2]
     more = pages.fill_gaps(report, ranked, days, now=later, fetcher=fetch)
     assert len(more) == 2 and more[0]['hubs'][:2] == ['PSA','RZE']
     assert pages.status(later)['usage'] == 6
+    assert not pages.due_days(report, ranked, days, now=later)
     assert not pages.fill_gaps(report, ranked, days, now=later, fetcher=fetch)
     pages.check('WRO', DAY, now=later, fetcher=fetch)
     assert fetch.call_count == 7
@@ -255,6 +309,7 @@ def test_consent_stops_automatic_groups_and_optional_api_still_covers_four_days(
     fetch = Mock(side_effect=PageError('blocked'))
     result = pages.fill_gaps(report, ranked, days, now=NOW, fetcher=fetch)
     assert len(result) == 1 and fetch.call_count == 1 and result[0]['state'] == 'blocked'
+    assert not pages.due_days(report, ranked, days, now=NOW+timedelta(hours=5))
     assert not pages.fill_gaps(report, ranked, days, now=NOW+timedelta(hours=5), fetcher=fetch)
     api = Mock(return_value=[])
     monkeypatch.setattr(feeder_automation, 'rank_feeder_targets', lambda *a, **kw: ranked)

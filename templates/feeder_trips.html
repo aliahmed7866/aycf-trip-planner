@@ -1,114 +1,87 @@
 {% extends "base.html" %}
 {% block title %}Manchester connections · AYCF{% endblock %}
-{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='manchester.css', v='20261224-travel') }}">{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='manchester.css', v='20261229-prices') }}">{% endblock %}
 {% block content %}
 {% from "_illustrations.html" import postcard %}
-{{ postcard('manchester', 'Manchester connections', 'MAN · One way') }}
-<p class="muted small mb-3">Ryanair or easyJet under £40, timed to meet your AYCF flights.</p>
+{{ postcard('manchester', 'Manchester connections', 'MAN · One way · 1 adult') }}
 {% for error in errors %}<div class="alert alert-warning" role="alert">{{ error }}</div>{% endfor %}
-<nav class="manchester-sections" aria-label="Manchester planner sections">
-  <a href="#connections">Journeys</a><a href="#missing-fares">Find fares</a><a href="#ryanair-status">Auto checks</a><a href="#data-sources">Sources</a>
-</nav>
-<details class="manchester-search surface" id="trip-preferences"><summary>Trip preferences <span>{{ values.country or 'All four countries' }} · {{ values.leave_on or 'all days' }}</span></summary><div class="mt-3">
-  <div class="manchester-heading"><div><p class="eyebrow">Make it your trip</p><h2 id="manchester-search-title">Find your connection</h2></div><span class="pill">MAN · one adult</span></div>
+<details class="manchester-search surface" id="trip-preferences"><summary>Filters <span>{{ values.country or '4 countries' }} · {{ values.min_transfer|int // 60 }}–{{ values.max_layover|int // 60 }}h transfers</span></summary><div class="mt-3">
   <form method="get" class="manchester-filters">
+    <input type="hidden" name="budget" value="{{ values.budget }}">
     <div><label for="country">Destination</label><select id="country" name="country" class="form-select"><option value="">All four countries</option>{% for country in countries %}<option {% if values.country == country %}selected{% endif %}>{{ country }}</option>{% endfor %}</select></div>
     <div><label for="leave-on">Leave Manchester</label><select id="leave-on" name="leave_on" class="form-select"><option value="">All days</option>{% for day in all_days %}<option value="{{ day }}" {% if values.leave_on == day %}selected{% endif %}>{{ day }}</option>{% endfor %}{% if values.leave_on and values.leave_on not in all_days %}<option selected value="{{ values.leave_on }}">{{ values.leave_on }} · no onward options</option>{% endif %}</select></div>
-    <details class="manchester-options"><summary>Connection preferences &amp; sorting</summary><div class="manchester-option-grid">    <div><label for="trip-sort">Show first</label><select id="trip-sort" name="sort" class="form-select">{% for value,label in [('price','Lowest Manchester fare'),('duration','Shortest whole journey'),('departure','Earliest departure')] %}<option value="{{ value }}" {% if values.sort == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
+    <div><label for="trip-sort">Show first</label><select id="trip-sort" name="sort" class="form-select">{% for value,label in [('price','Lowest Manchester fare'),('duration','Shortest whole journey'),('departure','Earliest departure')] %}<option value="{{ value }}" {% if values.sort == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
 
-      <div><label for="min-transfer">Minimum self-transfer</label><select id="min-transfer" name="min_transfer" class="form-select">{% for value,label in [('180','3 hours'),('240','4 hours'),('360','6 hours')] %}<option value="{{ value }}" {% if values.min_transfer == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
-      <div><label for="max-layover">Maximum layover</label><select id="max-layover" name="max_layover" class="form-select">{% for value,label in [('720','12 hours'),('1440','24 hours'),('2880','48 hours')] %}<option value="{{ value }}" {% if values.max_layover == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
-      <div><label for="wizz-legs">Onward Wizz flights</label><select id="wizz-legs" name="wizz_legs" class="form-select">{% for value,label in [('1','One'),('2','Up to two')] %}<option value="{{ value }}" {% if values.wizz_legs == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
-    </div></details>
-    <button class="btn btn-outline-light manchester-apply">Apply preferences</button>
+    <div><label for="min-transfer">Minimum self-transfer</label><select id="min-transfer" name="min_transfer" class="form-select">{% for value,label in [('180','3 hours'),('240','4 hours'),('360','6 hours')] %}<option value="{{ value }}" {% if values.min_transfer == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
+    <div><label for="max-layover">Maximum layover</label><select id="max-layover" name="max_layover" class="form-select">{% for value,label in [('720','12 hours'),('1440','24 hours'),('2880','48 hours')] %}<option value="{{ value }}" {% if values.max_layover == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
+    <div><label for="wizz-legs">Onward Wizz flights</label><select id="wizz-legs" name="wizz_legs" class="form-select">{% for value,label in [('1','One'),('2','Up to two')] %}<option value="{{ value }}" {% if values.wizz_legs == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
+    <button class="btn btn-primary manchester-apply">Apply filters</button>
   </form>
 
 </div></details>
 <section id="manchester-stats" aria-label="Manchester fare coverage">
   <div class="manchester-stats">
     <a href="#ryanair-status"><span class="feed-indicator {{ 'running' if free_plan.enabled }}">{{ 'Auto on' if free_plan.enabled else 'Paused' }}</span>
-      {% if board %} · Ryanair <strong>{{ free_plan.checked_count }}/{{ board|length }}</strong> days{% endif %}</a>
+      {% if board %} · Ryanair <strong>{{ free_plan.checked_count }}/{{ board|length }}</strong> day{{ '' if board|length == 1 else 's' }}{% endif %}</a>
     {% if values.leave_on %}<a class="fare-reset" href="{{ url_for('feeders.page', **dict(values, leave_on='')) }}#manchester-stats">All days</a>
-    {% elif targets %}<a href="#missing-fares">{{ missing_count }} awaiting a match</a>{% endif %}
+    {% else %}<a href="#data-sources">Fare sources</a>{% endif %}
   </div>
   {% if board %}
-  <p class="fare-caption">Manchester flight only · connections first</p>
   <nav class="fare-days" aria-label="Filter by Manchester departure day">
     {% for day in board %}
     <a href="{{ url_for('feeders.page', **dict(values, leave_on=day.date)) }}#manchester-stats"
        {% if day.date == values.leave_on %}aria-current="date"{% endif %} data-day="{{ day.date }}">
       <span>{{ day.label }}</span>
       <strong>{% if day.featured %}£{{ day.featured.price }}{% else %}—{% endif %}</strong>
+      {% if day.featured %}<span class="fare-hub">MAN → {{ day.featured.hub }}</span>{% endif %}
       <small class="{{ 'fare-fit' if day.trips }}">{% if day.trips %}{{ day.trips }} trip{{ '' if day.trips == 1 else 's' }}{% elif day.rows %}{{ day.rows|length }} fare{{ '' if day.rows|length == 1 else 's' }}{% elif day.state == 'Checked' %}No fares{% else %}{{ day.state }}{% endif %}</small>
     </a>
     {% endfor %}
   </nav>
-  <details class="fare-list">
-    <summary>Airport prices from MAN{% if values.leave_on %} · {{ values.leave_on }}{% endif %}</summary>
-    <p class="muted manchester-small">One fare per airport, with connections first. Times are local. Missing prices can mean limited results. Recheck before paying.</p>
-    {% for day in board if not values.leave_on or day.date == values.leave_on %}
-    <section class="fare-day" data-date="{{ day.date }}">
-      <h3>{{ day.label }} · Ryanair {{ day.state|lower }}</h3>
-      {% if day.wanted %}<p>{{ day.priced }} of {{ day.wanted }} possible transfer airports priced</p>{% endif %}
-      {% for row in day.rows %}
-      <div class="fare-line">
-        <div><strong>{{ row.hub }}</strong> {{ row.name }}
-          <small>{{ row.dep }} → {{ row.arr }}{{ ' +1' if row.next_day }} · {{ row.number }}</small>
-          <small>{{ row.source }} · {{ row.seen|manchester_time }} UTC</small>
-        </div>
-        <div><a href="{{ row.link }}" rel="noopener noreferrer" target="_blank" aria-label="Recheck {{ row.hub }} for £{{ row.price }}">£{{ row.price }} ↗</a>
-          <small class="{{ 'fare-fit' if row.fits }}">{{ row.reason }}</small>
-        </div>
-      </div>
-      {% else %}
-      <p>{{ 'No current prices returned. Other flights may be available.' if day.state in ('Checked', 'Partial') else free_plan.message }}</p>
-      {% endfor %}
-    </section>
+  <p class="fare-caption">First flight only · connections first</p>
+  {% endif %}
+  <nav class="fare-switch" aria-label="Manchester connection budget">
+    {% for budget,label in [('under40', 'MAN under £40'), ('all','All prices')] %}
+      <a href="{{ url_for('feeders.page', **dict(values, budget=budget)) }}#manchester-stats"{% if values.budget == budget %} aria-current="true"{% endif %}>{{ label }}</a>
     {% endfor %}
-  </details>
+  </nav>
+  <nav class="fare-jumps" aria-label="Manchester planner sections">
+    <a href="#connections">{{ total_matches }} journey{{ '' if total_matches == 1 else 's' }}</a>
+    <a href="#fare-results">{{ fare_count }} MAN fare{{ '' if fare_count == 1 else 's' }}</a>
+    <a href="#missing-fares">Find fares</a>
+  </nav>
+  {% if report.scan_partial or report.incomplete or report.limited %}<p class="fare-caption">Partial AYCF scan · more flights may appear.</p>{% endif %}
+  <p class="fare-caption" data-live-check role="status" {% if free_plan.state == 'ready' %}hidden{% endif %}>{{ free_plan.message }}</p>
+</section>
+<section id="connections" class="manchester-section" aria-labelledby="matches-title">
+  <div class="manchester-heading"><h2 id="matches-title">{{ total_matches }} priced connection{{ '' if total_matches == 1 else 's' }}</h2></div>
+  {% if higher_count and values.budget != 'all' %}
+    <a class="higher-fares" href="{{ url_for('feeders.page', **dict(values, budget='all')) }}#manchester-stats">See {{ higher_count }} more connection{{ '' if higher_count == 1 else 's' }} at £40 or above →</a>
+  {% endif %}
+  {% if matches %}
+    <p class="fare-caption">Local times · separate tickets · confirm each flight before paying</p>
+    <div class="manchester-results">
+    {% for trip in matches[:4] %}{% include "_manchester_trip.html" %}{% endfor %}
+    </div>
+    {% if matches|length > 4 %}<details class="more-connections"><summary>Show {{ (matches|length) - 4 }} more connections</summary>
+      <div class="manchester-results">
+        {% for trip in matches[4:] %}{% include "_manchester_trip.html" %}{% endfor %}
+      </div>
+    </details>{% endif %}
+    {% if total_matches > matches|length %}<p class="manchester-small muted">Showing the first {{ matches|length }} matches. Narrow the date or country to explore more.</p>{% endif %}
+  {% elif not targets %}
+    {% if values.leave_on or values.country %}
+    <p class="manchester-small">No flights fit these dates or filters. <a href="{{ url_for('feeders.page') }}">Reset filters</a></p>
+    {% else %}
+    <p class="manchester-small">No recent onward flights yet. <a href="{{ url_for('index') }}">Check your AYCF scan</a> for flights to Egypt, Saudi Arabia, Georgia or Armenia.</p>
+    {% endif %}
+  {% elif not higher_count %}
+    <p class="manchester-small">No Manchester fare matches the onward flights and transfer limits yet. <a href="#missing-fares">Check {{ missing_count }} airport and date option{{ '' if missing_count == 1 else 's' }}</a>.</p>
   {% endif %}
 </section>
-{% if report.scan_partial %}<div class="alert alert-warning">Your AYCF scan is incomplete. More onward options may appear when the remaining checks finish.</div>{% endif %}
-{% if report.incomplete or report.limited %}<p class="manchester-small muted">Onward coverage is incomplete or limited. Only observed flights can form connections.</p>{% endif %}
-<section id="connections" class="manchester-section" aria-labelledby="matches-title">
-  <div class="manchester-heading"><div><h2 id="matches-title">{{ total_matches }} priced connection{{ '' if total_matches == 1 else 's' }}</h2></div></div>
-  {% if matches %}<p class="manchester-small muted">Outbound opportunities · separate tickets. Recheck fares and seats. Return flights are not checked.</p>{% endif %}
-  {% if total_matches > matches|length %}<p class="manchester-small muted">Showing the first {{ matches|length }} matches. Narrow the date or country to explore more.</p>{% endif %}
-  <div class="manchester-results">{% for trip in matches %}
-  <article class="manchester-trip surface-flat">
-    <div class="manchester-route">{{ trip.route|join(' → ') }}</div>
-    <div class="manchester-trip-title"><div><p class="eyebrow">{{ trip.country }}</p><h3>{{ trip.destination_name }}</h3><p class="muted">{{ trip.feeder.departure_local|manchester_time }} from MAN</p></div><div class="manchester-price"><strong>£{{ trip.feeder_price_gbp }}</strong><span>Manchester flight</span><small>+ €{{ trip.aycf_total_eur }} AYCF fees</small></div></div>
-    <div class="manchester-trip-facts"><span>{{ trip.duration_label }} total</span><span>{{ trip.transfer_label }} self-transfer</span><span>{{ trip.wizz_legs }} AYCF flight{{ '' if trip.wizz_legs == 1 else 's' }}</span>{% if trip.overnight %}<span class="overnight">Overnight at hub</span>{% endif %}</div>
-    <div class="manchester-arrival">Arrive {{ trip.destination }} <strong>{{ trip.legs[-1].arrival_local|manchester_time }}</strong></div>
-    {% if trip.opens_later %}<p class="manchester-later">A Wizz flight opens for booking later. Check the times before buying the first leg.</p>{% endif %}
-    <details class="manchester-steps"><summary>Flight times and transfers</summary>
-    <ol class="manchester-timeline">
-      <li><div class="manchester-flight-label"><span class="pill violet">{{ trip.feeder.airline }} · cash fare</span><strong>£{{ trip.feeder_price_gbp }}</strong></div><h4>Manchester MAN <span class="muted">to</span> {{ trip.hub_name }} {{ trip.hub }}</h4><div class="manchester-leg-times"><div><span>Depart Manchester</span><strong>{{ trip.feeder.departure_local|manchester_time }}</strong></div><div><span>Arrive {{ trip.hub }}</span><strong>{{ trip.feeder.arrival_local|manchester_time }}</strong></div></div><p class="manchester-small muted">{{ trip.feeder.flight_number }} · airport local times</p></li>
-      <li class="manchester-transfer"><strong>{{ trip.transfer_label }} at {{ trip.hub }}</strong><p>Collect bags, clear entry formalities and check in again if needed.{% if trip.overnight %} Check overnight access or accommodation.{% endif %}</p></li>
-      {% for leg in trip.legs %}<li><span class="pill success">AYCF · seen in scan</span>{% if leg.window == 'later' %}<p class="manchester-later">Booking opens {{ leg.opens_at }}</p>{% endif %}<h4>{{ leg.origin_name }} {{ leg.origin }} <span class="muted">to</span> {{ leg.destination_name }} {{ leg.destination }}</h4><div class="manchester-leg-times"><div><span>Depart {{ leg.origin }}</span><strong>{{ leg.departure_local|manchester_time }}</strong></div><div><span>Arrive {{ leg.destination }}</span><strong>{{ leg.arrival_local|manchester_time }}</strong></div></div><p class="manchester-small muted">{{ leg.flight_number }} · airport local times</p></li>{% endfor %}
-    </ol></details>
-    <details class="manchester-evidence"><summary>Price and availability details</summary><p>{{ trip.feeder.source }} · received {{ trip.feeder.observed_at[:16]|replace('T',' ') }} UTC.<br>Oldest AYCF check · {{ trip.oldest_checked[:16]|replace('T',' ') }} UTC.</p><p>Manchester fare is for one adult. Bags, hotels and ground travel are extra. Separate tickets have no protected connection. Indicative fares may change before booking.</p></details>
-    <div class="manchester-actions"><a class="btn btn-primary" href="{{ trip.feeder.booking_url }}" rel="noopener noreferrer" target="_blank">Recheck fare</a><a class="btn btn-outline-light" href="{{ trip.skyscanner_url }}" rel="noopener noreferrer" target="_blank">Skyscanner</a><a class="btn btn-outline-light" href="https://multipass.wizzair.com/en/w6/subscriptions/spa/private-page/wallets" rel="noopener noreferrer" target="_blank">Check AYCF seats</a></div>
-  </article>
-  {% else %}
-    {% if not targets %}<div class="surface-flat manchester-empty">
-      {% if values.leave_on or values.country %}
-        <h3>No flights fit these dates or filters</h3>
-        <p class="muted">Try another departure day or include all four destinations.</p>
-        <a class="btn btn-outline-light" href="{{ url_for('feeders.page') }}">Reset filters</a>
-      {% else %}
-        <h3>No recent onward flights yet</h3>
-        <p class="muted">Check that your AYCF scan includes your destination and transfer airports. Fares alone cannot create a connection.</p>
-        <a class="btn btn-outline-light" href="{{ url_for('index') }}">Open AYCF search</a>
-      {% endif %}
-    </div>
-    {% else %}
-      <p class="manchester-status" role="status">{% if free_plan.enabled and (free_plan.running or free_plan.due_dates) %}Checking Ryanair automatically. You can browse other fares below.{% else %}No saved fare fits yet. Try the airport and date below or change your transfer limits.{% endif %}</p>
-    {% endif %}
-  {% endfor %}</div>
-</section>
+{% include "_manchester_fares.html" %}
 <section id="missing-fares" class="manchester-section" aria-labelledby="checks-title">
-  <div class="manchester-heading"><h2 id="checks-title">Find a Manchester fare</h2>
+  <div class="manchester-heading"><h2 id="checks-title">Check connecting airports</h2>
     {% if targets %}<span class="manchester-small muted">Airport local times · missing fares first</span>{% endif %}
   </div>
   {% if not targets %}<p class="muted">Airport searches will appear when a recent AYCF flight fits your filters.</p>{% endif %}
@@ -127,20 +100,16 @@
   <article class="surface-inset manchester-hub" id="hub-{{ target.hub }}-{{ target.date }}">
     <div class="manchester-heading"><h3>{{ target.hub_name }} <span class="muted">{{ target.hub }}</span></h3>
       <span class="pill {{ 'success' if target.matched }}">{{ 'Fare found' if target.matched else 'From MAN' }} · {{ target.date }}</span></div>
-    {% if target.quote and not target.matched %}
-    <p class="manchester-small fare-miss">£{{ target.quote.price }} · {{ target.quote.reason }}<br>
-      {{ target.quote.number }} arrives {{ target.quote.arr }}{{ ' next day' if target.quote.next_day }}. Other flights may fit.</p>
-    {% endif %}
-    {% if target.windows %}{% set first = target.windows[0] %}
+    {% if target.quote %}
+    <p class="manchester-small {{ 'fare-fit' if target.matched else 'fare-miss' }}"><strong>£{{ target.quote.price }}</strong> · {{ target.quote.reason }}<br>
+      {{ target.quote.airline }} {{ target.quote.number }} · {{ target.quote.dep }} → {{ target.quote.arr }}{{ ' next day' if target.quote.next_day }}</p>
+    {% else %}<p class="manchester-small muted">No current price for MAN → {{ target.hub }}</p>{% endif %}
+    {% if target.windows and not target.matched %}{% set first = target.windows[0] %}
       <div class="manchester-deadline"><span>For {{ first.destination }} · arrive at {{ target.hub }} by</span>
         <strong>{{ first.latest|manchester_time }}</strong>
         <span>Window starts {{ first.earliest|manchester_time }}</span>
         <span>Wizz leaves {{ first.wizz_departure|manchester_time }}</span></div>
     {% endif %}
-    <div class="manchester-actions">
-      <a class="btn btn-outline-light btn-sm" href="{{ target.search_url }}" target="_blank" rel="noopener noreferrer">Google Flights ↗</a>
-      <a class="btn btn-outline-light btn-sm" href="{{ target.skyscanner_url }}" target="_blank" rel="noopener noreferrer">Skyscanner ↗</a>
-    </div>
     {% if target.google_note %}<p class="manchester-small muted">{{ target.google_note }}</p>{% endif %}
     <div class="manchester-actions">
       {% if not google.pause and not target.google_note %}
@@ -152,7 +121,12 @@
       {% endif %}
       <a class="manchester-enter" href="#manual-fare" data-enter-hub="{{ target.hub }}" data-day="{{ target.date }}">Add a fare</a>
     </div>
-    <details><summary>Arrival windows and options</summary>
+    <details><summary>Arrival windows and booking links</summary>
+    <div class="manchester-actions">
+      <a class="btn btn-outline-light btn-sm" href="{{ target.search_url }}" target="_blank" rel="noopener noreferrer">Google Flights ↗</a>
+      <a class="btn btn-outline-light btn-sm" href="{{ target.skyscanner_url }}" target="_blank" rel="noopener noreferrer">Skyscanner ↗</a>
+    </div>
+
       <p class="manchester-small muted">Onward to {{ target.destinations|sort|join(', ') }}. These local windows assume a 1–8 hour flight from Manchester on the selected date. Actual times must meet your transfer limits.</p>
       <ul class="manchester-windows">{% for window in target.windows %}<li><strong>{{ window.destination }}</strong>
         <span>{{ window.earliest|manchester_time }} to {{ window.latest|manchester_time }}</span>
@@ -177,7 +151,7 @@
   <p id="fare-help" class="manchester-small muted" role="status">Choose Add a fare on an airport card first to set the date.</p>
 </div><div class="manchester-option-grid">
 <div><label for="fare-hub">Arrive at</label><select class="form-select" id="fare-hub" name="hub">{% for code,name in hubs %}<option value="{{ code }}">{{ name }} {{ code }}</option>{% endfor %}</select></div><div><label for="fare-airline">Airline</label><select class="form-select" id="fare-airline" name="airline"><option>Ryanair</option><option>easyJet</option></select></div><div><label for="fare-number">Flight number</label><input class="form-control" id="fare-number" name="flight_number" placeholder="FR1234 / U21234" maxlength="16" required></div><div><label for="fare-departure">Departure · Manchester local time</label><input class="form-control" type="datetime-local" id="fare-departure" name="departure" required></div><div><label for="fare-arrival">Arrival · hub local time</label><input class="form-control" type="datetime-local" id="fare-arrival" name="arrival" required></div><div><label for="fare-price">Fare in GBP · less than £40</label><input class="form-control" type="number" min="0.01" max="39.99" step="0.01" id="fare-price" name="price_gbp" required></div></div><label class="d-flex gap-2 align-items-center my-3"><input type="checkbox" name="checked_now" value="yes" required><span>I have just checked this fare and these flight times.</span></label><button class="btn btn-primary">Save fare and match</button></form></details>{% endif %}
-{% if not matches %}<p class="manchester-small muted">Outbound opportunities · separate tickets. Recheck fares and seats. Return flights are not checked.</p>{% endif %}
+<p class="manchester-small muted">Outbound opportunities · separate tickets. Recheck fares and seats. Return flights are not checked.</p>
 <section class="manchester-check" id="ryanair-status" aria-label="Automatic Manchester fares" data-endpoint="{{ url_for('feeders.ryanair', **values) }}">
   <div class="manchester-auto-copy"><span class="pill {{ 'success' if free_plan.enabled else '' }}" data-auto-badge>{{ 'Automatic · free' if free_plan.enabled else 'Automatic checks paused' }}</span><h2>Ryanair fares, kept up to date</h2><p>Today and the next three days from Manchester. Pausing free checks also pauses the Google fallback.</p><p data-auto-message role="status" aria-live="polite">{{ free_plan.message }}</p><p class="manchester-small" data-auto-timing>{% if free_plan.checked_at %}Last checked <time datetime="{{ free_plan.checked_at }}">{{ free_plan.checked_at|manchester_time }} UTC</time>. {% endif %}{% if free_plan.enabled and free_plan.next_due %}Next eligible check <time datetime="{{ free_plan.next_due }}">{{ free_plan.next_due|manchester_time }} UTC</time>.{% endif %}</p></div>
   <div class="manchester-auto-controls"><form method="post" data-auto-toggle><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="{{ 'free_pause' if free_plan.enabled else 'free_resume' }}"><button class="btn btn-outline-light btn-sm">{{ 'Pause free checks' if free_plan.enabled else 'Resume free checks' }}</button></form><form method="post" data-fare-check><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="refresh_free"><button class="btn btn-outline-light btn-sm" data-free-check {% if not free_plan.due_dates %}disabled{% endif %}>Check now</button></form></div>
@@ -187,7 +161,7 @@
 <div class="manchester-source-grid">
   <details class="surface manchester-source" id="google-source">
     <summary><strong>Google Flights · {{ 'automatic fallback' if free_feed.enabled and free_feed.google_enabled else 'on demand' }}</strong><span>{{ google.usage }}/{{ google.limit }} free page checks in 24 hours</span></summary>
-    <div><p>Termux can try up to five missing airports on one public page per date. This covers direct Ryanair and easyJet flights. It uses no login or key. Results may be incomplete.</p>
+    <div><p>AYCF can check up to five missing airports on one public page per date. This covers direct Ryanair and easyJet flights. It uses no login or key. Results may be incomplete.</p>
       <p>Two-hour cache · six automatic checks within eight total per rolling day. A consent screen or refusal pauses page checks for six hours. You can still use the dated links.</p>
       <form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="{{ 'google_pause' if free_feed.google_enabled else 'google_resume' }}">
         <button class="btn btn-outline-light btn-sm">{{ 'Pause Google fallback' if free_feed.google_enabled else 'Enable Google fallback' }}</button></form>
@@ -197,7 +171,7 @@
   {% for search in free_feed.searches[:6] %}<p class="manchester-small">{{ search.day }} · {{ search.message }}{% if search.checked_at %}<br><span class="muted">{{ search.checked_at[:16]|replace('T',' ') }} UTC</span>{% endif %}</p>{% endfor %}</div></details>
   <details class="surface manchester-source" id="serpapi-source"><summary><strong>SerpApi · Ryanair + easyJet</strong><span>{{ 'Connected' if connected else 'Optional free account' }}</span></summary><div><p>Google Flights results for individual airports or a group on the same date. Your existing saved key is reused.</p><p>{{ usage.usage_24h }}/{{ usage.limit_24h }} searches in 24 hours · {{ usage.usage_31d }}/{{ usage.limit_31d }} in 31 days. This app never buys credits or upgrades your plan.</p>{% if connected %}<form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="test_connection"><button class="btn btn-outline-light btn-sm">Test SerpApi connection</button></form>{% else %}<p class="manchester-small muted">SerpApi is not connected. Free Ryanair checks still work. To add broader searches, set AYCF_SERPAPI_KEY in your AYCF environment and restart.</p>{% endif %}<p class="manchester-small mt-3" role="status">{{ automation.message }}{% if automation.last_batch_at %}<br>Last batch {{ automation.last_batch_at[:16]|replace('T',' ') }} UTC.{% endif %}{% if automation.next_due and automation.enabled and connected %}<br>Next eligible {{ automation.next_due[:16]|replace('T',' ') }} UTC.{% endif %}</p><form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="{{ 'auto_pause' if automation.enabled else 'auto_resume' }}"><button class="btn btn-outline-light btn-sm">{{ 'Pause automatic checks' if automation.enabled else 'Resume automatic checks' }}</button></form><p class="manchester-small muted mt-2">SerpApi can check up to four departure dates per six-hour batch, with five airports per date. It uses up to six automatic searches per rolling day. Page filters do not change that schedule.</p></div></details>
 </div></section>
-{% if offers %}<details class="surface manchester-manual"><summary>{{ offers|length }} saved fare observations</summary><p class="muted mt-3">Expired observations stay here for reference. Only fresh fares under £40 can form priced connections.</p>{% for offer in offers %}<div class="manchester-observation"><div><strong>{{ offer.airline }} · MAN to {{ offer.destination }} · £{{ offer.price_gbp }}</strong><p>{{ offer.departure_local[:16]|replace('T',' ') }} Manchester time · {{ offer.source }}</p><small class="muted">Received {{ offer.observed_at[:16]|replace('T',' ') }} UTC</small></div><form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="delete"><input type="hidden" name="offer_id" value="{{ offer.id }}"><button class="btn btn-outline-light btn-sm">Remove</button></form></div>{% endfor %}</details>{% endif %}
+<div id="fare-observations">{% if offers %}<details class="surface manchester-manual"><summary>{{ offers|length }} saved fare observations</summary><p class="muted mt-3">Expired observations stay here for reference. Only recent fares can form connections. The default budget is under £40.</p>{% for offer in offers %}<div class="manchester-observation"><div><strong>{{ offer.airline }} · MAN to {{ offer.destination }} · £{{ offer.price_gbp }}</strong><p>{{ offer.departure_local[:16]|replace('T',' ') }} Manchester time · {{ offer.source }}</p><small class="muted">Received {{ offer.observed_at[:16]|replace('T',' ') }} UTC</small></div><form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="delete"><input type="hidden" name="offer_id" value="{{ offer.id }}"><button class="btn btn-outline-light btn-sm">Remove</button></form></div>{% endfor %}</details>{% endif %}</div>
 <p class="manchester-small muted mt-4">{{ report.stale_flights }} old AYCF records and {{ report.omitted_times }} records without reliable airport/time details omitted. <a href="{{ url_for('short_trips.page') }}">Plan your way home</a>.</p>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='manchester.js', v='20261224-four-days') }}" defer></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='manchester.js', v='20261229-prices') }}" defer></script>{% endblock %}
