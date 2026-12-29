@@ -1,5 +1,6 @@
 """Planner home behavior: real browser forms, responsive navigation and setup states."""
 from contextlib import contextmanager
+from datetime import date, datetime, time, timedelta
 import os
 from pathlib import Path
 import threading
@@ -69,6 +70,105 @@ def browser():
         browser = runtime.chromium.launch()
         yield browser
         browser.close()
+
+
+def test_departure_choices_follow_scan_evidence_and_exclusions():
+    from types import SimpleNamespace
+    from cache_db import ScanCacheDB
+    from scanner import Flight
+    from search_support import scanned_departures, city_lookup
+
+    db = ScanCacheDB()
+    day = date.today()
+    dep = datetime.combine(day, time(12))
+    db.replace_route_check('old', 'Krakow', 'London', day, [])
+    db.replace_route_check('current', 'Kutaisi', 'London', day - timedelta(days=1), [])
+    db.replace_route_check('current', 'Liverpool', 'Budapest', day, [])
+    db.replace_route_check('current', 'Rome', 'London', day, [],
+                           checked_pairs=[('FCO', 'LTN'), ('CIA', 'LTN')])
+    db.replace_route_check('current', 'Baku', 'Budapest', day, [], complete=False)
+    db.replace_route_check('current', 'Alexandria', 'Budapest', day, [
+        Flight('Alexandria (Borg El Arab)', 'Budapest', 'W100', dep, dep + timedelta(hours=2), '', '')
+    ], complete=False)
+    scope = {'origins': ['Liverpool'], 'excluded_airports': ['Rome Ciampino']}
+    choices = scanned_departures(db, 'current', scope, day)
+    assert list(choices) == ['Liverpool', 'Alexandria (Borg El Arab)', 'Rome Fiumicino']
+    lookup = city_lookup(SimpleNamespace(cities=lambda: ['Alexandria', 'Rome', 'Liverpool']), choices)
+    assert lookup['alexandria borg el arab'] == lookup['hbe'] == 'Alexandria'
+    assert lookup['rome fiumicino'] == 'Rome'
+
+
+def test_search_from_scanned_reverse_airport_with_exact_return(tmp_path, monkeypatch, browser):
+    from app import create_app
+    from cache_db import ScanCacheDB
+    from playwright.sync_api import expect
+    from scanner import Flight
+    from termux.multi_search import bp
+
+    # Only the UK departure direction appears in the source catalogue.
+    monkeypatch.setenv('AYCF_CACHE_DIR', str(tmp_path))
+    direct = tmp_path / 'direct-data'
+    direct.mkdir()
+    day = date.today()
+    (direct / 'routes.csv').write_text(
+        'departure_from,departure_to,data_generated\n'
+        f'Liverpool,Warsaw,{day}T07:00:00\nLiverpool,Tirana,{day}T07:00:00\n')
+    app = create_app(local_catalogue=True)
+    app.register_blueprint(bp)
+    app.jinja_env.globals['multi_search_enabled'] = True
+    client = app.test_client()
+    assert client.get('/').status_code == 200
+    db = ScanCacheDB()
+    run_id = db.latest_pdf_run()['run_id']
+    for offset, route in [(1, ('Warsaw', 'Liverpool')), (2, ('Liverpool', 'Warsaw'))]:
+        travel_day = day + timedelta(days=offset)
+        dep = datetime.combine(travel_day, time(12))
+        flights = []
+        for airport, code in [('Warsaw Modlin', 'W700'), ('Warsaw Chopin', 'W800')]:
+            a, b = (airport, 'Liverpool') if offset == 1 else ('Liverpool', airport)
+            flights.append(Flight(a, b, code + str(offset), dep, dep + timedelta(hours=2), '', ''))
+        db.replace_route_check(run_id, *route, travel_day, flights, complete=False)
+
+    # Standalone Flask also supports destination-only and explicit departures.
+    with client.session_transaction() as session:
+        csrf = session['csrf_token']
+    form = {'csrf_token': csrf, 'destination': 'Liverpool'}
+    discovery = client.post('/scan', data=form)
+    assert b'W7001' in discovery.data and b'W8001' in discovery.data
+    single = client.post('/scan', data={**form, 'origins': 'Warsaw Modlin'})
+    assert b'W7001' in single.data and b'W8001' not in single.data
+
+    with _serve_home(app) as port:
+        page = browser.new_page(viewport={'width': 360, 'height': 800})
+        base = f'http://127.0.0.1:{port}'
+        page.goto(base)
+        page.locator('#origin-picker summary').click()
+        assert page.locator('.origin-choice').evaluate_all('items => items.map(x => x.value)') == [
+            'Liverpool', 'Warsaw Chopin', 'Warsaw Modlin']
+        search = page.get_by_label('Filter starting airports')
+        search.fill('Poland')
+        expect(page.locator('.origin-choice:visible')).to_have_count(2)
+        search.fill('wmi')
+        search.press('Enter')
+        expect(page.get_by_label('Warsaw Modlin', exact=True)).to_be_checked()
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.locator('#origin-done').click()
+        page.get_by_label('Go to', exact=True).fill('Liverpool')
+        page.get_by_label('Travel from', exact=True).fill((day + timedelta(days=1)).isoformat())
+        page.get_by_label('Search window').select_option('1')
+        page.locator('#journey-options summary').click()
+        page.get_by_label('Add return search', exact=True).check()
+        page.locator('#find-routes').click()
+        expect(page.locator('#outbound-results')).to_contain_text('W7001')
+        expect(page.locator('#return-results')).to_contain_text('W7002')
+        expect(page.locator('main')).not_to_contain_text('W800')
+        page.locator('#filter-origin').select_option('Warsaw Modlin')
+        expect(page.locator('#return-visible')).to_have_text('1')
+        page.goto(base)
+        page.locator('#saved-searches summary').click()
+        page.locator('#reuse-last-search').click()
+        expect(page.locator('#origin-summary')).to_have_text('Warsaw Modlin')
+        page.close()
 
 
 @pytest.mark.parametrize('width', [320, 390, 820, 1280])

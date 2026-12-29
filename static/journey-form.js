@@ -90,20 +90,41 @@
     input.setCustomValidity('');
     sync();
   });
+  const originFilter = form.querySelector('#origin-filter');
+  const fold = text => text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ł/g, 'l');
+  const airportText = originChoices.map(choice => fold([choice.value, choice.dataset.code, choice.dataset.country].join(' ')));
+  function filterOrigins(query) {
+    const words = fold(query.trim()).split(/\s+/);
+    originChoices.forEach((choice, i) => {
+      choice.closest('label').hidden = !words.every(word => airportText[i].includes(word));
+    });
+    form.querySelector('.origin-options').scrollTop = 0;
+    form.querySelector('#origin-filter-empty').hidden = originChoices.some(choice => !choice.closest('label').hidden);
+  }
+  function resetFilter() {
+    if (!originFilter) return;
+    originFilter.value = '';
+    filterOrigins('');
+  }
+  if (originFilter) {
+    originFilter.addEventListener('input', () => filterOrigins(originFilter.value));
+    originFilter.addEventListener('keydown', event => {
+      if (event.key !== 'Enter' || event.isComposing) return;
+      event.preventDefault();
+      const matches = originChoices.filter(choice => !choice.closest('label').hidden);
+      if (matches.length === 1 && !matches[0].checked) matches[0].click();
+    });
+  }
   form.querySelector('#clear-origins').addEventListener('click', () => {
     originChoices.forEach(choice => { choice.checked = false; });
+    resetFilter();
     input.setCustomValidity('');
     sync();
   });
   form.querySelector('#origin-done').addEventListener('click', () => {
     originPicker.open = false;
+    resetFilter();
     originPicker.querySelector('summary').focus();
-  });
-  const originFilter = form.querySelector('#origin-filter');
-  if (originFilter) originFilter.addEventListener('input', () => {
-    const query = originFilter.value.trim().toLocaleLowerCase();
-    originChoices.forEach(choice => { choice.closest('label').hidden = !choice.value.toLocaleLowerCase().includes(query); });
-    form.querySelector('#origin-filter-empty').hidden = originChoices.some(choice => !choice.closest('label').hidden);
   });
   form.addEventListener('change', () => { input.setCustomValidity(''); sync(); });
   form.addEventListener('submit', event => {
@@ -171,8 +192,8 @@
         status.textContent = 'An airport in this search is no longer in your scan. Update scan coverage or make a new search.';
         return;
       }
-      originChoices.forEach(choice => { choice.checked = profile.origins.includes(choice.value); choice.closest('label').hidden = false; });
-      if (originFilter) { originFilter.value = ''; form.querySelector('#origin-filter-empty').hidden = true; }
+      originChoices.forEach(choice => { choice.checked = profile.origins.includes(choice.value); });
+      resetFilter();
       selected.clear(); chips.replaceChildren(); input.value = ''; input.setCustomValidity('');
       for (const destination of profile.destinations) { input.value = destination; addTyped(); }
       startDate.value = dateValue(dayValue(startDate.min) + profile.offset * day);

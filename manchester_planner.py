@@ -10,17 +10,18 @@ from feeder_trips import current_fares
 from short_trips import airport_zone, UK_ZONE, leg_evidence
 
 
-def fare_board(days, targets, offers, matches, plan, now=None):
-    """One price per airport, preferring flights which actually connect."""
+def fare_board(days, targets, offers, matches, plan, now=None, *, all_prices=False):
+    """Keep every distinct departure, with a connecting flight first at each hub."""
     labels = airport_labels()
     def flight(item):
-        return item['destination'], item['flight_number'], item['departure'], item['arrival']
+        return (item['destination'], item['airline'], ''.join(item['flight_number'].split()),
+                datetime.fromisoformat(item['departure']), datetime.fromisoformat(item['arrival']))
 
     fits = {flight(row['feeder']) for row in matches}
     departures = defaultdict(int)
     for row in matches:
         departures[row['feeder']['departure_local'][:10]] += 1
-    by_day = defaultdict(dict)
+    by_day = defaultdict(list)
     for item in current_fares(offers, now=now):
         local = datetime.fromisoformat(item['departure']).astimezone(UK_ZONE)
         day, hub = local.date().isoformat(), item['destination']
@@ -29,26 +30,27 @@ def fare_board(days, targets, offers, matches, plan, now=None):
         connects = flight(item) in fits
         amount = Decimal(item['price_gbp'])
         arrival = datetime.fromisoformat(item['arrival']).astimezone(airport_zone(hub))
-        reason = ('Fits AYCF' if connects else 'Over budget' if amount >= 40 else
+        reason = ('Fits AYCF' if connects else 'Over budget' if amount >= 40 and not all_prices else
                   'Transfer outside limits' if (hub, day) in targets else 'No onward match')
-        rank = (not connects, amount, local)
-        if hub not in by_day[day] or rank < by_day[day][hub][0]:
-            by_day[day][hub] = (rank, dict(hub=hub, name=labels.get(hub, ''), price=item['price_gbp'],
-                                           dep=local.strftime('%H:%M'), arr=arrival.strftime('%H:%M'),
-                                           next_day=arrival.date() > local.date(), fits=connects, reason=reason,
-                                           source=item['source'], seen=item['observed_at'], number=item['flight_number'],
-                                           link=item['booking_url'] or search_url(hub, day)))
+        by_day[day].append(dict(hub=hub, name=labels.get(hub, ''), price=item['price_gbp'],
+                                dep=local.strftime('%H:%M'), arr=arrival.strftime('%H:%M'),
+                                next_day=arrival.date() > local.date(), fits=connects, reason=reason,
+                                airline=item['airline'], source=item['source'], seen=item['observed_at'],
+                                number=item['flight_number'], link=item['booking_url'] or search_url(hub, day)))
     board = []
     for day in days:
         wanted = {hub for hub, target_day in targets if target_day == day}
-        quotes = by_day[day]
-        rows = [row for _, row in sorted(quotes.values(), key=lambda pair: (
-            not pair[1]['fits'], pair[1]['hub'] not in wanted, pair[0]))]
-        # If a trip fits, feature its actual fare. An unrelated bargain to
-        # another airport must never be shown next to a connection count.
+        rows = sorted(by_day[day], key=lambda row: (
+            not row['fits'], row['hub'] not in wanted, Decimal(row['price']), row['dep'], row['hub']))
         featured = rows[0] if rows else None
-        for hub in wanted.intersection(quotes):
-            targets[(hub, day)]['quote'] = quotes[hub][1]
+        # Airport cards use the best connecting fare even when an earlier,
+        # cheaper flight would miss the onward departure.
+        priced = set()
+        for row in rows:
+            hub = row['hub']
+            if hub in wanted and hub not in priced:
+                targets[(hub, day)]['quote'] = row
+                priced.add(hub)
         if day in plan['partial_dates']:
             state = 'Partial'
         elif day in plan['fresh_dates']:
@@ -64,7 +66,7 @@ def fare_board(days, targets, offers, matches, plan, now=None):
         board.append(dict(date=day, label=date.fromisoformat(day).strftime('%a %d'), state=state,
                           rows=rows, featured=featured,
                           trips=departures[day], wanted=len(wanted),
-                          priced=len(wanted.intersection(quotes))))
+                          priced=len(priced)))
     return board
 
 
@@ -127,7 +129,7 @@ def present_matches(matches, sort='price', leave_on='', now=None):
         offer = trip['feeder']
         if leave_on and offer['departure_local'][:10] != leave_on:
             continue
-        key = (offer['destination'],''.join(offer['flight_number'].split()),offer['departure'],offer['arrival'],
+        key = (offer['destination'], offer['airline'], ''.join(offer['flight_number'].split()),offer['departure'],offer['arrival'],
                tuple((leg['origin'],leg['destination'],leg['flight_number'],leg['departure']) for leg in trip['legs']))
         previous = unique.get(key)
         # A newer price supersedes an older cheap quote for the same flights.
@@ -137,11 +139,18 @@ def present_matches(matches, sort='price', leave_on='', now=None):
     for trip in rows:
         arrival = datetime.fromisoformat(trip['feeder']['arrival']).astimezone(airport_zone(trip['hub']))
         onward = datetime.fromisoformat(trip['first_departure']).astimezone(airport_zone(trip['hub']))
+        trip['fare_url'] = trip['feeder'].get('booking_url') or search_url(
+            trip['hub'], trip['feeder']['departure_local'][:10])
         trip['overnight'] = arrival.date() != onward.date()
         trip['skyscanner_url'] = skyscanner_url(trip['hub'], trip['feeder']['departure_local'][:10])
         trip['route'] = ['MAN', trip['hub']] + [leg['destination'] for leg in trip['legs']]
         trip['legs'] = [dict(leg, **leg_evidence(datetime.fromisoformat(leg['departure']),
                           leg.get('fetched_at'), now)) for leg in trip['legs']]
+        for previous, following in zip(trip['legs'], trip['legs'][1:]):
+            wait = datetime.fromisoformat(following['departure']) - datetime.fromisoformat(previous['arrival'])
+            minutes = int(wait.total_seconds() // 60)
+            previous['next_wait'] = f'{minutes // 60}h {minutes % 60:02d}m'
+            previous['overnight'] = previous['arrival_local'][:10] != following['departure_local'][:10]
         trip['opens_later'] = any(leg['window'] == 'later' for leg in trip['legs'])
         trip['aycf_total_eur'] = format(Decimal(trip['aycf_fee_eur']) * trip['aycf_fee_count'], '.2f')
         trip['transfer_label'] = f"{trip['transfer_minutes']//60}h {trip['transfer_minutes']%60:02d}m"

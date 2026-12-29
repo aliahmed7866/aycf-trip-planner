@@ -160,8 +160,10 @@ def _run_locked(store, report, api_key, history_path, current, timestamp, fetche
     if bundle:
         days = manchester_days(report, ranked, now=current)
         saved = store.list_offers(from_day=current.astimezone(MANCHESTER_ZONE).date().isoformat())
-        covered = {(match['hub'], _departure_date(match['feeder']))
-                   for match in match_feeders(report, saved, now=current)}
+        matches = match_feeders(report, saved, now=current,
+                                min_transfer_minutes=report.get('min_transfer_minutes', 180),
+                                max_layover_minutes=report.get('max_layover_minutes', 1440))
+        covered = {(match['hub'], _departure_date(match['feeder'])) for match in matches}
         ranked = [item for item in ranked if item['date'] in days and (item['hub'], item['date']) not in covered]
     statuses = store.search_statuses((str(item['hub']).upper(), str(item.get('date') or item.get('travel_date')))
                                       for item in ranked)

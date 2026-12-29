@@ -12,7 +12,8 @@ from itinerary_search import cached_scan_itineraries
 from search_cache import SearchCache, scan_readiness
 from search_support import (DEFAULT_MAX_STOPS, DEFAULT_MIN_TRANSFER, DEFAULT_MAX_LAYOVER,
                             DEFAULT_MAX_JOURNEY, env_int as _env_int, form_int as _form_int,
-                            city_lookup, approved_connections as _approved_connections,
+                            city_lookup, scanned_departures, discovery_origins as _scanned_origins,
+                            approved_connections as _approved_connections,
                             decorate_itineraries as _decorate, append_unique as _append_unique)
 from recommendation_preferences import scan_scope_with_preferences
 from scan_scope import normalize_name, load_scope, scan_plan, scope_fingerprint, scan_window, scan_run_id
@@ -48,11 +49,6 @@ def _current_scope_run(graph: CurrentRouteGraph, db: ScanCacheDB):
     return {"scope": scope, "run_id": run_id, **scan_readiness(db, run_id, run)}
 
 
-def _scanned_origins(db: ScanCacheDB, run_id: str):
-    with db.connect() as conn:
-        return [r["origin"] for r in conn.execute("SELECT DISTINCT origin FROM route_checks WHERE pdf_run_id=? ORDER BY origin", (run_id,)).fetchall()]
-
-
 @bp.post("/multi-scan")
 def scan():
     expected = session.get("csrf_token", "")
@@ -71,7 +67,8 @@ def scan():
     if scope_ctx.get("partial"):
         flash("Refresh pending. Results include previously found flights whose availability may have changed.", "warning")
 
-    cities = city_lookup(graph)
+    departures = scanned_departures(db, scope_ctx["run_id"], scope_ctx["scope"], date.today())
+    cities = city_lookup(graph, departures)
     raw_destinations = [str(x).strip() for x in request.form.getlist("destinations") if str(x).strip()]
     destinations = []
     for raw in raw_destinations:
@@ -96,9 +93,9 @@ def scan():
 
     destination_only = bool(destinations and not raw_origins)
     if destination_only:
-        # Discovery mode: a destination on its own means "show every scanned place I can start from".
-        # This deliberately uses verified flights in the current scan cache rather than inventing routes from the public graph.
-        origins = [o for o in _scanned_origins(db, scope_ctx["run_id"]) if o not in destinations]
+        # Skip same-airport pairs in the loop below, so selecting two
+        # destinations still permits departures from one to the other.
+        origins = _scanned_origins(departures)
     if not origins:
         flash("Select at least one starting airport, or choose a destination on its own to discover where you can fly from.", "warning")
         return redirect(url_for("index"))

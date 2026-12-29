@@ -202,11 +202,13 @@ class FreeFareFeed:
             if not row or row['token'] != token:
                 return {'state':'running', 'cached':True, 'message':'A newer free check has taken over.'}
             if offers is not None:
-                # A truncated page cannot invalidate observations missing from it.
+                retained = {self.store._put_offer(db, item, query, keep_newer=True)['id'] for item in offers}
+                # Only complete pages supersede absent observations. Delay the
+                # removal so returned flights can retain their newest price.
                 if not partial:
-                    db.execute('DELETE FROM offers WHERE provider_query_key=?', (query,))
-                for offer in offers:
-                    self.store._put_offer(db, offer, query)
+                    rows = db.execute('SELECT id FROM offers WHERE provider_query_key=?', (query,)).fetchall()
+                    db.executemany('DELETE FROM offers WHERE id=?',
+                                   [(row['id'],) for row in rows if row['id'] not in retained])
             if blocked:
                 db.execute('UPDATE free_fare_settings SET blocked_until=MAX(blocked_until,?) WHERE id=1', (finished.timestamp()+TTL,))
             if state == 'error':

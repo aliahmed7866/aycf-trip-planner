@@ -47,14 +47,27 @@
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <input type="hidden" name="destination" id="legacy-destination" value="">
       <div class="journey-field">
+        {% set starts = search_origins|default(scope_ctx.scope.origins|sort) %}
         <details class="origin-picker" id="origin-picker">
-          <summary><span><span class="field-caption">Start from</span><span id="origin-summary">Any scanned airport</span></span><span class="picker-chevron" aria-hidden="true"></span></summary>
+          <summary><span><span class="field-caption">Start from{% if starts and scope_ctx.usable %} · {{ starts|length }} airport{% if starts|length != 1 %}s{% endif %}{% endif %}</span><span id="origin-summary">Any scanned airport</span></span><span class="picker-chevron" aria-hidden="true"></span></summary>
           <div class="origin-picker-body">
             <div class="origin-picker-heading"><p id="origin-help">Select one or more airports.</p><button class="home-text-button" type="button" id="clear-origins">Clear selection</button></div>
-            {% if scope_ctx.scope.origins|length > 6 %}<label class="visually-hidden" for="origin-filter">Filter starting airports</label><input class="form-control mb-3" id="origin-filter" type="search" placeholder="Filter airports…" autocomplete="off">{% endif %}
-            <fieldset aria-describedby="origin-help"><legend class="visually-hidden">Starting airports</legend><div class="origin-options">{% for city in scope_ctx.scope.origins|sort %}<label class="origin-option"><input class="form-check-input origin-choice" type="checkbox" name="origins" value="{{ city }}"><span>{{ city }}</span></label>{% endfor %}</div></fieldset>
-            <p class="small muted mt-2 mb-0" id="origin-filter-empty" hidden>No airports match. Try another name.</p>
-            <p class="field-help">Leave blank to search all scanned starting airports.</p>
+            {% if starts %}<label class="visually-hidden" for="origin-filter">Filter starting airports</label><input class="form-control mb-3" id="origin-filter" type="search" placeholder="Airport, code or country" autocomplete="off">{% endif %}
+            <fieldset aria-describedby="origin-help">
+              <legend class="visually-hidden">Starting airports</legend>
+              <div class="origin-options">
+                {% for city in starts %}
+                {% set info = search_origins[city] if search_origins is defined else {} %}
+                {% set country = {'United Kingdom': 'UK', 'United Arab Emirates': 'UAE'}.get(info.country, info.country) %}
+                <label class="origin-option">
+                  <input class="form-check-input origin-choice" type="checkbox" name="origins" value="{{ city }}" aria-label="{{ city }}" data-code="{{ info.code }}" data-country="{{ info.country }} {{ country }}">
+                  <span>{{ city }}{% if info.code %}<small class="muted d-block">{{ info.code }} · {{ country }}</small>{% endif %}</span>
+                </label>
+                {% else %}<p class="field-help">No current departures. Refresh your scan.</p>{% endfor %}
+              </div>
+            </fieldset>
+            <p class="small muted mt-2 mb-0" id="origin-filter-empty" role="status" hidden>No airports match. Try another name or code.</p>
+            <p class="field-help">Leave blank and choose a destination to search all scanned departures.</p>
             <button class="btn btn-outline-light origin-done" id="origin-done" type="button">Done</button>
           </div>
         </details>
@@ -108,7 +121,13 @@
       </a>{% endif %}
       {% if feeders %}<a class="trip-shortcut" href="{{ feeders.href }}">
         <img src="{{ url_for('static', filename='landscapes/manchester.svg') }}" alt="">
-        <div><h3>Manchester connections</h3><p>Match a cash fare to an AYCF flight.</p></div><span aria-hidden="true">→</span>
+        <div><h3>Manchester connections</h3>
+          {% set fare = manchester_preview(scope_ctx.run) if manchester_preview is defined and scope_ctx.run else none %}
+          {% if fare %}
+          <p><strong>£{{ fare.price }} · MAN → {{ fare.hub }}</strong><br>{{ fare.time }}<br>
+            First flight only · {{ 'Over budget' if fare.over_budget else 'Check AYCF' }}</p>
+          {% else %}<p>See Manchester fares and onward AYCF flights.</p>{% endif %}
+        </div><span aria-hidden="true">→</span>
       </a>{% endif %}
     </section>{% endif %}
 
@@ -121,9 +140,9 @@
       <div class="scan-session"><span class="session-dot {% if connected and not login_notice %}session-saved{% endif %}" aria-hidden="true"></span>{% if login_notice %}Awaiting verification{% elif connected %}Wizz session saved{% else %}Wizz setup needed{% endif %}</div>
       {% if scope_ctx.usable and not login_notice %}<form method="post" action="{{ url_for('run_morning_now') }}" class="scan-refresh"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-outline-light" type="submit" {% if not connected %}disabled aria-describedby="wizz-setup-help"{% endif %}>Refresh scan <span aria-hidden="true">↻</span></button></form>{% endif %}
       {% if not connected %}<p class="field-help" id="wizz-setup-help">{% if scope_ctx.usable %}You can search saved flights. Connect Wizz to refresh.{% else %}Connect Wizz before starting a scan.{% endif %}{% if system %} <a href="{{ system.href }}">Open Wizz setup →</a>{% endif %}</p>{% endif %}
-      <details class="scan-details" id="scope-settings"><summary>Coverage &amp; settings <span class="picker-chevron" aria-hidden="true"></span></summary><div><p class="field-help">{{ scope_ctx.scope.origins|length }} starting airports · {{ scope_ctx.checks }} planned checks. Choose airports, hubs and exclusions for your morning scan.</p><a class="home-inline-link" href="{{ url_for('scan_settings.page') }}">Manage scan settings <span aria-hidden="true">↗</span></a>{% if system %}<a class="home-inline-link" href="{{ system.href }}">View system status <span aria-hidden="true">↗</span></a>{% endif %}</div></details>
+      <details class="scan-details" id="scope-settings"><summary>Coverage &amp; settings <span class="picker-chevron" aria-hidden="true"></span></summary><div><p class="field-help">{{ scope_ctx.scope.origins|length }} scan bases · {{ scope_ctx.checks }} planned checks. Choose airports, hubs and exclusions for your morning scan.</p><a class="home-inline-link" href="{{ url_for('scan_settings.page') }}">Manage scan settings <span aria-hidden="true">↗</span></a>{% if system %}<a class="home-inline-link" href="{{ system.href }}">View system status <span aria-hidden="true">↗</span></a>{% endif %}</div></details>
     </section>
   </aside>
 </div>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='journey-form.js', v='20261128') }}" defer></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='journey-form.js', v='20261229') }}" defer></script>{% endblock %}

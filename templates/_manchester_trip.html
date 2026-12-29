@@ -1,0 +1,37 @@
+<article class="manchester-trip surface-flat">
+  <div class="manchester-trip-title">
+    <div><p class="eyebrow">{{ trip.country }}</p><h3>{{ trip.destination_name }}</h3></div>
+    <div class="manchester-price">
+      <strong>£{{ trip.feeder_price_gbp }}</strong>
+      <small>+ €{{ trip.aycf_total_eur }} AYCF</small>
+    </div>
+  </div>
+  <div class="manchester-route">{{ trip.route|join(' → ') }}</div>
+  <div class="journey-leg">
+    <div><strong>{{ trip.feeder.departure_local[11:16] }} MAN → {{ trip.feeder.arrival_local[11:16] }} {{ trip.hub }}</strong>
+      <small>{{ trip.feeder.airline }} · {{ trip.feeder.flight_number }}{% if trip.feeder.arrival_local[:10] != trip.feeder.departure_local[:10] %} · arrives next day{% endif %}</small></div>
+    <span>{{ (trip.feeder.departure_local|manchester_time)[:10] }}</span>
+  </div>
+  <div class="journey-wait">{{ trip.transfer_label }} at {{ trip.hub }}{% if trip.overnight %} · Overnight at hub{% endif %}</div>
+  {% for leg in trip.legs %}
+  <div class="journey-leg">
+    <div><strong>{{ leg.departure_local[11:16] }} {{ leg.origin }} → {{ leg.arrival_local[11:16] }} {{ leg.destination }}</strong>
+      <small>AYCF · {{ leg.flight_number }}{% if leg.arrival_local[:10] != leg.departure_local[:10] %} · arrives {{ (leg.arrival_local|manchester_time)[:10] }}{% endif %}</small></div>
+    <span>{{ (leg.departure_local|manchester_time)[:10] }}</span>
+  </div>
+  {% if leg.window == 'later' %}<p class="manchester-later">Booking opens {{ leg.opens_at }}</p>{% endif %}
+  {% if leg.next_wait %}<div class="journey-wait">{{ leg.next_wait }} at {{ leg.destination }}{% if leg.overnight %} · Overnight{% endif %}</div>{% endif %}
+  {% endfor %}
+  <div class="journey-total"><span>{{ trip.duration_label }} total</span><span>{{ trip.wizz_legs }} AYCF flight{{ '' if trip.wizz_legs == 1 else 's' }}</span></div>
+  <p class="journey-source">{{ trip.feeder.source }} · {{ trip.feeder.observed_at|manchester_time }} UTC</p>
+  <details class="manchester-steps"><summary>Flight details and booking links</summary>
+    <p>{{ trip.feeder.flight_number }} · £{{ trip.feeder_price_gbp }} from Manchester to {{ trip.hub_name }}. Allow time to collect bags, clear entry formalities and check in again.{% if trip.overnight %} Check overnight access or accommodation.{% endif %}</p>
+    {% for leg in trip.legs %}<p>{{ leg.origin_name }} to {{ leg.destination_name }} · <span>{{ leg.flight_number }} · airport local times</span><br>{{ leg.departure_local|manchester_time }} → {{ leg.arrival_local|manchester_time }}</p>{% endfor %}
+    <p>Oldest AYCF check · {{ trip.oldest_checked|manchester_time }} UTC. Self-transfers are unprotected. Bags, hotels, ground travel and returns are extra.</p>
+    <div class="manchester-actions">
+      <a class="btn btn-outline-light" href="{{ trip.fare_url }}" rel="noopener noreferrer" target="_blank">Recheck fare ↗</a>
+      <a class="btn btn-outline-light" href="{{ trip.skyscanner_url }}" rel="noopener noreferrer" target="_blank">Skyscanner ↗</a>
+      <a class="btn btn-outline-light" href="https://multipass.wizzair.com/en/w6/subscriptions/spa/private-page/wallets" rel="noopener noreferrer" target="_blank">Check AYCF seats ↗</a>
+    </div>
+  </details>
+</article>

@@ -94,8 +94,8 @@ def _clock(calendar, clock):
 _DATA = re.compile(r"""AF_initDataCallback\(\s*\{\s*key\s*:\s*['"]ds:1['"][^{}]{0,250}?\bdata\s*:\s*""")
 
 
-def parse_page(html, hub, day, observed, now):
-    """Read only JSON from the page. Unrecognised data is never treated as sold out."""
+def parse_page(html, hub, day, observed, now, *, include_over_budget=False):
+    """Validate exact flights before selecting prices for matching or display."""
     hubs = _airports(hub, day)
     match = _DATA.search(html)
     if not match:
@@ -135,7 +135,7 @@ def parse_page(html, hub, day, observed, now):
             if not re.fullmatch(r'[A-Z0-9]{2}', code) or not re.fullmatch(r'[0-9]{1,4}', number):
                 continue
             price = _pounds(row[1])
-            if code not in CARRIERS or price >= 40:
+            if code not in CARRIERS:
                 verified += 1
                 continue
             item = normalize_offer({
@@ -147,7 +147,7 @@ def parse_page(html, hub, day, observed, now):
             if type(leg[11]) is not int or (arr - dep).total_seconds() != leg[11] * 60:
                 continue
             verified += 1
-            if dep <= now:
+            if dep <= now or (price >= 40 and not include_over_budget):
                 continue
             key = (destination, item['flight_number'], item['departure'], item['arrival'])
             if key not in offers or price < Decimal(offers[key]['price_gbp']):
@@ -182,7 +182,9 @@ def fetch_google(hub, day, *, now=None, session=None):
                 if len(body) + len(chunk) > MAX_BYTES or time.monotonic() - started > 16:
                     raise PageError()
                 body.extend(chunk)
-            return parse_page(body.decode('utf-8'), hub, day, observed, now)
+            # The board needs prices outside the connection budget too. In
+            # particular a newer, higher price can supersede a cheap quote.
+            return parse_page(body.decode('utf-8'), hub, day, observed, now, include_over_budget=True)
     except requests.RequestException:
         raise PageError('network') from None
     except (UnicodeError, FreeFeedError, OverflowError):
@@ -233,25 +235,49 @@ class GooglePageChecks:
     def check(self, hub, day, *, now=None, fetcher=None):
         return self._check(hub, day, now=now, fetcher=fetcher, automatic=False)['message']
 
-    def fill_gaps(self, report, ranked, days, *, now=None, fetcher=None, cancelled=None):
-        """Try one page per missing day, rotating airports before repeating a group."""
-        current = now or datetime.now(timezone.utc)
-        status = self.status(current)
-        if status['pause'] or status['automatic'] >= self.AUTOMATIC_LIMIT:
+    @staticmethod
+    def _automatic_enabled(db):
+        # Until FreeFareFeed has initialised the shared switches, only explicit
+        # page checks are allowed. Planning must not set up or change settings.
+        if not any(row['name'] == 'google_enabled' for row in db.execute('PRAGMA table_info(free_fare_settings)')):
+            return False
+        row = db.execute('SELECT enabled AND google_enabled FROM free_fare_settings WHERE id=1').fetchone()
+        return bool(row and row[0])
+
+    def _due_groups(self, report, ranked, days, current):
+        with self.store._connection() as db:
+            if not self._automatic_enabled(db):
+                return []
+            status = self._plan(db, current.timestamp())
+        slots = min(self.LIMIT - status['usage'], self.AUTOMATIC_LIMIT - status['automatic'])
+        if not days or status['pause'] or slots <= 0:
             return []
         saved = self.store.list_offers(from_day=current.astimezone(UK_ZONE).date().isoformat())
-        covered = {(m['hub'], _departure_date(m['feeder'])) for m in match_feeders(report, saved, now=current)}
+        matches = match_feeders(report, saved, now=current,
+                                min_transfer_minutes=report.get('min_transfer_minutes', 180),
+                                max_layover_minutes=report.get('max_layover_minutes', 1440))
+        covered = {(m['hub'], _departure_date(m['feeder'])) for m in matches}
         groups = {}
         for target in ranked:
             pair = hub, day = target['hub'], target['date']
             if (day in days and day not in status['checked_days'] and pair not in covered
                     and pair not in status['recent'] and airport_zone(hub)):
                 groups.setdefault(day, {})[hub] = status['attempts'].get(pair, 0)
+        ordered = sorted(groups, key=lambda d: min(groups[d].values()))
+        return [(day, sorted(groups[day], key=groups[day].get)[:5]) for day in ordered[:slots]]
+
+    def due_days(self, report, ranked, days, *, now=None):
+        """List eligible automatic checks in priority order without reserving them."""
+        current = now or datetime.now(timezone.utc)
+        return [day for day, _ in self._due_groups(report, ranked, days, current)]
+
+    def fill_gaps(self, report, ranked, days, *, now=None, fetcher=None, cancelled=None):
+        """Try one page per missing day, rotating airports before repeating a group."""
+        current = now or datetime.now(timezone.utc)
         results = []
-        for day in sorted(groups, key=lambda d: min(groups[d].values())):
+        for day, hubs in self._due_groups(report, ranked, days, current):
             if cancelled and cancelled():
                 break
-            hubs = sorted(groups[day], key=groups[day].get)[:5]
             result = self._check(hubs, day, now=now, fetcher=fetcher, automatic=True)
             if result['state'] == 'skipped':
                 break
@@ -268,8 +294,7 @@ class GooglePageChecks:
             db.execute('BEGIN IMMEDIATE')
             plan = self._plan(db, stamp)
             if automatic:
-                enabled = db.execute('SELECT enabled AND google_enabled FROM free_fare_settings WHERE id=1').fetchone()
-                if (not enabled or not enabled[0] or day in plan['checked_days']
+                if (not self._automatic_enabled(db) or day in plan['checked_days']
                         or plan['automatic'] >= self.AUTOMATIC_LIMIT):
                     return {'state':'skipped'}
                 hubs = tuple(h for h in hubs if (h, day) not in plan['recent'])
@@ -288,8 +313,9 @@ class GooglePageChecks:
                 raise PageError()
             state, cooldown = 'complete', self.CACHE
             label = ' / '.join(hubs)
-            note = (f'Google Flights returned {len(offers)} qualifying fare(s) for {label}. Only flights that fit appear in connections.'
-                    if offers else f'No qualifying fare for {label} in the returned results. Other times may still be available.')
+            cheap = sum(Decimal(item['price_gbp']) < 40 for item in offers)
+            note = (f'Google Flights returned {len(offers)} fare(s) for {label}, {cheap} under £40.'
+                    if offers else f'No Ryanair or easyJet fares for {label} in these results. Other times may still be available.')
         except PageError as exc:
             offers, state, note = [], exc.code, str(exc)
             cooldown = 21600 if exc.code == 'blocked' else 1800
@@ -304,5 +330,5 @@ class GooglePageChecks:
                 return {'state':'expired', 'message':'The check expired. Saved fares are unchanged.'}
             # A public page may show a subset. Never delete missing observations.
             for item in offers:
-                self.store._put_offer(db, item, 'page:' + _query(item['destination'], day)[2])
+                self.store._put_offer(db, item, 'page:' + _query(item['destination'], day)[2], keep_newer=True)
         return {'state':state, 'message':note, 'date':day, 'hubs':list(hubs), 'offers':len(offers)}
