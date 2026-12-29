@@ -171,11 +171,19 @@ def _run_once(force: bool, *, locked_db=None, before_scan=None):
     recoveries = 0
     server_recovery_attempted = False
     max_recoveries = _max_auth_recoveries()
+
+    def reset_after_preflight():
+        nonlocal before_scan
+        before_scan()
+        # Authentication recovery after this point resumes the same run.
+        # Do not force another live probe for an already verified airport.
+        before_scan = None
+
     while True:
         try:
             if locked_db is not None:
                 check_cooldown()
-                result = tiered_morning._run_locked(locked_db, force=force, **({'before_scan': before_scan} if before_scan else {}))
+                result = tiered_morning._run_locked(locked_db, force=force, **({'before_scan': reset_after_preflight} if before_scan else {}))
             else:
                 result = tiered_morning.run(force=force)
             if isinstance(result, dict) and result.get('ok') and result.get('state') != 'already_running':

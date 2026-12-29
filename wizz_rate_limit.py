@@ -16,6 +16,7 @@ import os
 from pathlib import Path
 import sqlite3
 import time
+from urllib.parse import urljoin, urlsplit
 
 
 BASE_INTERVAL = 5.0
@@ -29,7 +30,7 @@ MAX_LOCAL_COOLDOWN = 6 * 60 * 60
 NORMAL_REQUESTS_PER_MINUTE = 12
 RECOVERY_REQUESTS_PER_MINUTE = 12
 REQUEST_HISTORY_SECONDS = 24 * 60 * 60
-OPERATIONS = {'availability', 'session', 'stations', 'authentication', 'other'}
+OPERATIONS = {'availability', 'session', 'stations', 'catalogue', 'authentication', 'other'}
 
 
 def retry_after_details(raw, now=None):
@@ -273,6 +274,29 @@ def check_cooldown():
     if status['blocked']:
         raise WizzRateLimited(status=status)
     return status
+
+
+def get_metadata(get, url, *, operation, **kwargs):
+    """Share the flight request budget with Wizz catalogue and station GETs."""
+    # Follow Wizz redirects explicitly so each new request is paced too.
+    for _ in range(6):
+        host = (urlsplit(url).hostname or '').rstrip('.')
+        if host != 'wizzair.com' and not host.endswith('.wizzair.com'):
+            # A locally configured PDF mirror has its own request policy.
+            return get(url, **kwargs)
+        wait_for_request()
+        check_cooldown()
+        response = get(url, allow_redirects=False, **kwargs)
+        if response.status_code == 429:
+            header = retry_after_details(response.headers.get('Retry-After'))
+            status = record_rate_limit(header['seconds'] or 0, operation=operation,
+                                       retry_after_kind=header['kind'], response=response)
+            raise WizzRateLimited(status=status)
+        if response.status_code not in (301, 302, 303, 307, 308) or not response.headers.get('Location'):
+            return response
+        url = urljoin(url, response.headers['Location'])
+    from requests import TooManyRedirects
+    raise TooManyRedirects('Too many Wizz catalogue redirects.')
 
 
 def record_rate_limit(retry_after=0, *, operation='other', retry_after_kind='unknown', response=None):

@@ -49,7 +49,10 @@ def test_recovery_preserves_locked_scan_and_reset_callback(monkeypatch, transpor
     assert automated_morning._run_once(True, locked_db=db, before_scan=callback)['ok']
     assert scan.call_count == 2
     assert all(call.args == (db,) for call in scan.call_args_list)
-    assert scan.call_args.kwargs == {'force': False, 'before_scan': callback}
+    assert scan.call_args.kwargs['force'] is False
+    callback.assert_not_called()
+    scan.call_args.kwargs['before_scan']()
+    callback.assert_called_once_with()
 
 
 @pytest.mark.parametrize('rc', [10, 12, 14, 17, 20])

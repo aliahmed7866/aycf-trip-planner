@@ -522,3 +522,128 @@ def test_saved_search_storage_failure_does_not_break_search(home_server, browser
     assert submitted.value.json()['destinations'] == ['Budapest']
     assert not errors
     page.close()
+
+
+@pytest.fixture
+def scan_home(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import app as web
+    from cache_db import ScanCacheDB
+    monkeypatch.setattr(web, '_vault_or_none', lambda: SimpleNamespace(exists=lambda: True))
+    monkeypatch.setenv('AYCF_CACHE_DIR', str(tmp_path))
+    direct = tmp_path / 'direct-data'
+    direct.mkdir()
+    (direct / 'routes.csv').write_text(
+        f'departure_from,departure_to,data_generated\nLiverpool,Budapest,{date.today()}T07:00:00\n')
+    app = web.create_app(local_catalogue=True)
+    app.testing = True
+    client = app.test_client()
+    client.get('/')
+    db = ScanCacheDB()
+    run = db.latest_pdf_run()['run_id']
+    db.replace_route_check(run, 'Liverpool', 'Budapest', date.today(), [])
+    return app, client, run
+
+
+def test_scan_progress_snapshot_is_local_private_and_scoped(scan_home, monkeypatch):
+    from termux import run_state
+    from unittest.mock import Mock
+    _, client, run = scan_home
+    progress = dict(completed_groups=19, total_groups=40, eta_seconds=125,
+                    reused_airport_checks=8, request_budget=dict(requests_60s=9, limit_per_minute=12))
+    payload = run_state.write_status('running', 'private-note', pdf_run_id=run, progress=progress)
+    html = client.get('/').text
+    assert 'Scanning 47%' in html and '21 pending' in html and 'About 3 min' in html
+    assert 'Reused 8 airport checks' in html and '9/12 requests' in html
+    monkeypatch.setattr('cache_db.ScanCacheDB.connect', Mock(side_effect=AssertionError('unexpected DB read')))
+    url = f'/morning/progress?scan={run}'
+    result = client.get(url)
+    assert result.status_code == 200 and result.headers['Cache-Control'] == 'no-store'
+    assert result.json['active'] and result.json['done'] == 19
+    assert 'private-note' not in result.text and 'pid' not in result.text
+    assert client.get('/morning/progress?scan=other').json is None
+    payload['updated_at'] -= 3600
+    monkeypatch.setattr(run_state, 'read_status', lambda: payload)
+    assert client.get(url).json is None
+    monkeypatch.setenv('AYCF_APP_PASSWORD', 'password')
+    monkeypatch.setenv('AYCF_REQUIRE_LOCAL_PASSWORD', 'true')
+    assert client.get(url, headers={'Accept': 'application/json'}).status_code == 401
+
+
+def test_home_catalogue_rate_limit_and_scan_csrf(scan_home, monkeypatch):
+    from unittest.mock import Mock
+    from wizz_rate_limit import WizzRateLimited
+    from termux import run_state
+    import time
+    _, client, run = scan_home
+    spawn = Mock()
+    monkeypatch.setattr('app.subprocess.Popen', spawn)
+    assert client.post('/morning/run', headers={'Accept':'application/json'}).status_code == 400
+    spawn.assert_not_called()
+    with client.session_transaction() as session:
+        csrf = session['csrf_token']
+    pause = dict(blocked=True, cooldown_until=time.time() + 600)
+    monkeypatch.setattr('app.refresh_direct_snapshot', Mock(side_effect=WizzRateLimited(status=pause)))
+    result = client.post('/refresh', data={'csrf_token':csrf}, follow_redirects=True)
+    assert result.status_code == 200 and 'Wizz rate limit reached' in result.text
+    assert 'PDF route data refreshed' not in result.text
+    run_state.write_status('rate_limited', cooldown_until=pause['cooldown_until'])
+    assert 'Scan paused' in client.get('/').text
+    assert client.get(f'/morning/progress?scan={run}').json['blocked']
+
+
+@pytest.mark.parametrize('new_pdf', [False, True])
+def test_inline_scan_keeps_search_and_stops_after_completion(scan_home, browser, monkeypatch, new_pdf):
+    from playwright.sync_api import expect
+    from termux import run_state
+    from unittest.mock import Mock
+    from cache_db import ScanCacheDB
+    app, client, old_run = scan_home
+    scope = ScanCacheDB().latest_pdf_run()['scope_id']
+    run = 'new-publication' if new_pdf else old_run
+    def start(*args, **kwargs):
+        run_state.write_status('running', pdf_run_id=run, scope_id=scope, progress={
+            'total_groups': 1430, 'completed_groups': 429, 'eta_seconds': 1234,
+            'reused_airport_checks': 83, 'request_budget': dict(requests_60s=7, limit_per_minute=12)})
+    spawn = Mock(side_effect=start)
+    monkeypatch.setattr('app.subprocess.Popen', spawn)
+    with _serve_home(app) as port:
+        page = browser.new_page(viewport={'width':320, 'height':800})
+        errors, reads = [], []
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.on('request', lambda r: reads.append(r.url) if '/morning/progress' in r.url else None)
+        page.goto(f'http://127.0.0.1:{port}')
+        page.get_by_label('Go to', exact=True).fill('Budapest')
+        page.evaluate("window.mark = 'intact'")
+        assert not reads
+        refresh = page.get_by_role('button', name='Refresh scan')
+        refresh.click()
+        expect(refresh).to_be_disabled()
+        expect(page.locator('#scan-badge')).to_have_text('Scanning 30%')
+        expect(page.locator('#scan-update')).to_contain_text('1,001 pending')
+        expect(page.locator('#scan-update')).to_contain_text('About 21 min')
+        expect(page.locator('#find-routes')).to_be_enabled()
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        if new_pdf:
+            expect(page.locator('#scan-update')).to_contain_text('Wizz updated the route list')
+            expect(page.locator('#scan-reload')).to_be_visible()
+            # Another browser, even with the same scope, is still pinned to its own PDF.
+            assert client.get(f'/morning/progress?scan={old_run}&scope={scope}').json is None
+            assert page.request.get(f'http://127.0.0.1:{port}/morning/progress?scan={old_run}&scope=wrong').json() is None
+        else:
+            expect(page.locator('#scan-reload')).to_be_hidden()
+        run_state.write_status('complete', pdf_run_id=run, scope_id=scope,
+                               progress={'completed_groups':1430, 'total_groups':1430})
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        expect(page.locator('#scan-reload')).to_be_visible()
+        expect(page.locator('#scan-badge')).to_have_text('Scan complete')
+        if new_pdf:
+            expect(page.locator('#scan-reload')).to_contain_text('Load updated routes')
+        expect(page.get_by_label('Go to', exact=True)).to_have_value('Budapest')
+        expect(refresh).to_be_enabled()
+        assert page.evaluate('window.mark') == 'intact'
+        page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+        page.wait_for_timeout(100)
+        assert len(reads) == 2 and not errors
+        spawn.assert_called_once()
+        page.close()

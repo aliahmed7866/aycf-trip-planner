@@ -11,6 +11,7 @@ from urllib.parse import urljoin, urlparse
 import requests
 
 from cache_db import ScanCacheDB
+from daily_verification import DailyVerification, verified_group_counts
 from parallel_fetch import fetch_group, PRESERVABLE_FAILURES
 from direct_pdf import refresh_direct_snapshot
 from recommendation_preferences import scan_scope_with_preferences
@@ -192,6 +193,7 @@ class CapturedRequestWizzClient(WizzAYCFClient):
         raise AssertionError("unreachable")
 
     def preflight(self, origin=None, destination=None, day=None) -> dict:
+        self.verified_probe = None
         daily = getattr(self, 'daily_verification', None)
         scoped = origin is not None and destination is not None and day is not None
         if daily is not None and scoped and daily.get(origin, destination, day) is not None:
@@ -213,15 +215,24 @@ class CapturedRequestWizzClient(WizzAYCFClient):
             # verified the wallet; keep this route pending and allow other jobs.
             return {"ok": True, "response": "authenticated-wallet; probe availability unknown", "availability_verified": False}
         flights = self._parse_flights(data, origin or "probe", destination or "probe", day or date.today()) if data is not None else []
-        if daily is not None and scoped:
-            daily.save(origin, destination, day, flights)
+        if scoped:
+            if daily is not None:
+                daily.save(origin, destination, day, flights)
+            else:
+                # A full refresh must validate the session before clearing
+                # earlier work. Hold this observation until the reset commits.
+                self.verified_probe = (origin, destination, day, flights, datetime.now(timezone.utc).isoformat())
         return {"ok": True, "response": "no-availability" if data is None else "json", "availability_verified": True}
 
     def check(self, origin, destination, day):
         key = f"{origin.casefold()}|{destination.casefold()}|{day.isoformat()}"
-        cached = self.cache.get(key)
-        if cached is not None:
-            return cached
+        # A scan already checked its dated observations under a per-pair
+        # lock. An undated process cache could undo a reset or cross midnight.
+        use_ttl = getattr(self, 'daily_verification', None) is None
+        if use_ttl:
+            cached = self.cache.get(key)
+            if cached is not None:
+                return cached
         if not self.dynamic_url:
             self.bootstrap()
         origin_id = self.resolve_station(origin)
@@ -234,12 +245,9 @@ class CapturedRequestWizzClient(WizzAYCFClient):
             self.captured_template_type = "json"
         context = f"AYCF search {origin} ({origin_id}) -> {destination} ({destination_id}) on {day.isoformat()}"
         data = self._send_and_decode(payload, context, allow_no_availability=True)
-        if data is None:
-            flights = []
+        flights = [] if data is None else self._parse_flights(data, origin, destination, day)
+        if use_ttl:
             self.cache.set(key, flights, self.cache_ttl)
-            return flights
-        flights = self._parse_flights(data, origin, destination, day)
-        self.cache.set(key, flights, self.cache_ttl)
         return flights
 
     def _parse_flights(self, data, origin, destination, day):
@@ -262,15 +270,16 @@ class CapturedRequestWizzClient(WizzAYCFClient):
         return flights
 
 
-def verify_scan_requests(client, jobs, limit=3):
+def verify_scan_requests(client, jobs, limit=3, *, deferred=None):
     """Require one usable response before launching the full scan workload."""
     seen = set()
     service_error = None
     for job in jobs:
         for origin, destination in job[6]:
-            if (origin, destination) in seen:
+            key = DailyVerification.key(origin, destination, job[3])
+            if key[:2] in seen:
                 continue
-            seen.add((origin, destination))
+            seen.add(key[:2])
             try:
                 result = client.preflight(origin, destination, job[3])
             except requests.HTTPError as exc:
@@ -278,7 +287,11 @@ def verify_scan_requests(client, jobs, limit=3):
                     raise
                 service_error = route_service_error(exc, origin, destination, job[3])
                 log(f'[AYCF] Preflight probe failed: {service_error} Trying another scoped route if available.', flush=True)
+                if deferred is not None:
+                    deferred[key] = str(service_error)
                 result = {'ok': False}
+            if deferred is not None and result.get('availability_verified') is False:
+                deferred[key] = f'Availability still pending for {origin} -> {destination} on {job[3]}.'
             if result.get("ok") and result.get("availability_verified", True):
                 return result
             if len(seen) >= limit:
@@ -351,14 +364,25 @@ def _run_locked(db, force: bool = False) -> dict:
     db.upsert_pdf_run(run_id, generated.isoformat(), departure_start.isoformat(), scan_end, len(route_pairs), scope_id=scope_id, scope=scope)
     from scan_inventory import preserve_inventory
     preserve_inventory(db, run_id, route_pairs, scope)
-    from daily_verification import DailyVerification, group_verified_today
-    daily_cache = DailyVerification(db)
     current = db.get_pdf_run(run_id)
     all_jobs = scan_jobs(plan, scope, days)
-    if current and current.get("scanned_at") and all(
-            group_verified_today(db, run_id, job[1], job[2], job[3], job[6]) for job in all_jobs):
+    verified = verified_group_counts(db, run_id, all_jobs)
+    if current and current.get("scanned_at") and len(verified) == len(all_jobs):
         return {"ok": True, "skipped": True, "state": "already_current", "reason": "Current PDF and scan scope already scanned", "pdf_run_id": run_id, "scope_id": scope_id}
 
+    daily_cache = DailyVerification(db)
+    daily_cache.preload(all_jobs)
+    jobs = daily_cache.restore_groups(run_id, all_jobs, verified)
+    if not jobs:
+        scan_id = db.start_scan(run_id)
+        db.mark_pdf_scanned(run_id)
+        db.finish_scan(scan_id, "completed", 0, 0, sum(verified.values()))
+        return {"ok": True, "skipped": False, "pdf_run_id": run_id, "scope_id": scope_id,
+                "scope": scope, "generated_at": generated.isoformat(), "routes": len(route_pairs),
+                "priority_routes": len(primary_pairs), "hub_routes": len(hub_pairs), "pdf_routes": len(all_route_pairs),
+                "stations": len(station_names), "total_route_day_checks": len(all_jobs), "route_day_checks": 0,
+                "resumed_checks": len(verified), "live_requests": 0, "flights_found": sum(verified.values()),
+                "no_availability_responses": 0, "wallet_redirects": 0, "html_retries": 0}
     state = SessionVault().load()
     if not state:
         raise RuntimeError("No saved Wizz session. Import a Wizz session before the scheduled scan.")
@@ -374,7 +398,7 @@ def _run_locked(db, force: bool = False) -> dict:
     print("[AYCF] Station preflight OK for selected scope.", flush=True)
 
     client.daily_verification = daily_cache
-    preflight = verify_scan_requests(client, scan_jobs(plan, scope, days))
+    preflight = verify_scan_requests(client, jobs, deferred=daily_cache.deferred)
     if not preflight.get("ok"):
         return preflight
     print(f"[AYCF] Captured-request preflight OK ({preflight.get('response')})." if preflight.get("ok") else f"[AYCF] Preflight skipped: {preflight.get('reason')}", flush=True)
@@ -386,11 +410,11 @@ def _run_locked(db, force: bool = False) -> dict:
     route_day_checks = flights_found = resumed_checks = processed = unknown_checks = 0
     started = time.time()
     try:
-        for _, origin, destination, day, origin_variants, destination_variants, requests in scan_jobs(plan, scope, days):
+        for _, origin, destination, day, origin_variants, destination_variants, requests in all_jobs:
             processed += 1
-            info = group_verified_today(db, run_id, origin, destination, day, requests)
-            if info:
+            if (origin, destination, day) in verified:
                 resumed_checks += 1
+                flights_found += verified[origin, destination, day]
                 if processed == 1 or processed % progress_every == 0 or processed == total_checks:
                     print(f"[AYCF] {processed}/{total_checks} | resumed {resumed_checks} | live {route_day_checks} | flights {flights_found}", flush=True)
                 continue

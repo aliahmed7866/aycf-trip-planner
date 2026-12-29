@@ -7,6 +7,8 @@ from typing import Iterable
 
 import requests
 
+from wizz_rate_limit import get_metadata
+
 FALLBACK_IATA = {
     "abu dhabi": "AUH", "agadir": "AGA", "alghero": "AHO", "alicante": "ALC",
     "amman": "AMM", "amsterdam": "AMS", "antalya": "AYT", "athens": "ATH",
@@ -117,9 +119,9 @@ def _load_public_wizz_map(client) -> int:
     session = requests.Session()
     session.headers.update({"User-Agent": os.environ.get("WIZZ_USER_AGENT", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124 Safari/537.36"), "Accept": "application/json,text/plain,*/*", "Origin": "https://www.wizzair.com", "Referer": "https://www.wizzair.com/"})
     try:
-        home = session.get("https://www.wizzair.com/", timeout=20, allow_redirects=True)
+        home = get_metadata(session.get, "https://www.wizzair.com/", operation='stations', timeout=20)
         versions = re.findall(r"be\.wizzair\.com/(\d+\.\d+\.\d+)", home.text) if home.ok else []
-    except Exception:
+    except requests.RequestException:
         versions = []
     candidates = []
     for version in versions[:4] + ["12.2.0"]:
@@ -129,14 +131,15 @@ def _load_public_wizz_map(client) -> int:
     for version in candidates:
         for path in ("Api/asset/MapData", "Api/asset/map"):
             try:
-                response = session.get(f"https://be.wizzair.com/{version}/{path}?languageCode=en-gb", timeout=20)
+                response = get_metadata(session.get, f"https://be.wizzair.com/{version}/{path}?languageCode=en-gb",
+                                        operation='stations', timeout=20)
                 if response.status_code != 200:
                     continue
                 data = response.json()
                 if isinstance(data, dict) and isinstance(data.get("cities"), list):
                     payload = data
                     break
-            except Exception:
+            except (requests.RequestException, ValueError):
                 continue
         if payload:
             break

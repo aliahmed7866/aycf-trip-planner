@@ -9,6 +9,8 @@ from typing import Tuple
 import pandas as pd
 import requests
 
+from wizz_rate_limit import get_metadata
+
 try:
     import pdfplumber
 except Exception:
@@ -46,7 +48,8 @@ def _valid_route_pair(a: str, b: str) -> bool:
 def download_pdf(cache_root: str, url: str = DEFAULT_PDF_URL) -> Path:
     target_dir = Path(cache_root) / "direct-pdf"
     target_dir.mkdir(parents=True, exist_ok=True)
-    response = requests.get(url, timeout=45, headers={"User-Agent": "AYCF-Trip-Planner/1.0"})
+    response = get_metadata(requests.get, url, operation='catalogue', timeout=45,
+                            headers={"User-Agent": "AYCF-Trip-Planner/1.0"})
     response.raise_for_status()
     if not response.content.startswith(b"%PDF"):
         raise RuntimeError("Wizz AYCF URL did not return a PDF.")

@@ -384,21 +384,17 @@ the local wait to 30 minutes, one hour and onwards up to six hours; a longer
 server deadline is never shortened. Responses from requests already in flight
 can extend the deadline without counting as separate retry episodes.
 
-Scans default to three workers, with request starts spaced one second apart
-across all workers and processes, subject to the rolling request budget below. After a rate limit, the minimum recovery
-spacing is two seconds, increasing to 3, 5, 10, 20 and 30 seconds on subsequent
-episodes. A slower configured interval remains respected. This pacing survives
-restarts and stays elevated until 24 hours without a new 429 and no active
-cooldown. Restarting, forcing a scan or repairing authentication cannot reset it.
+Three workers share a minimum gap of five seconds and a rolling budget of
+12 managed attempts per minute across processes and restarts. Repeated 429s
+can increase spacing to 10, 20 or 30 seconds. Recovery settings remain in
+effect until 24 hours pass without a new 429 and the cooldown ends. Slower
+user settings still apply.
 
-A persistent rolling budget prevents sustained bursts across restarts: at most
-40 managed attempts in any 60 seconds normally, or 20 during the existing
-24-hour recovery period. These are local precautions, **not published Wizz
-quotas** or a guarantee against throttling. Availability, session preflight,
-authentication and retries share the budget. When it is full, workers wait for a
-slot, rechecking cooldowns every second. This is logged as a local budget pause;
-it never invents a 429 or extends the provider cooldown. Three workers still
-handle responses concurrently, but cannot multiply the shared allowance.
+Flight checks, session preflight, authentication, retries, the Wizz PDF and
+station-map downloads share this budget. Workers wait for a free slot and
+recheck the cooldown each second. A local wait does not count as a 429.
+Wizz may still throttle traffic because these safeguards are local settings
+and Wizz sets its own limits.
 
 System health shows managed attempts over 1 minute, 15 minutes and 24 hours;
 the Hub shows the current request budget. Logs and cooldown guidance distinguish
@@ -462,11 +458,16 @@ An `aycf-admin` service left by the older main-branch installer is recognized du
 
 ### Scan reliability and diagnostics
 
-All managed Wizz requests share a five-second minimum interval and a local
-12-attempt rolling minute budget, including authentication and retries. These are
-local precautions, not published provider quotas. Repeated 429 episodes retain
-their increasing cooldowns and can further slow requests. A restart, login repair
-or quiet day cannot reduce pacing below five seconds.
+The home page shows scan progress, time remaining and the app's recent
+request count. It reads the local status file while a scan is active. Search
+fields stay in place. A new PDF can change the list of available airports,
+so reload the planner to pick up a new publication.
+
+The time estimate counts each outstanding airport pair and departure date
+once, even when several city routes share it. A verified airport in a partial
+group needs no new request. A failed airport remains pending for a later
+pass. A full rescan saves its successful preflight check after the local
+backup and reset, so the first airport is checked only once.
 
 Automatic Termux scanning stops after one successful scan per UTC calendar day
 (the same timezone as the publication window). A manual completion also satisfies

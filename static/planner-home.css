@@ -81,7 +81,14 @@ details[open] > summary .picker-chevron { transform: rotate(225deg); margin-top:
 .scan-heading h2 { font-size: 1.25rem; }
 .scan-label { color: var(--amber); font-size: .74rem; border: 1px solid var(--line-strong); border-radius: 6px; padding: 4px 7px; }
 .scan-label-ready { color: var(--green); border-color: var(--line-strong); }
-.scan-explanation { font-size: .76rem; color: var(--muted); line-height: 1.7; margin: 12px 0 18px; }
+#scan-update { margin: 12px 0 18px; font-size: .8rem; }
+#scan-counts { font-weight: 700; font-variant-numeric: tabular-nums; }
+#scan-counts progress { display: block; width: 100%; height: 9px; margin-bottom: 6px; border: 0; border-radius: 6px; background: var(--panel-3); accent-color: var(--green); overflow: hidden; }
+#scan-counts progress::-webkit-progress-bar { background: var(--panel-3); }
+#scan-counts progress::-webkit-progress-value { background: var(--green); }
+#scan-pace:empty { display: none; }
+#scan-reload { display: inline-flex; align-items: center; min-height: 44px; font-weight: 700; text-decoration: underline; }
+.scan-explanation { color: var(--muted); line-height: 1.55; margin: 5px 0 0; }
 .scan-numbers { display: flex; gap: 32px; margin: 0 0 16px; }
 .scan-numbers > div { display: flex; flex-direction: column-reverse; gap: 4px; }
 .scan-numbers dt { color: var(--muted); font-size: .76rem; font-weight: 450; }
