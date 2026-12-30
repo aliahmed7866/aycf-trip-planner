@@ -133,6 +133,7 @@ def _run_locked(db, force: bool = False, *, before_scan=None) -> dict:
         daily_cache = DailyVerification(db)
         daily_cache.preload(all_jobs)
         jobs = daily_cache.restore_groups(run_id, jobs, verified)
+        jobs = daily_cache.order_retry_jobs(run_id, jobs)
         missing = daily_cache.missing_keys(jobs)
     reused = len(all_keys - missing)
     prior_partial = before_scan is None and _prior_partial(db, run_id)
@@ -188,6 +189,7 @@ def _run_locked(db, force: bool = False, *, before_scan=None) -> dict:
         client = CapturedRequestWizzClient(state, cache_ttl=int(os.environ.get("AYCF_LIVE_CACHE_SECONDS", "300")), min_delay=0.2)
         # Preflight may have rotated the endpoint. Do not reload stale disk metadata.
         client.daily_verification = daily_cache
+        client.defer_scan_500 = True
         client.dynamic_url = coordinator.dynamic_url
         client.captured_request_method = coordinator.captured_request_method
         client.captured_template_type = coordinator.captured_template_type
@@ -332,5 +334,6 @@ def _run_locked(db, force: bool = False, *, before_scan=None) -> dict:
         progress()
         print(f"[AYCF] Request pacing: {fetcher.limiter.status()}", flush=True)
         db.finish_scan(scan_id, "failed", stats["route_day_checks"], stats["live_requests"], stats["flights_found"], str(exc))
-        print(f"[AYCF] Scan stopped after {stats['processed']}/{total_checks}; completed checks and {stats['flights_found']} known flights remain preserved in SQLite.", flush=True)
+        print(f"[AYCF] Scan paused with {stats['route_day_checks'] + stats['resumed']}/{total_checks} groups verified. "
+              f"{stats['flights_found']} known flights remain saved.", flush=True)
         raise

@@ -647,3 +647,21 @@ def test_inline_scan_keeps_search_and_stops_after_completion(scan_home, browser,
         assert len(reads) == 2 and not errors
         spawn.assert_called_once()
         page.close()
+
+
+def test_retry_pause_shows_verified_counts_and_waiting_for_wake(scan_home):
+    from termux import run_state
+    from time import time
+    _, client, run_id = scan_home
+    run_state.write_status('service_unavailable', 'Private response details HTTP 500',
+                           pdf_run_id=run_id, retry_at_epoch=int(time()) - 60,
+                           progress={'completed_groups': 426, 'total_groups': 1348,
+                                     'flights_found': 167, 'live_requests': 9})
+    html = client.get('/').text
+    assert '426 of 1,348 verified' in html and '922 pending' in html
+    assert 'Waiting for the next scheduled wake' in html
+    assert 'HTTP 500' in html and 'Private response' not in html
+    payload = client.get(f'/morning/progress?scan={run_id}').json
+    assert payload['label'] == 'Paused' and not payload['active']
+    assert 'You can search saved flights' in payload['message']
+    assert 'Rate limit reached' not in payload['message']

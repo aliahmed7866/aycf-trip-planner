@@ -15,12 +15,12 @@ def refresh_timeout() -> int:
     return max(30, min(900, seconds))
 
 
-def server_session_recovery_due(*, success=False) -> bool:
+def server_session_recovery_due(*, success=False, consecutive_500=False) -> bool:
     """Persist a bounded HTTP-500 recovery budget across supervisor processes.
 
-    A single failed scan remains an outage. Two failed scans within six hours
-    permit a direct-login diagnostic, at most once an hour. Successful scans
-    clear the streak but never erase the last-attempt budget.
+    Two failed scans within six hours or three consecutive HTTP 500 airport
+    checks allow one saved-session diagnostic. Both share the same hourly
+    limit. A successful scan clears the streak but never the last attempt.
     """
     path = run_state.STATE_DIR / 'server-session-recovery.json'
     with run_state.process_lock(path.with_suffix('.lock')) as acquired:
@@ -39,7 +39,7 @@ def server_session_recovery_due(*, success=False) -> bool:
         else:
             failures = failures + 1 if 0 <= now - last_failure < 21600 else 1
             last_failure = now
-        due = (not success and failures >= 2 and
+        due = (not success and (consecutive_500 or failures >= 2) and
                (not last_attempt or now - last_attempt >= 3600) and
                os.environ.get('AYCF_AUTO_REFRESH_WIZZ_SESSION', 'true').lower() == 'true')
         if due:
@@ -172,9 +172,10 @@ def guarded_repair(start, *, manual=False, browser=False, changed=False):
             rc = 125
         if rc == 0:
             _save_recovery({})
-        elif rc in {5, 6, 18}:
+        elif rc in {5, 6, 18, 19}:
             # HTTP 418/429 have authoritative state. 18 means a healthy saved
-            # session during a server error, with no new sign-in attempted.
+            # session during a server error. An inconclusive wallet check
+            # (19) leaves the previous guard intact. Neither submits a login.
             _save_recovery(before if rc != 18 else {})
         elif previous.get('manual') and rc not in _STOP and not (changed or browser):
             # A network failure during a one-off retry does not authorize

@@ -53,11 +53,14 @@ def test_shared_block_is_visible_while_scan_still_reports_running(state):
 
 def test_expired_deadline_unblocks_controls_even_if_saved_state_is_unchanged(state, monkeypatch):
     monkeypatch.setattr(health_ui.time, 'time', lambda: NOW + 1801)
+    for record in state[:2]:
+        record['message'] = 'Requests are paused.'
     snapshot = health_ui._snapshot()
     assert not snapshot['rate_limit']['blocked']
     assert snapshot['status_label'] == 'Cooldown finished'
     assert 'next supervisor wake' in snapshot['guidance']
     assert snapshot['rate_limit']['remaining_seconds'] == 0
+    assert 'Requests are paused.' not in health_app().test_client().get('/system').get_data(as_text=True)
 
 
 def test_new_completed_scan_supersedes_old_pause_notice(state):
@@ -100,13 +103,73 @@ def test_invalid_saved_retry_fields_do_not_crash_or_invent_a_deadline(state):
 
 
 def health_app():
-    app = Flask(__name__, template_folder=str(Path(__file__).resolve().parents[1] / 'templates'))
+    root = Path(__file__).resolve().parents[1]
+    app = Flask(__name__, template_folder=str(root / 'templates'), static_folder=str(root / 'static'))
     app.secret_key = 'testing'
     app.jinja_env.globals['csrf_token'] = lambda: 'token'
     app.register_blueprint(health_ui.bp)
     for path, endpoint in [('/', 'index'), ('/flights', 'all_flights'), ('/watches', 'watches.watchlist')]:
         app.add_url_rule(path, endpoint, lambda: '')
     return app
+
+
+def test_historical_rate_limit_does_not_mask_overdue_500_retry(state):
+    scan, supervisor, shared = state
+    for record in state:
+        record.clear()
+    saved = 'Retry after 2026-09-17T11:55:00+00:00 on the next supervisor wake. HTTP 500 for a route.'
+    scan.update(state='service_unavailable', message=saved, updated_at=NOW - 1200, retry_at_epoch=NOW - 300)
+    supervisor.update(state='scan_retry_pending', message=saved, updated_at=NOW - 400)
+    shared.update(blocked=False, cooldown_until=NOW - 82800,
+                  last_limit={'observed_at': NOW - 86400, 'operation': 'availability', 'requests_60s': 20,
+                              'effective_wait_seconds': 3600, 'deadline_source': 'policy', 'retry_after_kind': 'missing',
+                              'response': {'body_preview': '</pre><script>unsafe()</script>'}})
+    client = health_app().test_client()
+    snapshot = client.get('/system/status.json').json
+    assert snapshot['status_label'] == 'Retry due'
+    assert 'HTTP 500' in snapshot['guidance'] and '429' not in snapshot['guidance']
+    assert 'Ready to retry since 17 Sep 2026, 11:55:00 UTC' in snapshot['guidance']
+    assert 'Waiting for the next scheduled wake' in snapshot['guidance']
+    assert not snapshot['rate_limit']['notice']
+    assert snapshot['scan']['message'] == snapshot['supervisor']['message'] == saved
+    html = client.get('/system').get_data(as_text=True)
+    assert 'History · no active cooldown' in html and '16 Sep 2026, 12:00:00 UTC' in html
+    assert 'Flight search' in html and '60 min cooldown set by AYCF' in html
+    assert 'Wizz gave no retry time' in html and '20 requests in the preceding minute' in html
+    assert 'Retry after 2026' not in html
+    assert '<script>unsafe()' not in html and 'body_preview' in html
+    assert 'open' not in html.split('id="wizz-limit-diagnostics"', 1)[1].split('>', 1)[0]
+
+
+def test_service_retry_displays_future_deadline_and_respects_active_429(state):
+    scan, supervisor, shared = state
+    scan.clear()
+    scan.update(state='service_unavailable', http_status=500, retry_at='2026-09-17T13:30:00+01:00')
+    shared['last_rate_limit_at'] = NOW - 120
+    snapshot = health_ui._snapshot()
+    assert 'HTTP 429' in snapshot['guidance'] and 'HTTP 500' not in snapshot['guidance']
+    assert snapshot['rate_limit']['history']['status'] == 'Active cooldown'
+    assert snapshot['rate_limit']['history']['observed'] == '17 Sep 2026, 11:58:00 UTC'
+    # A saved, expired supervisor pause must not override the latest scan.
+    supervisor.update(cooldown_until=NOW - 1)
+    shared.update(blocked=False, cooldown_until=NOW - 1)
+    snapshot = health_ui._snapshot()
+    assert 'HTTP 500' in snapshot['guidance']
+    assert 'at or after 17 Sep 2026, 12:30:00 UTC' in snapshot['guidance']
+    assert snapshot['status_label'] == 'Waiting to retry'
+    assert not snapshot['rate_limit']['notice'] and not snapshot['login_blocked']
+
+
+def test_unknown_service_failure_and_invalid_dates_do_not_invent_500_or_retry_time(state):
+    scan, supervisor, shared = state
+    for record in state:
+        record.clear()
+    scan.update(state='service_unavailable', retry_at='invalid', message='Connection interrupted')
+    shared.update(last_limit={'observed_at': 1e30})
+    snapshot = health_ui._snapshot()
+    assert snapshot['rate_limit']['history']['observed'] == 'Time unavailable'
+    assert '500' not in snapshot['guidance'] and 'UTC' not in snapshot['guidance']
+    assert 'next scheduled wake' in snapshot['guidance']
 
 
 def test_system_html_and_json_use_local_status_and_keep_cached_navigation(state, monkeypatch):

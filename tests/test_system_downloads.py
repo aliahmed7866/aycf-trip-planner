@@ -209,6 +209,9 @@ def test_browser_download_links_and_live_log_refresh(monkeypatch, tmp_path):
             monkeypatch.setattr(health_ui, '_spawn', lambda *args, **kwargs: commands.append((args, kwargs)))
             limits.record_rate_limit(3600)
             page.reload()
+            playwright.expect(page.locator('#wizz-limit-status')).to_have_text('Active cooldown')
+            playwright.expect(page.locator('#wizz-limit-date')).to_contain_text('UTC')
+            playwright.expect(page.locator('#wizz-last-response')).to_be_hidden()
             fresh_button = page.get_by_role('button', name='Clear pending & resume')
             playwright.expect(fresh_button).to_be_enabled()
             playwright.expect(page.get_by_role('button', name='Run AYCF morning scan')).to_be_disabled()
@@ -226,6 +229,24 @@ def test_browser_download_links_and_live_log_refresh(monkeypatch, tmp_path):
             with page.expect_navigation():
                 page.get_by_role('button', name='Start full rescan', exact=True).click()
             assert len(commands) == 2 and commands[1][0][1][-1] == 'fresh'
+            # A new service error and a historical 429 must stay distinct on refresh.
+            from termux import run_state
+            monkeypatch.setattr(health_ui, '_shared_rate_limit_status', lambda: {
+                'blocked': False, 'last_limit': {'observed_at': 1789647596, 'operation': 'availability'}})
+            monkeypatch.setattr(health_ui, '_json_file', lambda name: {'state': 'scan_retry_pending'}
+                                if name.startswith('supervisor') else {'ok': True})
+            monkeypatch.setattr(run_state, 'read_status', lambda: {
+                'state': 'service_unavailable', 'http_status': 500, 'retry_at_epoch': 1000})
+            page.set_viewport_size({'width': 320, 'height': 740})
+            page.clock.run_for(11000)
+            playwright.expect(page.locator('#wizz-limit-status')).to_have_text('History · no active cooldown')
+            playwright.expect(page.locator('#wizz-limit-date')).to_have_text('17 Sep 2026, 12:19:56 UTC')
+            playwright.expect(page.locator('#scan-guidance')).to_contain_text('HTTP 500')
+            playwright.expect(page.locator('#supervisor-message')).to_contain_text('next scheduled wake')
+            playwright.expect(page.locator('#rate-limit-details')).to_be_hidden()
+            playwright.expect(page.get_by_role('button', name='Run AYCF morning scan')).to_be_enabled()
+            page.locator('#wizz-limit-diagnostics summary').click()
+            playwright.expect(page.locator('#wizz-last-response')).to_be_visible()
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
             assert not errors
             browser.close()

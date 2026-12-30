@@ -519,18 +519,18 @@ CLI equivalent is `python termux/runtime.py fresh`. Only this deliberate action
 invalidates current/future verification, once, while retaining saved flights and
 creating a backup. It does not bypass cooldowns or active scan locks.
 
-An isolated exhausted 5xx request, or the specific HTTP 400 `PASS-0000` /
-`wallet.error.generic` / `cyf.flights.FlightSearchException:` backend failure,
-leaves that airport check pending while other
-airports and routes continue. Preflight also tries another distinct scoped route
-(up to three probes) after a server error. Logs identify the route, date and HTTP
-status without exposing captured URLs or response bodies. Failed checks are never
-saved as verified empty availability. Three consecutive exhausted server failures,
-or five among the last ten checked requests, pause the scan; the threshold is
-shared across workers, with already-started requests allowed to settle. An
-unverified preflight with server errors pauses for service recovery rather than
-assuming the login expired. HTTP 429, authentication and request-rejection stops
-retain their existing behavior.
+When Wizz returns HTTP 500 during a scan, AYCF leaves that airport and date
+pending. It avoids repeating the same request immediately. A later pass gives
+three untouched route groups a chance before each previously attempted group,
+where available. This changes the order only. Every unverified route stays in
+the scan and all previously verified results remain searchable.
+
+Preflight can try up to three distinct routes. Other 5xx responses keep their
+bounded retries. A Wizz backend error with HTTP 400, code `PASS-0000`, key
+`wallet.error.generic` and message `cyf.flights.FlightSearchException:` also
+leaves the airport pending. Three consecutive server failures or five in the
+last ten live checks pause all workers. Requests already underway can finish.
+The scanner never converts unknown availability into a verified empty result.
 
 When at least 95% of route/date groups are verified and at most 20 groups and
 20 airport/date checks remain, AYCF normally retries the gaps once. If a
@@ -548,16 +548,20 @@ keeps its original flight observation time and cannot reset the live failure
 counter. Provider cooldowns, request rejections and explicit authentication
 errors still take precedence.
 
-Other partial scans and service pauses preserve results and display a next-retry time
-(15 minutes by default). The supervisor waits for that deadline without launching
-authentication repair. If two scan attempts within six hours stop with HTTP 500,
-the scanner checks the existing encrypted session at most once an hour across
-process restarts. A successful probe or a temporary connection problem keeps
-the server backoff. Only expired or missing access allows a fresh sign-in.
-A validated renewal resumes unfinished work and retains successful checks. This diagnostic never launches Chrome/ADB, respects the shared
-request budget and cooldown, and is disabled by
-`AYCF_AUTO_REFRESH_WIZZ_SESSION=false`. Other server errors retain outage handling.
-HTTP 418 during direct renewal pauses requests without browser fallback.
+The retry time shown on the home page and in System status is the earliest
+time the supervisor can resume. Android may wake it later. System status
+shows the date of the last HTTP 429 separately from a current server error.
+
+Three consecutive HTTP 500 checks allow one check of the saved Wizz wallet.
+Only explicit rejection of the saved session can lead to a new sign-in on
+this path. A healthy or inconclusive response keeps the usual service pause
+(15 minutes by default). A verification challenge stops automatic sign-in.
+Two other scan attempts ending with HTTP 500 within six hours can also
+trigger the existing saved-session diagnostic. Both paths share a limit of
+one diagnostic per hour across restarts and respect the normal request
+budget, HTTP 418 stops and HTTP 429 cooldowns. Neither launches Chrome or ADB.
+Set `AYCF_AUTO_REFRESH_WIZZ_SESSION=false` to disable automatic renewal.
+
 Use **Run AYCF morning scan** to resume unfinished work manually;
 **Clear pending & resume** also clears stale retry records without repeating successful checks.
 System status shows live airport-based ETA,

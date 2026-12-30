@@ -21,7 +21,7 @@ from session_vault import SessionVault
 from station_resolver import prepare_required_stations
 from wizz_rate_limit import WizzRateLimited, check_cooldown
 from scan_observability import log
-from scan_service_errors import ServiceFailureTracker, is_service_error, route_service_error
+from scan_service_errors import ServiceFailureTracker, ServicePause, is_service_error, route_service_error
 
 
 def _cache_dir() -> str:
@@ -272,7 +272,9 @@ class CapturedRequestWizzClient(WizzAYCFClient):
 
 def verify_scan_requests(client, jobs, limit=3, *, deferred=None):
     """Require one usable response before launching the full scan workload."""
+    client.defer_scan_500 = True
     seen = set()
+    server_500s = 0
     service_error = None
     for job in jobs:
         for origin, destination in job[6]:
@@ -286,6 +288,8 @@ def verify_scan_requests(client, jobs, limit=3, *, deferred=None):
                 if not is_service_error(exc):
                     raise
                 service_error = route_service_error(exc, origin, destination, job[3])
+                if exc.response.status_code == 500:
+                    server_500s += 1
                 log(f'[AYCF] Preflight probe failed: {service_error} Trying another scoped route if available.', flush=True)
                 if deferred is not None:
                     deferred[key] = str(service_error)
@@ -299,9 +303,10 @@ def verify_scan_requests(client, jobs, limit=3, *, deferred=None):
         if len(seen) >= limit:
             break
     if service_error is not None:
-        raise requests.HTTPError(
+        raise ServicePause(
             f'No verified response from {len(seen)} scoped preflight probes; '
-            f'server errors prevented validation. {service_error}', response=service_error.response)
+            f'server errors prevented validation. {service_error}', response=service_error.response,
+            consecutive_500=server_500s == len(seen) == 3)
     return {"ok": False, "state": "request_repair_required", "scan_performed": False,
             "reason": f"No verified availability response from {len(seen)} scoped route probes. Full scan was not started. Capture a successful Wizz search using bash termux/connect-wizz-chrome.sh."}
 
@@ -373,6 +378,7 @@ def _run_locked(db, force: bool = False) -> dict:
     daily_cache = DailyVerification(db)
     daily_cache.preload(all_jobs)
     jobs = daily_cache.restore_groups(run_id, all_jobs, verified)
+    jobs = daily_cache.order_retry_jobs(run_id, jobs)
     if not jobs:
         scan_id = db.start_scan(run_id)
         db.mark_pdf_scanned(run_id)
@@ -407,18 +413,13 @@ def _run_locked(db, force: bool = False) -> dict:
     progress_every = max(1, int(os.environ.get("AYCF_PROGRESS_EVERY", "10")))
     scan_id = db.start_scan(run_id)
     service_failures = ServiceFailureTracker()
-    route_day_checks = flights_found = resumed_checks = processed = unknown_checks = 0
+    route_day_checks = unknown_checks = 0
+    processed = resumed_checks = len(verified)
+    flights_found = sum(verified.values())
     started = time.time()
     try:
-        for _, origin, destination, day, origin_variants, destination_variants, requests in all_jobs:
+        for _, origin, destination, day, origin_variants, destination_variants, requests in jobs:
             processed += 1
-            if (origin, destination, day) in verified:
-                resumed_checks += 1
-                flights_found += verified[origin, destination, day]
-                if processed == 1 or processed % progress_every == 0 or processed == total_checks:
-                    print(f"[AYCF] {processed}/{total_checks} | resumed {resumed_checks} | live {route_day_checks} | flights {flights_found}", flush=True)
-                continue
-
             try:
                 merged_flights, checked, unknown = fetch_group(client, requests, day,
                                                               service_failures=service_failures, daily_cache=daily_cache)

@@ -132,6 +132,13 @@ def _home_progress(status, pdf_run_id, *, scope_id=None, requested_at=None):
         label, message = "Complete", "Scan complete. You can search saved flights."
     elif state == "partial":
         label, message = "Incomplete", "Some checks are still pending. You can search saved flights."
+    elif state == "service_unavailable":
+        from termux.health_ui import service_retry_summary
+        retry = service_retry_summary(status, {})
+        label = "Paused"
+        message = f"{retry['reason']} {retry['schedule']}"
+        if done:
+            message += " You can search saved flights."
     else:
         label, message = "Paused", "Scan paused. See system status for details."
     if changed:
@@ -295,7 +302,8 @@ def create_app(*, local_catalogue=False):
         partial = scope_ctx["partial"] and scan_status.get("state") == "partial"
         if partial and scan_status.get("deferred_to_window") and scan_status.get("pdf_run_id") == scope_ctx["run_id"]:
             scope_ctx["deferred_scan"] = scan_status
-        if progress and not (progress["active"] or progress.get("blocked") or partial):
+        if progress and not (progress["active"] or progress.get("blocked") or partial
+                             or scan_status.get("state") == "service_unavailable"):
             progress = None  # Idle coverage comes from the current inventory.
         vault = _vault_or_none()
         return render_template(

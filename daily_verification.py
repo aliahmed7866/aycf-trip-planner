@@ -158,6 +158,39 @@ class DailyVerification:
                    for _,rows in observations for f in rows}
         return min(row[0] for row in observations), list(flights.values())
 
+    def order_retry_jobs(self, run_id, jobs):
+        """Space previously attempted groups among untouched work on resume.
+
+        Only an incomplete row written during a failed pass is a retry hint.
+        start_scan also clears completion flags on unvisited rows, without
+        changing their timestamps. No hint ever verifies or removes a job.
+        """
+        if len(jobs) < 2:
+            return jobs
+        with self.db.connect() as conn:
+            rows = conn.execute("""
+                SELECT c.origin, c.destination, c.travel_date, c.fetched_at
+                FROM route_checks c
+                WHERE c.pdf_run_id=? AND c.complete=0 AND EXISTS (
+                    SELECT 1 FROM scan_runs s
+                    WHERE s.pdf_run_id=c.pdf_run_id AND s.status='failed'
+                      AND c.fetched_at BETWEEN s.started_at AND s.completed_at)
+            """, (run_id,))
+            attempted = {(a, b, day) for a, b, day, stamp in rows if verified_today(stamp)}
+        if not attempted:
+            return jobs
+        fresh, retry = [], []
+        for job in jobs:
+            key = job[1], job[2], job[3].isoformat()
+            (retry if key in attempted else fresh).append(job)
+        # Keep stable priority within each list. Give three other checks a
+        # chance before each retry, including on an upgrade from an older run.
+        ordered = []
+        for i, job in enumerate(retry):
+            ordered.extend(fresh[3*i:3*i+3])
+            ordered.append(job)
+        return ordered + fresh[3*len(retry):]
+
     def restore_groups(self, run_id, jobs, verified):
         """Rebuild complete groups for this publication from today's exact checks.
 

@@ -343,7 +343,11 @@ class WizzAYCFClient:
                 if cooldown:
                     cooldown(delay)
                 raise WizzRateLimited(status=status)
-            if 500 <= response.status_code < 600 and attempt < max_attempts - 1:
+            # A scan can try independent airports and retry this one on a
+            # later pass. Let its shared failure tracker see a 500 immediately.
+            defer = (response.status_code == 500 and url == self.dynamic_url
+                     and getattr(self, "defer_scan_500", False))
+            if 500 <= response.status_code < 600 and not defer and attempt < max_attempts - 1:
                 # Transient Multipass 5xx responses are common enough that one
                 # retry can still abort a long resumable scan. Back off between
                 # a small bounded number of attempts while preserving the normal
