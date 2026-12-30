@@ -1,249 +1,194 @@
 {% extends "base.html" %}
 {% block title %}System status · AYCF{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='system-health.css', v='20261230') }}">{% endblock %}
 {% block content %}
-<div class="page-header">
-  <div>
-    <div class="eyebrow mb-2">Operations console</div>
-    <h1 class="h2 section-title mb-2">System status</h1>
-    <p class="muted mb-0">Check when flights last updated and what happens next.</p>
-  </div>
-  <span id="overall-pill" class="pill {% if health.ok %}success{% else %}warning{% endif %}">
-    <span class="status-dot"></span>
-    <span id="overall-text">{{ health.status_label }}</span>
-  </span>
-</div>
+{% from "_illustrations.html" import icon %}
+{% set scan = health.scan %}
+{% set rate = health.rate_limit %}
+{% set p = scan.get('progress') or {} %}
+{% set history = rate.history %}
+<div class="system-page">
+  <header class="system-row">
+    <h1 class="h2 mb-0">System status</h1>
+    <small class="muted" id="refresh-state" role="status" hidden>Updates every 10s</small>
+  </header>
 
-<div id="scan-guidance" class="alert alert-warning" role="status" {% if not health.guidance %}hidden{% endif %}>{{ health.guidance }}</div>
-
-{% if local_login %}
-<form id="admin-hub" method="post" action="{{ url_for('system_health.start_hub') }}" class="surface p-3 mb-3 d-flex flex-wrap align-items-center justify-content-between gap-2">
-  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-  <div><strong>Admin Hub</strong><div class="small muted">Open the Hub or bring it back online without interrupting a scan.</div></div>
-  <button class="btn btn-outline-light" type="submit">Start Admin Hub</button>
-</form>
-{% endif %}
-
-<details id="wizz-login" class="surface p-3 mb-4" style="scroll-margin-top:6rem" {% if health.login_recovery.manual %}open{% endif %}>
-  <summary class="fw-bold">Wizz sign-in</summary>
-  <p class="muted small mt-3 mb-1" id="login-summary"></p>
-  <p class="small muted">Saved flights stay searchable. After verification, AYCF resumes pending work automatically.</p>
-  <div class="row g-3 align-items-start">
-    <div class="col-md-6 d-grid gap-2">
-      <form method="post" action="{{ url_for('system_health.repair_auth') }}">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <button class="btn btn-primary w-100" type="submit" data-login-action data-wizz-network-action {% if health.login_blocked %}disabled{% endif %}>Repair Wizz authentication</button>
-      </form>
-      <p class="small muted mb-0">Checks the saved session first. If it has expired, tries the saved login once.</p>
-      {% if local_login %}
-      <details class="surface-inset p-3">
-        <summary>Change saved Wizz login</summary>
-        <form method="post" action="{{ url_for('system_health.repair_auth') }}" class="d-grid gap-2 mt-3">
+  <div class="status-columns">
+    <section class="surface scan-summary" aria-label="Current scan">
+      <div class="system-row">
+        <span id="overall-pill" class="pill {% if health.ok %}success{% else %}warning{% endif %}">
+          <span class="status-dot"></span>
+          <span id="overall-text">{{ health.status_label }}</span>
+        </span>
+        <small class="muted">Scan updated <span id="age-scan">{{ (health.ages.scan|string ~ 's ago') if health.ages.scan is not none else '—' }}</span></small>
+      </div>
+      <h2 class="section-title" id="scan-heading">{{ 'Flight scan' if health.guidance else 'Scan · ' ~ health.scan_card.title }}</h2>
+      <p id="scan-guidance" role="status" {% if not health.guidance %}hidden{% endif %}>{{ health.guidance }}</p>
+      <p id="scan-status-note" class="small muted" {% if health.guidance or health.ok %}hidden{% endif %}>{{ health.scan_card.message }}</p>
+      <progress id="scan-meter" aria-label="Scan progress" max="{{ p.total_groups|default(0) or 1 }}" value="{{ p.completed_groups|default(0) }}" {% if not p.total_groups %}hidden{% endif %}></progress>
+      <div id="scan-progress-detail" aria-live="polite">
+        <div class="scan-counts" {% if not p.total_groups %}hidden{% endif %}>
+          <span><strong id="scan-completed">{{ p.completed_groups }}/{{ p.total_groups }}</strong>Groups checked</span>
+          <span><strong id="scan-flights">{{ p.flights_found }}</strong>Flight records</span>
+          <span><strong id="scan-requests">{{ p.live_requests }}</strong>Requests</span>
+        </div>
+        <p class="small muted mb-0" id="scan-eta" {% if not (scan.get('state') == 'running' and p.eta_seconds and not rate.blocked) %}hidden{% endif %}>{% if p.eta_seconds %}About {{ (p.eta_seconds|int / 60)|round(0, 'ceil')|int }} minutes left{% endif %}</p>
+      </div>
+      <div class="system-links">
+        <a href="{{ url_for('all_flights') }}">{{ icon('all_flights') }} Browse cached flights</a>
+        <a id="login-link" href="#wizz-login" {% if not health.login_recovery.manual %}hidden{% endif %}>Manage Wizz sign-in</a>
+        <a id="diagnostics-link" href="#diagnostics-title" {% if health.login_recovery.manual %}hidden{% endif %}>Diagnostics ↓</a>
+      </div>
+    </section>
+    <section class="surface scan-controls" aria-labelledby="scan-actions">
+      <h2 class="section-title h5" id="scan-actions">Scan controls</h2>
+      <p class="small muted">AYCF resumes unfinished checks and runs one scan at a time.</p>
+      <form method="post" action="{{ url_for('system_health.run_scan') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-primary w-100" type="submit" data-wizz-network-action {% if health.rate_limit.blocked %}disabled{% endif %}>Run AYCF morning scan</button></form>
+      <form method="post" action="{{ url_for('system_health.fresh_scan') }}" id="fresh-scan-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-outline-light w-100" type="submit">Clear pending & resume</button></form>
+      <p class="small muted">If a retry is stuck, reset it. AYCF keeps verified results for the UTC day and respects any cooldown.</p>
+      <details class="advanced-scan">
+        <summary>Full rescan (repeat verified checks)</summary>
+        <p class="small muted mt-2">A full rescan repeats successful checks and uses more Wizz requests.</p>
+        <form method="post" action="{{ url_for('system_health.full_rescan') }}">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-          <input type="hidden" name="action" value="verify-login">
-          <label for="wizz-user">Email or username</label>
-          <input class="form-control" id="wizz-user" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="320" required>
-          <label for="wizz-pass">Wizz password</label>
-          <input class="form-control" id="wizz-pass" name="password" type="password" autocomplete="current-password" maxlength="512" required>
-          <p class="small muted mb-1">Only saved after Wizz confirms flight access. Encrypted on this phone for automatic renewal.</p>
-          <button type="submit" class="btn btn-primary" data-login-action {% if health.login_blocked %}disabled{% endif %}>Verify and save</button>
+          <label><input type="checkbox" name="confirm_full_rescan" value="yes" required> Recheck successful results too</label>
+          <button class="btn btn-outline-danger w-100 mt-2" type="submit">Start full rescan</button>
         </form>
       </details>
-      {% endif %}
-    </div>
-    <div class="col-md-6">
-      {% if local_login %}
-      <form method="post" action="{{ url_for('system_health.repair_auth') }}">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <input type="hidden" name="action" value="browser">
-        <button class="btn btn-outline-light w-100" type="submit" data-login-action {% if health.login_blocked %}disabled{% endif %}>Use signed-in Chrome session</button>
-      </form>
-      <p class="small muted mt-2 mb-0">For verification prompts, open <a href="https://multipass.wizzair.com/en/w6/subscriptions/spa/private-page/wallets" rel="noopener noreferrer" target="_blank">Wizz Multipass</a> in Chrome and sign in first. This option needs wireless debugging paired with Termux. It never submits a password.</p>
-      {% else %}
-      <p class="small muted">Open AYCF on the phone via localhost to change a login or import a Chrome session.</p>
-      {% endif %}
-    </div>
+    </section>
   </div>
-</details>
 
-<section class="surface p-3 mb-4" aria-live="polite">
-  <div id="scan-progress-detail">{% set p = health.scan.get('progress', {}) %}{% if p %}{{ p.completed_groups }}/{{ p.total_groups }} groups complete · {{ p.live_requests }} requests · {{ p.flights_found }} flight records{% if health.scan.get('state') == 'running' %} · about {{ (p.eta_seconds / 60)|round|int }} minutes remaining{% endif %}{% else %}Scan progress will appear here when a scan starts.{% endif %}</div>
-  <div class="small muted mt-2" id="directory-status">{{ health.directory.message }}</div>
-</section>
-
-<div class="row g-3 mb-4">
-  <div class="col-md-6 col-xl-3"><div class="surface-flat metric h-100"><div class="d-flex align-items-center justify-content-between gap-2"><div class="metric-kicker">Supervisor</div><span class="pill violet">Automation</span></div><div class="metric-value fs-4" id="supervisor-state">{{ health.supervisor_card.title }}</div><div class="metric-label" id="supervisor-message">{{ health.supervisor_card.message }}</div></div></div>
-  <div class="col-md-6 col-xl-3"><div class="surface-flat metric h-100"><div class="d-flex align-items-center justify-content-between gap-2"><div class="metric-kicker">Wizz session</div><span class="pill">Auth</span></div><div class="metric-value fs-4" id="wizz-state">{{ health.wizz.get('state', 'unknown')|replace('_',' ')|title }}</div><div class="metric-label" id="wizz-detail">{{ health.wizz.get('detail', 'No Wizz status yet.') }}</div></div></div>
-  <div class="col-md-6 col-xl-3"><div class="surface-flat metric h-100"><div class="d-flex align-items-center justify-content-between gap-2"><div class="metric-kicker">Browser bridge</div><span id="bridge-pill" class="pill {% if health.browser_bridge.get('severity') == 'success' %}success{% elif health.browser_bridge.get('severity') == 'warning' %}warning{% endif %}">ADB</span></div><div class="metric-value fs-4" id="bridge-state">{{ health.browser_bridge.get('label', 'Browser fallback unknown') }}</div><div class="metric-label" id="bridge-detail">{{ health.browser_bridge.get('detail', 'No browser recovery status yet.') }}</div></div></div>
-  <div class="col-md-6 col-xl-3"><div class="surface-flat metric h-100"><div class="d-flex align-items-center justify-content-between gap-2"><div class="metric-kicker">Morning scan</div><span class="pill">Scanner</span></div><div class="metric-value fs-4" id="scan-state">{{ health.scan_card.title }}</div><div class="metric-label" id="scan-message">{{ health.scan_card.message }}</div></div></div>
-</div>
-
-<div class="surface p-3 mb-4">
-  <strong>Wizz request budget</strong>
-  <p id="wizz-budget" class="small mb-1 mt-2">{{ health.rate_limit.budget_text }}</p>
-  <p class="small muted mb-0">AYCF sets this precautionary limit for scans and sign-in checks. Browser activity is excluded.</p>
-  {% set history = health.rate_limit.history %}
-  <div id="wizz-limit-history" {% if not history %}hidden{% endif %}>
-    <hr>
-    <div class="d-flex flex-wrap gap-2 align-items-center justify-content-between">
-      <strong>Last Wizz rate limit (HTTP 429)</strong>
-      <span id="wizz-limit-status" class="pill{% if health.rate_limit.blocked %} warning{% endif %}">{{ history.status }}</span>
-    </div>
-    <div class="small mt-2" id="wizz-limit-date">{{ history.observed }}</div>
-    <div class="small muted" id="wizz-limit-facts">{{ history.facts }}</div>
-    <details id="wizz-limit-diagnostics" class="small mt-2" {% if not health.rate_limit.last_limit %}hidden{% endif %}>
-      <summary>Saved 429 diagnostics</summary>
-      <pre id="wizz-last-response" class="mono mt-2 mb-0" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:300px;overflow:auto">{% if health.rate_limit.last_limit %}{{ health.rate_limit.last_limit|tojson(indent=2) }}{% endif %}</pre>
-    </details>
-  </div>
-</div>
-
-<div class="row g-3 mb-4">
-  <div class="col-lg-7">
-    <div class="surface p-4 h-100">
-      <div class="d-flex align-items-start justify-content-between gap-3 mb-4"><div><div class="eyebrow mb-1">Automatic checks</div><h2 class="h5 section-title mb-1">Recent activity</h2><div class="muted small">The phone normally wakes every 15 minutes. Android can delay a scheduled wake.</div></div><span class="pill success"><span class="status-dot"></span>Node online</span></div>
-      <div class="row g-3">
-        <div class="col-6"><div class="surface-inset p-3 h-100"><div class="metric-kicker">Last wake</div><div class="fw-bold mt-2" id="age-wake">{% if health.ages.wake is not none %}{{ health.ages.wake }}s ago{% else %}—{% endif %}</div></div></div>
-        <div class="col-6"><div class="surface-inset p-3 h-100"><div class="metric-kicker">Health check</div><div class="fw-bold mt-2" id="age-health">{% if health.ages.health is not none %}{{ health.ages.health }}s ago{% else %}—{% endif %}</div></div></div>
-        <div class="col-6"><div class="surface-inset p-3 h-100"><div class="metric-kicker">Last verified login</div><div class="fw-bold mt-2" id="age-health-success">{% if health.ages.health_success is not none %}{{ health.ages.health_success }}s ago{% else %}—{% endif %}</div></div></div>
-        <div class="col-6"><div class="surface-inset p-3 h-100"><div class="metric-kicker">Scan updated</div><div class="fw-bold mt-2" id="age-scan">{% if health.ages.scan is not none %}{{ health.ages.scan }}s ago{% else %}—{% endif %}</div></div></div>
-      </div>
-      <div id="rate-limit-details" class="surface-inset p-3 mt-3" {% if not health.rate_limit.blocked %}hidden{% endif %}>
-        <div class="metric-kicker">Wizz request pacing</div>
-        <div class="small mt-2">Retry after: <strong id="rate-limit-retry">{{ health.rate_limit.retry_label or 'Awaiting saved retry time' }}</strong></div>
-        <div class="small mt-1">Minimum request interval: <strong id="rate-limit-interval">{% if health.rate_limit.effective_request_interval %}{{ health.rate_limit.effective_request_interval }}s{% else %}Slower on resume{% endif %}</strong></div>
-      </div>
-    </div>
-  </div>
-  <div class="col-lg-5">
-    <div class="surface p-4 h-100">
-      <div class="eyebrow mb-1">Quick actions</div><h2 class="h5 section-title mb-2">Scan controls</h2>
-      <p class="muted small mb-4">AYCF resumes unfinished checks automatically. Only one scan runs at a time.</p>
-      <div class="d-grid gap-2">
-        <form method="post" action="{{ url_for('system_health.check_now') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-outline-light w-100" type="submit" data-wizz-network-action {% if health.rate_limit.blocked %}disabled{% endif %}>Run health check</button></form>
-        <a class="btn btn-outline-light w-100" id="login-link" href="#wizz-login">Manage Wizz sign-in</a>
-        <form method="post" action="{{ url_for('system_health.run_scan') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-primary w-100" type="submit" data-wizz-network-action {% if health.rate_limit.blocked %}disabled{% endif %}>Run AYCF morning scan</button></form>
-        <p class="small muted mt-2 mb-0">Resumes unfinished checks after an interruption. Completed checks are kept; a fresh reset is not needed to retry.</p>
-        <div class="surface-inset p-3 mt-2">
-          <form method="post" action="{{ url_for('system_health.fresh_scan') }}" id="fresh-scan-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-outline-light w-100" type="submit">Clear pending & resume</button></form>
-          <p class="small muted mt-2 mb-0">Clears stale retry state and resumes unfinished checks. Successful checks—including no availability—are retained for the UTC day. Saved flights and login stay available. During a cooldown, work waits until requests are allowed. An active scan must finish first.</p>
-        </div>
-        <details class="surface-inset p-3 mt-2"><summary>Full rescan (repeat verified checks)</summary>
-          <p class="small muted mt-2">Use only when you explicitly want updated availability today. This repeats successful checks and uses more Wizz requests.</p>
-          <form method="post" action="{{ url_for('system_health.full_rescan') }}">
+  <details id="wizz-login" class="surface" {% if health.login_recovery.manual %}open{% endif %}>
+    <summary>Wizz sign-in <small id="login-summary"></small></summary>
+    <p class="small muted">AYCF resumes pending checks after verification.</p>
+    <div class="row g-3 align-items-start">
+      <div class="col-md-6 d-grid gap-2">
+        <form method="post" action="{{ url_for('system_health.repair_auth') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button class="btn btn-primary w-100" type="submit" data-login-action data-wizz-network-action {% if health.login_blocked %}disabled{% endif %}>Repair Wizz authentication</button>
+        </form>
+        <p class="small muted mb-0">Checks the saved session first. If it has expired, tries the saved login once.</p>
+        {% if local_login %}
+        <details class="surface-inset p-3">
+          <summary>Change saved Wizz login</summary>
+          <form method="post" action="{{ url_for('system_health.repair_auth') }}" class="d-grid gap-2 mt-3">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <label><input type="checkbox" name="confirm_full_rescan" value="yes" required> Recheck successful results too</label>
-            <button class="btn btn-outline-warning w-100 mt-2" type="submit">Start full rescan</button>
+            <input type="hidden" name="action" value="verify-login">
+            <label for="wizz-user">Email or username</label>
+            <input class="form-control" id="wizz-user" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="320" required>
+            <label for="wizz-pass">Wizz password</label>
+            <input class="form-control" id="wizz-pass" name="password" type="password" autocomplete="current-password" maxlength="512" required>
+            <p class="small muted mb-1">Only saved after Wizz confirms flight access. Encrypted on this phone for automatic renewal.</p>
+            <button type="submit" class="btn btn-primary" data-login-action {% if health.login_blocked %}disabled{% endif %}>Verify and save</button>
           </form>
         </details>
+        {% endif %}
+      </div>
+      <div class="col-md-6">
+        {% if local_login %}
+        <form method="post" action="{{ url_for('system_health.repair_auth') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="action" value="browser">
+          <button class="btn btn-outline-light w-100" type="submit" data-login-action {% if health.login_blocked %}disabled{% endif %}>Use signed-in Chrome session</button>
+        </form>
+        <p class="small muted mt-2 mb-0">For verification prompts, open <a href="https://multipass.wizzair.com/en/w6/subscriptions/spa/private-page/wallets" rel="noopener noreferrer" target="_blank">Wizz Multipass</a> in Chrome and sign in first. This option needs wireless debugging paired with Termux. It never submits a password.</p>
+        {% else %}
+        <p class="small muted">Open AYCF on the phone via localhost to change a login or import a Chrome session.</p>
+        {% endif %}
       </div>
     </div>
-  </div>
-</div>
+  </details>
 
-<div class="surface p-4 mb-4">
-  <div class="d-flex flex-wrap align-items-end justify-content-between gap-2 mb-3"><div><div class="eyebrow mb-1">Observability</div><h2 class="h5 section-title mb-1">Recent activity</h2><p class="muted small mb-0">Current-generation service logs, separated by responsibility.</p></div><div class="d-flex flex-wrap gap-2 align-items-center"><span class="pill">Auto refresh · 10s</span><a class="btn btn-outline-light btn-sm" href="{{ url_for('system_health.download_diagnostics') }}">Download diagnostics ZIP</a></div></div>
-  <p class="small muted">Downloads include up to the latest 2 MiB per log and mask common credentials. Review before uploading. Older entries can describe failures that have already recovered.</p>
-  {% for key, label in [('supervisor','Supervisor'),('scan','Manual scan'),('auth','Authentication repair')] %}
-    {% set log = health.logs.get(key, {}) %}
-    <details class="settings surface-inset p-3 mb-2" {% if key == 'supervisor' %}open{% endif %}>
-      <summary class="d-flex justify-content-between align-items-center gap-2"><span class="fw-bold">{{ label }}</span><span class="muted small" data-log-age="{{ key }}">{% if log.get('exists') %}{% if log.get('age') is not none %}log updated {{ log.get('age') }}s ago{% else %}available{% endif %}{% else %}no log yet{% endif %}</span></summary>
-      <a class="btn btn-outline-light btn-sm mt-3" href="{{ url_for('system_health.download_log', key=key) }}">Download {{ label|lower }} log</a>
-      <pre data-log-lines="{{ key }}" class="mono small mt-3 mb-0 p-3 surface-flat" style="white-space:pre-wrap;max-height:340px;overflow:auto">{% if log.get('lines') %}{{ log.get('lines')|join('\n') }}{% else %}No entries yet.{% endif %}</pre>
+  <section class="surface maintenance" aria-labelledby="maintenance-title">
+    <div class="system-row">
+      <h2 class="section-title h5 mb-0" id="maintenance-title">Automatic checks</h2>
+      <small>Last wake <span id="age-wake">{{ (health.ages.wake|string ~ 's ago') if health.ages.wake is not none else '—' }}</span></small>
+    </div>
+    <p class="small muted mt-2">The phone normally wakes every 15 minutes. Android can delay a check.</p>
+    <div class="system-actions">
+      <form method="post" action="{{ url_for('system_health.check_now') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-outline-light w-100" type="submit" data-wizz-network-action {% if health.rate_limit.blocked %}disabled{% endif %}>Run health check</button></form>
+      {% if local_login %}
+        <form id="admin-hub" method="post" action="{{ url_for('system_health.start_hub') }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button class="btn btn-outline-light w-100" type="submit" title="Starts the Hub if it is offline, without interrupting a scan.">Open Admin Hub</button>
+        </form>
+      {% endif %}
+    </div>
+    <details id="service-details">
+      <summary>Scan and service details</summary>
+      <dl class="system-data">
+        <div>
+          <dt>Morning scan · <span id="scan-state">{{ health.scan_card.title }}</span></dt>
+          <dd id="scan-message">{{ health.scan_card.message }}</dd>
+          <dd id="directory-status">{{ health.directory.message }}</dd>
+        </div>
+        <div>
+          <dt>Supervisor · <span id="supervisor-state">{{ health.supervisor_card.title }}</span></dt>
+          <dd id="supervisor-message">{{ health.supervisor_card.message }}</dd>
+          <dd>Last health check <span id="age-health">{{ (health.ages.health|string ~ 's ago') if health.ages.health is not none else '—' }}</span></dd>
+        </div>
+        <div>
+          <dt>Wizz session · <span id="wizz-state">{{ health.wizz.get('state', 'unknown')|replace('_',' ')|title }}</span></dt>
+          <dd id="wizz-detail">{{ health.wizz.get('detail', 'No Wizz status yet.') }}</dd>
+          <dd>Last verified login <span id="age-health-success">{{ (health.ages.health_success|string ~ 's ago') if health.ages.health_success is not none else '—' }}</span></dd>
+        </div>
+        <div>
+          <dt><span id="bridge-pill" class="pill {% if health.browser_bridge.get('severity') == 'success' %}success{% elif health.browser_bridge.get('severity') == 'warning' %}warning{% endif %}">ADB</span> <span id="bridge-state">{{ health.browser_bridge.get('label', 'Browser fallback unknown') }}</span></dt>
+          <dd id="bridge-detail">{{ health.browser_bridge.get('detail', 'No browser recovery status yet.') }}</dd>
+        </div>
+        <div>
+          <dt>Wizz request budget</dt>
+          <dd id="wizz-budget">{{ rate.budget_text }}</dd>
+          <dd>AYCF counts scans and sign-in checks. It excludes browser activity.</dd>
+          <dd id="rate-limit-details" {% if not rate.blocked %}hidden{% endif %}>
+            Retry after <strong id="rate-limit-retry">{{ rate.retry_label or 'Awaiting saved retry time' }}</strong><br>
+            Minimum request interval <strong id="rate-limit-interval">{% if rate.effective_request_interval %}{{ rate.effective_request_interval }}s{% else %}Slower on resume{% endif %}</strong>
+          </dd>
+        </div>
+      </dl>
     </details>
-  {% endfor %}
-</div>
+  </section>
 
-<div class="d-flex flex-wrap gap-2"><a class="btn btn-outline-light" href="{{ url_for('index') }}">Open planner</a><a class="btn btn-outline-light" href="{{ url_for('all_flights') }}">Browse cached flights</a><a class="btn btn-outline-light" href="{{ url_for('watches.watchlist') }}">Open flight watches</a></div>
+  <section class="surface diagnostics" aria-labelledby="diagnostics-title">
+    <div class="system-row">
+      <h2 class="section-title h5 mb-0" id="diagnostics-title">Diagnostics</h2>
+      <a class="btn btn-outline-light btn-sm" href="{{ url_for('system_health.download_diagnostics') }}">Download diagnostics ZIP</a>
+    </div>
+    <p class="small muted mt-2">The ZIP contains up to 2 MiB per log. AYCF masks common credentials. Review the files before sharing.</p>
+    <details id="wizz-limit-diagnostics" {% if not history %}hidden{% endif %}>
+      <summary>Wizz limits <span id="wizz-limit-status" class="pill{% if rate.blocked %} warning{% endif %}">{{ history.status }}</span></summary>
+      <div id="wizz-limit-history">
+        <strong>Saved Wizz response (HTTP 429)</strong>
+        <div class="small" id="wizz-limit-date">{{ history.observed }}</div>
+        <div class="small muted" id="wizz-limit-facts">{{ history.facts }}</div>
+        <pre id="wizz-last-response" class="mono small mt-2" {% if not rate.last_limit %}hidden{% endif %}>{% if rate.last_limit %}{{ rate.last_limit|tojson(indent=2) }}{% endif %}</pre>
+      </div>
+    </details>
+    {% for key, label in [('supervisor','Supervisor'),('scan','Manual scan'),('auth','Authentication repair')] %}
+      {% set log = health.logs.get(key, {}) %}
+      <details class="log-viewer">
+        <summary><span class="log-title">{{ label }}</span><span class="log-time small" data-log-age="{{ key }}" data-log-epoch="{{ log.get('updated_at') or '' }}">{% if log.get('exists') %}available{% else %}no log yet{% endif %}</span></summary>
+        <a class="btn btn-outline-light btn-sm mt-3" href="{{ url_for('system_health.download_log', key=key) }}">Download {{ label|lower }} log</a>
+        <pre data-log-lines="{{ key }}" class="mono small mt-3 mb-0 p-3 surface-flat">{% if log.get('lines') %}{{ log.get('lines')|join('\n') }}{% else %}No entries yet.{% endif %}</pre>
+      </details>
+    {% endfor %}
+  </section>
+  <nav class="system-links" aria-label="Trip planning">
+    <a href="{{ url_for('index') }}">{{ icon('index') }} Open planner</a>
+    <a href="{{ url_for('watches.watchlist') }}">{{ icon('watches.watchlist') }} Open flight watches</a>
+  </nav>
+</div>
 {% endblock %}
 
 {% block scripts %}
-<script>
-(function(){
-  function age(v){
-    if(v == null) return '—';
-    if(v < 60) return 'Just now';
-    if(v < 3600) return Math.floor(v/60)+' min ago';
-    if(v < 86400) return Math.floor(v/3600)+'h '+Math.floor(v%3600/60)+'m ago';
-    return Math.floor(v/86400)+'d ago';
-  }
-  const login = document.getElementById('wizz-login');
-  document.getElementById('login-link').addEventListener('click', () => { login.open = true; });
-  if(location.hash === '#wizz-login') login.open = true;
-  let needsLogin = false;
-  function updateLogin(recovery, blocked, ages){
-    const summary = document.getElementById('login-summary');
-    summary.textContent = recovery.attempts ? 'Last attempt ' + age(ages.login_attempt) +
-      ' · ' + recovery.attempts + (recovery.attempts === 1 ? ' attempt' : ' attempts') :
-      (ages.health_success == null ? '' : 'Last verified ' + age(ages.health_success));
-    if(recovery.manual && !needsLogin) login.open = true;
-    needsLogin = !!recovery.manual;
-    login.querySelectorAll('[data-login-action]').forEach(button => { button.disabled = !!blocked; });
-    for(const [id, key] of [['wake','wake'],['health','health'],['health-success','health_success'],['scan','scan']]){
-      document.getElementById('age-'+id).textContent = age(ages[key]);
-    }
-  }
-  updateLogin({{ health.login_recovery|tojson }}, {{ health.login_blocked|tojson }}, {{ health.ages|tojson }});
-  login.addEventListener('submit', () => {
-    login.querySelectorAll('button').forEach(button => { button.disabled = true; });
-  });
-  function title(v){ return String(v || 'unknown').replaceAll('_',' ').replace(/\b\w/g, c => c.toUpperCase()); }
-  async function refreshHealth(){
-    try {
-      const r = await fetch('{{ url_for("system_health.status_json", logs=1) }}', {headers:{'Accept':'application/json'}, cache:'no-store'});
-      if (!r.ok) return;
-      const h = await r.json();
-      const guidance = document.getElementById('scan-guidance');
-      guidance.textContent = h.guidance || '';
-      guidance.hidden = !h.guidance;
-      document.getElementById('overall-text').textContent = h.status_label || (h.ok ? 'All systems operational' : 'Attention required');
-      document.getElementById('overall-pill').className = `pill ${h.ok ? 'success' : 'warning'}`;
-      const rateLimit = h.rate_limit || {};
-      const history = rateLimit.history || {};
-      document.getElementById('wizz-limit-history').hidden = !history.status;
-      document.getElementById('wizz-limit-status').textContent = history.status || '';
-      document.getElementById('wizz-limit-status').classList.toggle('warning', !!rateLimit.blocked);
-      document.getElementById('wizz-limit-date').textContent = history.observed || '';
-      document.getElementById('wizz-limit-facts').textContent = history.facts || '';
-      document.getElementById('wizz-limit-diagnostics').hidden = !rateLimit.last_limit;
-      document.getElementById('wizz-last-response').textContent = rateLimit.last_limit ? JSON.stringify(rateLimit.last_limit, null, 2) : '';
-      for (const [key, log] of Object.entries(h.logs || {})) {
-        const lines = document.querySelector(`[data-log-lines="${key}"]`);
-        const updated = document.querySelector(`[data-log-age="${key}"]`);
-        if (lines) lines.textContent = (log.lines || []).join('\n') || 'No entries yet.';
-        if (updated) updated.textContent = log.exists ? (log.age == null ? 'available' : `log updated ${log.age}s ago`) : 'no log yet';
-      }
-      document.getElementById('wizz-budget').textContent = rateLimit.budget_text || 'Request counts unavailable.';
-      document.getElementById('rate-limit-details').hidden = !rateLimit.blocked;
-      document.getElementById('rate-limit-retry').textContent = rateLimit.retry_label || 'Awaiting saved retry time';
-      document.getElementById('rate-limit-interval').textContent = rateLimit.effective_request_interval ? `${rateLimit.effective_request_interval}s` : 'Slower on resume';
-      document.querySelectorAll('[data-wizz-network-action]').forEach(button => { button.disabled = !!rateLimit.blocked; });
-      updateLogin(h.login_recovery || {}, h.login_blocked, h.ages);
-      document.getElementById('supervisor-state').textContent = h.supervisor_card.title;
-      document.getElementById('supervisor-message').textContent = h.supervisor_card.message;
-      document.getElementById('wizz-state').textContent = title(h.wizz.state || 'unknown');
-      document.getElementById('wizz-detail').textContent = h.wizz.detail || 'No Wizz status yet.';
-      const bridge = h.browser_bridge || {};
-      document.getElementById('bridge-state').textContent = bridge.label || 'Browser fallback unknown';
-      document.getElementById('bridge-detail').textContent = bridge.detail || 'No browser recovery status yet.';
-      document.getElementById('bridge-pill').className = `pill ${bridge.severity === 'success' ? 'success' : bridge.severity === 'warning' ? 'warning' : ''}`;
-      document.getElementById('scan-state').textContent = h.scan_card.title;
-      document.getElementById('scan-message').textContent = h.scan_card.message;
-      const progress = h.scan.progress;
-      document.getElementById('scan-progress-detail').textContent = progress ?
-        `${progress.completed_groups}/${progress.total_groups} groups complete · ${progress.live_requests} requests · ${progress.flights_found} flight records` +
-        (h.scan.state === 'running' ? ` · about ${Math.round(progress.eta_seconds / 60)} minutes remaining` : '') :
-        'Scan progress will appear here when a scan starts.';
-      document.getElementById('directory-status').textContent = (h.directory || {}).message || '';
-
-    } catch (_) {}
-  }
-  document.getElementById('fresh-scan-form').addEventListener('submit', event => {
-    const button = event.currentTarget.querySelector('button');
-    button.disabled = true;
-    button.textContent = 'Preparing resume…';
-  });
-  setInterval(() => { if(!document.hidden) refreshHealth(); }, 10000);
-  document.addEventListener('visibilitychange', () => { if(!document.hidden) refreshHealth(); });
-})();
-</script>
+{% set scan = health.scan %}
+{% set rate = health.rate_limit %}
+<script id="status-initial" type="application/json">{{ {
+    'scan': {'state': scan.get('state'), 'retry_at': scan.get('retry_at')|string, 'retry_at_epoch': scan.get('retry_at_epoch')|string},
+    'supervisor': {'state': health.supervisor.get('state'), 'retry_at': health.supervisor.get('retry_at')|string},
+    'login_recovery': health.login_recovery, 'login_blocked': health.login_blocked, 'ages': health.ages,
+    'rate_limit': {'blocked': rate.blocked, 'retry_at': rate.retry_at},
+    'status_label': health.status_label, 'ok': health.ok, 'guidance': health.guidance, 'scan_card': health.scan_card
+}|tojson }}</script>
+<script src="{{ url_for('static', filename='system-health.js', v='20261230') }}" data-status-url="{{ url_for('system_health.status_json') }}" defer></script>
 {% endblock %}

@@ -18,7 +18,7 @@ from itinerary_search import cached_scan_itineraries
 from search_cache import SearchCache, scan_readiness
 from search_support import (DEFAULT_MAX_STOPS, DEFAULT_MIN_TRANSFER, DEFAULT_MAX_LAYOVER,
                             DEFAULT_MAX_JOURNEY, env_int as _env_int, form_int as _form_int,
-                            city_lookup, scanned_departures, discovery_origins,
+                            city_lookup, scanned_airports, discovery_origins, planner_url,
                             approved_connections, decorate_itineraries, append_unique)
 from recommendation_preferences import scan_scope_with_preferences
 from scan_scope import load_scope, normalize_name, origin_options, save_scope, scan_plan, scope_fingerprint, scope_summary, scan_window, scan_run_id
@@ -243,7 +243,20 @@ def create_app(*, local_catalogue=False):
         from airport_catalog import airport_code as catalog_code
         return catalog_code(value)
 
+    from airport_catalog import PDF_AIRPORT_GROUPS
     app.jinja_env.globals["airport_code"] = airport_code
+    app.jinja_env.globals["airport_groups"] = PDF_AIRPORT_GROUPS
+
+    @app.template_global()
+    def flight_minutes(dep, arr):
+        """Only subtract validated clocks with known airport offsets."""
+        try:
+            start, end = datetime.fromisoformat(dep), datetime.fromisoformat(arr)
+            if start.tzinfo and end.tzinfo and end > start:
+                return int((end - start).total_seconds() // 60)
+        except (TypeError, ValueError, OverflowError):
+            pass
+        return None
 
     def route_catalog():
         if local_catalogue:
@@ -291,12 +304,18 @@ def create_app(*, local_catalogue=False):
     @app.get("/")
     def index():
         scope_ctx = current_scope_run()
-        from airport_catalog import country_for, PDF_AIRPORT_GROUPS
-        departures = (scanned_departures(db, scope_ctx["run_id"], scope_ctx["scope"], date.today())
-                      if scope_ctx["usable"] else scope_ctx["scope"]["origins"])
-        search_origins = {name: {"country": country_for(name),
-                                 "code": "" if normalize_name(name) in PDF_AIRPORT_GROUPS else airport_code(name)}
-                          for name in departures}
+        from airport_catalog import country_for
+        departures, arrivals = (scanned_airports(db, scope_ctx["run_id"], scope_ctx["scope"], date.today())
+                                if scope_ctx["usable"] else (scope_ctx["scope"]["origins"], {}))
+
+        def airport_info(name):
+            return {"country": country_for(name),
+                    "code": "" if normalize_name(name) in PDF_AIRPORT_GROUPS else airport_code(name)}
+
+        search_origins = {name: airport_info(name) for name in departures}
+        # Retain the broader city searches alongside precise scanned arrivals.
+        destinations = {b for _, b in scope_ctx["pairs"]} | set(arrivals)
+        search_destinations = {name: airport_info(name) for name in sorted(destinations)}
         from termux.run_state import read_status
         scan_status = read_status()
         progress = _home_progress(scan_status, scope_ctx["run_id"])
@@ -308,7 +327,7 @@ def create_app(*, local_catalogue=False):
             progress = None  # Idle coverage comes from the current inventory.
         vault = _vault_or_none()
         return render_template(
-            "index.html", scope_ctx=scope_ctx, search_origins=search_origins,
+            "index.html", scope_ctx=scope_ctx, search_origins=search_origins, search_destinations=search_destinations,
             scan_progress=progress,
             progress_url=url_for("morning_progress", scan=scope_ctx["run_id"], scope=scope_ctx["scope_id"]),
             connected=bool(vault and vault.exists()),
@@ -381,7 +400,7 @@ def create_app(*, local_catalogue=False):
             submitted_origins = [request.form.get("origin")]
         raw_origins = [str(x).strip() for x in submitted_origins if str(x).strip()]
         scope_ctx = current_scope_run()
-        departures = scanned_departures(db, scope_ctx["run_id"], scope_ctx["scope"], date.today())
+        departures, arrivals = scanned_airports(db, scope_ctx["run_id"], scope_ctx["scope"], date.today())
         cities = city_lookup(graph, departures)
         canonical_origins = []
         for raw in raw_origins:
@@ -392,7 +411,7 @@ def create_app(*, local_catalogue=False):
             flash("Choose starting airports from the current AYCF route list.", "warning")
             return redirect(url_for("index"))
         destination_raw = (request.form.get("destination") or "").strip()
-        destination = cities.get(normalize_name(destination_raw)) if destination_raw else None
+        destination = city_lookup(graph, arrivals).get(normalize_name(destination_raw)) if destination_raw else None
         if destination_raw and not destination:
             flash("Choose a destination from the current AYCF route list.", "warning")
             return redirect(url_for("index"))
@@ -449,7 +468,9 @@ def create_app(*, local_catalogue=False):
         returns = decorate_itineraries(returns, max_journey)[:max_results]
         display_origins = raw_origins or ["Any scanned origin"]
         hubs = sorted({hub for row in outbound + returns for hub in row.get("hubs", [])})
-        return render_template("results.html", outbound=outbound, returns=returns, origins=display_origins, origin=" + ".join(display_origins), destination=destination_raw or destination, start_date=start_day.isoformat(), return_start_date=return_start.isoformat() if wants_return else None, days=days, max_stops=max_stops, min_transfer_minutes=min_transfer, max_layover_minutes=max_layover, max_journey_minutes=max_journey, live_requests=0, return_requested=wants_return, result_source="morning-cache", cache_misses=len(search_db.missing), cache_stats=db.stats(cache_run_id), results_limited=(len(outbound) >= max_results or len(returns) >= max_results), result_hubs=hubs)
+        edit_url = planner_url(raw_origins, [destination_raw] if destination_raw else [], start_day, days,
+                               max_stops, min_transfer, return_start if wants_return else None)
+        return render_template("results.html", edit_search_url=edit_url, outbound=outbound, returns=returns, origins=display_origins, origin=" + ".join(display_origins), destination=destination_raw or destination, start_date=start_day.isoformat(), return_start_date=return_start.isoformat() if wants_return else None, days=days, max_stops=max_stops, min_transfer_minutes=min_transfer, max_layover_minutes=max_layover, max_journey_minutes=max_journey, live_requests=0, return_requested=wants_return, result_source="morning-cache", cache_misses=len(search_db.missing), cache_stats=db.stats(cache_run_id), results_limited=(len(outbound) >= max_results or len(returns) >= max_results), result_hubs=hubs)
 
     from notebook_blueprint import create_notebook_blueprint
     app.register_blueprint(create_notebook_blueprint(csrf_ok))
@@ -461,74 +482,10 @@ def create_app(*, local_catalogue=False):
 
     @app.get("/flights")
     def all_flights():
+        from flight_board import flight_board
         scope_ctx = current_scope_run()
-        rows = []
-        catalog_origins, catalog_destinations = set(), set()
-        available_dates = []
-        origin_q = destination_q = day_q = flight_q = ""
-        if scope_ctx["usable"]:
-            with db.connect() as conn:
-                catalog_origins = {r["origin"] for r in conn.execute("SELECT DISTINCT origin FROM route_flights WHERE pdf_run_id=? AND travel_date>=?", (scope_ctx["run_id"], date.today().isoformat())).fetchall()}
-                catalog_destinations = {r["destination"] for r in conn.execute("SELECT DISTINCT COALESCE(NULLIF(physical_destination, ''), destination) AS destination FROM route_flights WHERE pdf_run_id=? AND travel_date>=?", (scope_ctx["run_id"], date.today().isoformat())).fetchall()}
-                available_dates = [r["travel_date"] for r in conn.execute("SELECT DISTINCT travel_date FROM route_flights WHERE pdf_run_id=? AND travel_date>=? ORDER BY travel_date", (scope_ctx["run_id"], date.today().isoformat())).fetchall()]
-            sql = "SELECT *, (SELECT complete FROM route_checks c WHERE c.pdf_run_id=route_flights.pdf_run_id AND c.origin=route_flights.origin AND c.destination=route_flights.destination AND c.travel_date=route_flights.travel_date) AS check_complete FROM route_flights WHERE pdf_run_id=? AND travel_date>=?"
-            params = [scope_ctx["run_id"], date.today().isoformat()]
-            origin_q = (request.args.get("origin") or "").strip()
-            destination_q = (request.args.get("destination") or "").strip()
-            day_q = (request.args.get("date") or "").strip()
-            flight_q = (request.args.get("flight") or "").strip().upper()
-            if origin_q not in catalog_origins:
-                origin_q = ""
-            if day_q:
-                try:
-                    day_q = date.fromisoformat(day_q).isoformat()
-                except ValueError:
-                    day_q = ""
-                if day_q not in available_dates:
-                    day_q = ""
-            if origin_q:
-                sql += " AND origin=?"; params.append(origin_q)
-            if destination_q:
-                from airport_catalog import CURRENT_WIZZ_IATA
-                from scan_scope import AIRPORT_GROUPS, endpoint_matches
-                query_code = airport_code(destination_q)
-                if normalize_name(destination_q) in AIRPORT_GROUPS or query_code not in CURRENT_WIZZ_IATA:
-                    query_code = ""
-                matching = sorted(name for name in catalog_destinations if (
-                    airport_code(name) == query_code if query_code else
-                    normalize_name(destination_q) in normalize_name(name)
-                    or endpoint_matches(name, destination_q)
-                ))
-                if matching:
-                    sql += " AND COALESCE(NULLIF(physical_destination, ''), destination) IN (" + ",".join("?" for _ in matching) + ")"
-                    params.extend(matching)
-                else:
-                    sql += " AND 0"
-            if day_q:
-                sql += " AND travel_date=?"; params.append(day_q)
-            if flight_q:
-                sql += " AND UPPER(flight_code) LIKE ?"; params.append(f"%{flight_q}%")
-            sql += " ORDER BY travel_date, departure, origin, destination"
-            with db.connect() as conn:
-                raw_rows = [dict(r) for r in conn.execute(sql, params).fetchall()]
-            seen = set()
-            for row in raw_rows:
-                try:
-                    dep = datetime.fromisoformat(row["departure"])
-                    arr = datetime.fromisoformat(row["arrival"])
-                except Exception:
-                    continue
-                if arr <= dep or dep.date().isoformat() != row.get("travel_date"):
-                    continue
-                sig = (row.get("origin"), row.get("destination"), row.get("flight_code"), row.get("departure"), row.get("arrival"))
-                if sig in seen:
-                    continue
-                seen.add(sig)
-                row["origin_code"] = airport_code(row.get("origin"))
-                row["destination_code"] = airport_code(row.get("destination"))
-                rows.append(row)
-        filters = {"origin": origin_q, "destination": destination_q, "date": day_q, "flight": flight_q}
-        return render_template("flights.html", flights=rows, scope_ctx=scope_ctx, origins=sorted(catalog_origins), destinations=sorted(catalog_destinations), available_dates=available_dates, filters=filters)
+        return render_template("flights.html", scope_ctx=scope_ctx,
+                               **flight_board(db, scope_ctx, date.today(), request.args))
 
     @app.post("/admin/wizz/session")
     def import_wizz_session():

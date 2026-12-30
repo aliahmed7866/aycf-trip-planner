@@ -3,9 +3,9 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <input type="hidden" name="action" value="lookup">
     <div>
-      <label for="lookup-airport">Fly from MAN to</label>
+      <label for="lookup-airport">MAN to</label>
       <input type="search" class="form-control" name="hub" id="lookup-airport" list="cash-airports"
-             autocomplete="off" placeholder="City or code" maxlength="60" value="{{ via or '' }}" required>
+             autocomplete="off" placeholder="Airport" maxlength="60" value="{{ via or '' }}" required>
       <datalist id="cash-airports">
         {% for code,name in airports|dictsort(by='value') %}<option value="{{ code }}">{{ name }}</option>{% endfor %}
       </datalist>
@@ -13,13 +13,13 @@
     <div>
       <label for="lookup-date">Departure</label>
       <select class="form-select" name="date" id="lookup-date">
-        <option value="all">All four days</option>
-        {% for day in lookup_days %}<option value="{{ day }}" {% if values.leave_on == day %}selected{% endif %}>{{ (day|manchester_time)[:10] }}</option>{% endfor %}
+        <option value="all">All 4 days</option>
+        {% for day in lookup_days %}<option value="{{ day }}" {% if values.leave_on == day %}selected{% endif %}>{{ (day|manchester_time)[4:10] }}</option>{% endfor %}
       </select>
     </div>
-    <button class="btn btn-primary">Find fares · free</button>
+    <button class="btn btn-primary" aria-label="Find fares · free">Find<span> fares</span></button>
   </form>
-  <p class="fare-caption">Direct flights with Ryanair, easyJet, Vueling and more via Kiwi.com.</p>
+  <p class="fare-caption">Free via Kiwi.com · Compare airlines</p>
   <div id="lookup-progress" hidden>
     <p class="fare-caption" role="status"></p>
     <div data-saved-prices></div>

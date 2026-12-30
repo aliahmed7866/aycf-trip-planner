@@ -192,3 +192,116 @@ def test_planner_browser_add_remove_and_submit_typed_destination(tmp_path, monke
     finally:
         server.shutdown()
         worker.join(timeout=5)
+
+
+def _results_app():
+    """Exercise the real notebook and local-time utilities with fixed scan data."""
+    from app import create_app
+    from search_support import decorate_itineraries
+
+    app = create_app(local_catalogue=True)
+    app.testing = True
+
+    def leg(origin, destination, number, departure, arrival):
+        return dict(origin=origin, destination=destination, flight_code=number,
+                    departure='2027-01-' + departure, arrival='2027-01-' + arrival)
+
+    @app.get('/results')
+    def results():
+        outbound = decorate_itineraries([
+            dict(legs=[leg('London Luton', 'Budapest', 'W6123', '02T07:30', '02T11:00')]),
+            dict(legs=[leg('Liverpool', 'Gdańsk', 'W6456', '02T20:30', '02T23:45'),
+                       leg('Gdańsk', 'Budapest', 'W6300', '03T02:00', '03T03:20')],
+                 path=['Liverpool', 'Gdańsk', 'Budapest']),
+        ])
+        returns = decorate_itineraries([
+            dict(legs=[leg('Budapest', 'London Luton', 'W6355', '04T15:30', '04T17:00')]),
+        ])
+        return render_template('results.html', outbound=outbound, returns=returns,
+                               origin='Any scanned origin', destination='Budapest', return_requested=True,
+                               start_date='2027-01-02', days=4, return_start_date='2027-01-04',
+                               result_hubs=['Gdańsk'], cache_stats={}, cache_misses=3, max_stops=2,
+                               min_transfer_minutes=120, max_layover_minutes=2880, max_journey_minutes=0,
+                               edit_search_url='/?origins=Liverpool#scan-form')
+
+    return app
+
+
+def test_results_keep_warnings_and_flight_details_without_scripts():
+    results_app = _results_app()
+    page = results_app.test_client().get('/results')
+    assert page.status_code == 200
+    assert 'href="/?origins=Liverpool#scan-form"' in page.text
+    assert 'Availability is unknown' in page.text and 'Risky connection' in page.text
+    assert '3 Jan' in page.text and 'W6300' in page.text and 'W6355' in page.text
+    assert page.text.count('data-save-trip') == 3
+    # 07:30 at Luton to 11:00 in Budapest is 150 minutes with the winter offsets.
+    assert 'data-duration="150"' in page.text and 'data-duration="210"' not in page.text
+
+
+def test_phone_results_filter_both_directions_without_requests_or_losing_expansion():
+    import os
+    import threading
+    import pytest
+    from werkzeug.serving import make_server
+    results_app = _results_app()
+    pw = pytest.importorskip('playwright.sync_api')
+    server = make_server('127.0.0.1', 0, results_app, threaded=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with pw.sync_playwright() as runtime:
+            browser = runtime.chromium.launch()
+            page = browser.new_page(viewport={'width': 390, 'height': 844})
+            errors, traffic = [], []
+            page.on('pageerror', lambda error: errors.append(str(error)))
+            page.on('request', lambda req: traffic.append(req.url)
+                    if req.resource_type in ('xhr', 'fetch') or req.method == 'POST' else None)
+            page.goto(f'http://127.0.0.1:{server.server_port}/results')
+            page.evaluate('document.fonts.ready')
+            expect = pw.expect
+            direct = page.locator('#outbound-results .itinerary-card').first
+            expect(direct).to_be_in_viewport(ratio=.95)
+            for width in (320, 390, 1280):
+                page.set_viewport_size({'width': width, 'height': 844})
+                assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+                folder = os.environ.get('BROWSER_ARTIFACT_DIR')
+                if folder:
+                    Path(folder).mkdir(parents=True, exist_ok=True)
+                    page.screenshot(path=str(Path(folder) / f'route-results-{width}.png'))
+            page.set_viewport_size({'width': 320, 'height': 740})
+            search = page.locator('#filter-text')
+            search.fill('Gdansk')
+            expect(page.locator('#outbound-visible')).to_have_text('1')
+            expect(page.locator('#return-visible')).to_have_text('0')
+            expect(page.locator('#return-jump-count')).to_have_text('0')
+            risky = page.locator('[data-safety="risky"]')
+            expect(risky).to_be_visible()
+            expect(risky.locator('.arrival-day')).to_have_text('3 Jan')
+            risky.locator('summary').click()
+            expect(risky.locator('.leg-wait')).to_contain_text('2h 15m')
+            search.fill('LTN')
+            expect(risky).to_be_hidden()
+            expect(page.locator('#return-visible')).to_have_text('1')
+            search.fill('w6300')
+            expect(risky.locator('.leg-wait')).to_be_visible()
+            page.locator('#more-filters').click()
+            page.locator('#filter-route').select_option('direct')
+            expect(page.locator('#result-count')).to_have_text('0 of 3 routes')
+            page.locator('#reset-filters').click()
+            expect(search).to_have_value('')
+            expect(page.locator('#outbound-visible')).to_have_text('2')
+            expect(page.locator('#return-visible')).to_have_text('1')
+            expect(risky.locator('.leg-wait')).to_be_visible()
+            # The overnight route takes 5h50 using both local offsets.
+            page.locator('#filter-duration').select_option('360')
+            expect(page.locator('#outbound-visible')).to_have_text('2')
+            page.locator('#filter-duration').select_option('240')
+            expect(page.locator('#outbound-visible')).to_have_text('1')
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            assert not errors and not traffic
+            browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

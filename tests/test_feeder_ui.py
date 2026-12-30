@@ -898,3 +898,63 @@ def test_saved_observations_page_newest_first_without_limiting_matches(page_app)
     assert parse_qs(urlsplit(removed.location).query) == params
     after = client.get(removed.location)
     assert '26 saved fare observations' in after.text and past['id'] not in after.text
+
+
+def test_phone_keeps_the_same_journey_open_as_cheaper_fares_arrive(page_app):
+    import threading
+    from werkzeug.serving import make_server
+    from feeder_free_store import FreeFareFeed
+    playwright = pytest.importorskip('playwright.sync_api')
+    day = page_app.config['FEEDER_TEST_DAY']
+    store = page_app.config['FEEDER_TEST_STORE']
+    FreeFareFeed(store).set_enabled(False)
+
+    def save_flight(number):
+        store.save_offer(dict(origin='MAN', destination='BUD', airline='Ryanair',
+                              flight_number=f'FR10{number}', price_gbp=20+number,
+                              departure=f'{day}T0{5+number}:00Z', arrival=f'{day}T{7+number:02d}:00Z',
+                              observed_at=datetime.now(timezone.utc).isoformat(), source='Manually checked'))
+
+    for number in range(1, 5):
+        save_flight(number)
+    server = make_server('127.0.0.1', 0, page_app, threaded=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with playwright.sync_playwright() as p:
+            browser = p.chromium.launch()
+            page = browser.new_page(viewport={'width':355, 'height':770})
+            page.set_default_timeout(7000)
+            page.goto(f'http://127.0.0.1:{server.server_port}/feeder-trips?country=Georgia&budget=all')
+            expect = playwright.expect
+            cards = page.locator('.manchester-trip')
+            expect(cards).to_have_count(4)
+            expect(cards.first.locator('.manchester-price')).to_be_in_viewport()
+            expect(cards.first.locator('.manchester-price')).to_contain_text('€9.99')
+            expect(cards.first.locator('.journey-wait')).to_be_visible()
+            page.locator('#lookup-airport').fill('Budapest')
+            cards.last.locator('.manchester-steps summary').click()
+            expect(page.locator('.manchester-steps[open]')).to_contain_text('FR104')
+            summary = page.locator('.manchester-steps[open] summary')
+            expect(summary).to_be_focused()
+            before = summary.bounding_box()['y']
+
+            save_flight(0)
+            page.evaluate("document.dispatchEvent(new Event('visibilitychange'))")
+            expect(cards).to_have_count(5)
+            expect(page.locator('.more-connections[open]')).to_have_count(1)
+            expanded = page.locator('.manchester-steps[open]')
+            expect(expanded).to_have_count(1)
+            expect(expanded).to_contain_text('FR104')
+            expect(summary).to_be_focused()
+            assert summary.bounding_box()['y'] == pytest.approx(before, abs=2)
+            expect(page.locator('#lookup-airport')).to_have_value('Budapest')
+            page.locator('.active-limits a').click()
+            expect(page.locator('#country')).to_have_value('')
+            expect(page.locator('.fare-switch [aria-current]')).to_have_text('All prices')
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

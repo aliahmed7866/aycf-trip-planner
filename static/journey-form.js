@@ -11,15 +11,30 @@
   const message = form.querySelector('#destination-mode-text');
   const originPicker = form.querySelector('#origin-picker');
   const originChoices = Array.from(form.querySelectorAll('.origin-choice'));
-  const cities = new Map(Array.from(input.list.options, opt => [opt.value.toLowerCase(), opt.value]));
+  const swap = form.querySelector('#swap-route');
+  const originsByName = new Map(originChoices.map(choice => [choice.value, choice]));
+  const cities = new Map();
+  for (const option of input.list.options) {
+    cities.set(option.value.toLowerCase(), option.value);
+    if (option.dataset.code) cities.set(option.dataset.code.toLowerCase(), option.value);
+  }
   const selected = new Set();
   const typedCity = () => cities.get(input.value.trim().toLowerCase());
   let hasDestination = false;
+  function reversePair() {
+    if (selected.size > 1 || (selected.size && input.value.trim())) return null;
+    const end = selected.size ? selected.values().next().value : typedCity();
+    if (!originsByName.has(end)) return null;
+    const starts = originChoices.filter(choice => choice.checked);
+    if (starts.length !== 1 || starts[0].value === end || !cities.has(starts[0].value.toLowerCase())) return null;
+    return {start:starts[0], end:originsByName.get(end)};
+  }
 
   function sync() {
     const origins = originChoices.filter(choice => choice.checked).map(choice => choice.value);
     const from = origins.length > 0;
     hasDestination = selected.size > 0 || Boolean(typedCity());
+    swap.hidden = !reversePair();
     legacy.value = selected.values().next().value || '';
     returnTrip.disabled = !from || !hasDestination;
     if (returnTrip.disabled) returnTrip.checked = false;
@@ -38,7 +53,7 @@
     anywhere.setAttribute('aria-pressed', String(!hasDestination));
     message.textContent = hasDestination
       ? (from ? 'Add more destinations to compare your options.' : 'Searching from any scanned origin.')
-      : (from ? 'Explore anywhere, or add a destination.' : 'Choose a starting airport to explore anywhere.');
+      : (from ? 'Explore anywhere, or add a destination.' : 'Choose a start or destination. Leave the other open.');
   }
 
   function addCity(name) {
@@ -67,7 +82,7 @@
   function addTyped() {
     const name = typedCity();
     if (!name) {
-      input.setCustomValidity('Choose a destination from the list.');
+      input.setCustomValidity('Choose a listed city, airport or code.');
       input.reportValidity();
       return false;
     }
@@ -82,6 +97,7 @@
     input.setCustomValidity('');
     // Only an exact city match changes the options while typing.
     if (!selected.size && hasDestination !== Boolean(typedCity())) sync();
+    else swap.hidden = !reversePair();
   });
   form.querySelector('#add-destination').addEventListener('click', () => {
     if (addTyped()) input.focus();
@@ -91,6 +107,19 @@
       event.preventDefault();
       addTyped();
     }
+  });
+  swap.addEventListener('click', () => {
+    const pair = reversePair();
+    if (!pair) return;
+    pair.start.checked = false;
+    pair.end.checked = true;
+    selected.clear();
+    chips.replaceChildren();
+    input.value = '';
+    input.setCustomValidity('');
+    addCity(cities.get(pair.start.value.toLowerCase()));
+    resetFilter();
+    sync();
   });
   anywhere.addEventListener('click', () => {
     selected.clear();
@@ -166,9 +195,9 @@
     const dateValue = value => new Date(value).toISOString().slice(0, 10);
     const originNames = new Set(originChoices.map(choice => choice.value));
     const integer = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
-    const names = value => Array.isArray(value) && value.length <= 16 && value.every(name => typeof name === 'string' && name.length <= 120);
-    function validProfile(value) {
-      return value && typeof value === 'object' && names(value.origins) && names(value.destinations)
+    const names = (value, limit) => Array.isArray(value) && value.length <= limit && value.every(name => typeof name === 'string' && name.length <= 120);
+    function validProfile(value, limit = 16) {
+      return value && typeof value === 'object' && names(value.origins, limit) && names(value.destinations, limit)
         && (value.origins.length || value.destinations.length) && integer(value.offset, 0, 366)
         && integer(value.returnGap, 0, 366) && ['1','2','3','4'].includes(value.days)
         && ['0','1','2'].includes(value.stops) && ['120','150','180','240'].includes(value.transfer)
@@ -205,10 +234,10 @@
       if (!validProfile(profile)) throw new Error('Choose an airport or destination. Saved searches support up to 16 of each and dates within a year.');
       return profile;
     }
-    function apply(profile) {
+    function apply(profile, notice = status) {
       if (profile.origins.some(name => !originNames.has(name)) || profile.destinations.some(name => !cities.has(name.toLowerCase()))) {
-        status.textContent = 'An airport in this search is no longer in your scan. Update scan coverage or make a new search.';
-        return;
+        notice.textContent = 'An airport in this search is no longer in your scan. Update scan coverage or make a new search.';
+        return false;
       }
       originChoices.forEach(choice => { choice.checked = profile.origins.includes(choice.value); });
       resetFilter();
@@ -221,9 +250,10 @@
       form.querySelector('#min-transfer').value = profile.transfer;
       returnTrip.checked = profile.returnTrip;
       sync();
-      status.textContent = 'Search restored. Review the dates and airports, then choose Find routes.';
+      notice.textContent = 'Search restored. Review the dates and airports, then choose Find routes.';
       form.scrollIntoView({block:'start'});
       startDate.focus({preventScroll:true});
+      return true;
     }
     function renderSaved() {
       const data = readSaved();
@@ -276,6 +306,26 @@
     window.addEventListener('storage', event => {
       if (event.key === key || event.key === null) { try { renderSaved(); } catch (error) { report(error); } }
     });
+    // A Flight or Edit search link represents this particular journey. Do
+    // not read another tab's last search or start a new request on arrival.
+    const params = new URLSearchParams(location.search);
+    if (params.get('edit') === 'route') {
+      const start = dayValue(params.get('start_date'));
+      const back = params.get('return_start_date');
+      const profile = {
+        origins:params.getAll('origins'), destinations:params.getAll('destinations'),
+        days:params.get('days'), stops:params.get('max_stops'), transfer:params.get('min_transfer_minutes'),
+        offset:(start - dayValue(startDate.min)) / day, returnTrip:Boolean(back),
+        returnGap:back ? (dayValue(back) - start) / day : 0
+      };
+      const notice = document.getElementById('route-restore');
+      // Editing a route does not consume saved-search storage.
+      if (validProfile(profile, Math.max(16, originNames.size, cities.size))) notice.hidden = apply(profile, notice);
+      else {
+        notice.textContent = 'These search dates or options are no longer available. Choose new ones below.';
+        notice.hidden = false;
+      }
+    }
     savedPanel.hidden = false;
     try { renderSaved(); } catch (error) { report(error); }
   }

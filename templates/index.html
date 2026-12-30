@@ -1,10 +1,11 @@
 {% extends "base.html" %}
 {% block title %}Plan a trip · AYCF{% endblock %}
 {% block body_class %}planner-home{% endblock %}
-{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='planner-home.css', v='20261229-scan') }}">{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='planner-home.css', v='20261230-plan') }}">{% endblock %}
 {% block content %}
 {% set system = navigation_items|default([])|selectattr('endpoint', 'equalto', 'system_health.page')|first %}
 {% set short_trips = navigation_items|default([])|selectattr('endpoint', 'equalto', 'short_trips.page')|first %}
+{% set flights_page = navigation_items|default([])|selectattr('endpoint', 'equalto', 'all_flights')|first %}
 {% set feeders = navigation_items|default([])|selectattr('endpoint', 'equalto', 'feeders.page')|first %}
 {% set tracking = scan_progress and not login_notice %}
 {% set busy = tracking and (scan_progress.active or scan_progress.blocked) %}
@@ -40,12 +41,10 @@
   <section class="home-search" aria-labelledby="route-search-title">
     <div class="home-section-heading">
       <h2 id="route-search-title">Find a route</h2>
-      <svg class="route-sketch" aria-hidden="true" viewBox="0 0 134 32" fill="none" stroke="currentColor" stroke-width="1.6">
-        <circle cx="6" cy="23" r="3"/><path stroke-dasharray="4 4" d="M12 22Q40 0 59 15C79 32 39 30 59 15Q71 5 83 13T110 12"/>
-        <path fill="currentColor" stroke="none" d="m112 15-5-5 2-1 5 2 5-3-9-6 3-1 12 5 5-2q6-1 2 3l-6 3-3 12-3 1 1-11-6 2-2 5-2 1Z"/>
-      </svg>
+      {% if scope_ctx.usable and flights_page %}<a class="browse-link" href="{{ flights_page.href }}">Browse flights <span aria-hidden="true">↗</span></a>{% endif %}
     </div>
     <form method="post" action="{% if multi_search_enabled|default(false) %}{{ url_for('multi_search.scan') }}{% else %}{{ url_for('scan') }}{% endif %}" id="scan-form">
+      <p class="route-restore" id="route-restore" role="status" hidden></p>
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <input type="hidden" name="destination" id="legacy-destination" value="">
       <div class="journey-field">
@@ -53,7 +52,7 @@
         <details class="origin-picker" id="origin-picker">
           <summary><span><span class="field-caption">Start from{% if starts and scope_ctx.usable %} · {{ starts|length }} airport{% if starts|length != 1 %}s{% endif %}{% endif %}</span><span id="origin-summary">Any scanned airport</span></span><span class="picker-chevron" aria-hidden="true"></span></summary>
           <div class="origin-picker-body">
-            <div class="origin-picker-heading"><p id="origin-help">Select one or more airports.</p><button class="home-text-button" type="button" id="clear-origins">Clear selection</button></div>
+            <div class="origin-picker-heading"><p id="origin-help">Choose one or more.</p><button class="home-text-button" type="button" id="clear-origins">Clear selection</button></div>
             {% if starts %}<label class="visually-hidden" for="origin-filter">Filter starting airports</label><input class="form-control mb-3" id="origin-filter" type="search" placeholder="Airport, code or country" autocomplete="off">{% endif %}
             <fieldset aria-describedby="origin-help">
               <legend class="visually-hidden">Starting airports</legend>
@@ -69,18 +68,23 @@
               </div>
             </fieldset>
             <p class="small muted mt-2 mb-0" id="origin-filter-empty" role="status" hidden>No airports match. Try another name or code.</p>
-            <p class="field-help">Leave blank and choose a destination to search all scanned departures.</p>
+            <p class="field-help">Leave blank to search from every scanned airport.</p>
             <button class="btn btn-outline-light origin-done" id="origin-done" type="button">Done</button>
           </div>
         </details>
       </div>
 
       <div class="journey-field">
-        <div class="field-label-row"><label for="destination-search">Go to</label><button type="button" class="home-text-button" id="anywhere-btn" aria-pressed="true">Anywhere</button></div>
-        <div class="destination-entry"><input class="form-control" list="journey-destinations" id="destination-search" placeholder="Choose a city or airport" autocomplete="off" aria-describedby="destination-mode-text"><button type="button" class="btn btn-outline-light" id="add-destination" aria-label="Add destination">Add <span aria-hidden="true">+</span></button></div>
-        <datalist id="journey-destinations">{% for city in scope_ctx.pairs|map(attribute=1)|unique|sort %}<option value="{{ city }}"></option>{% endfor %}</datalist>
+        <div class="field-label-row"><label for="destination-search">Go to</label><button type="button" class="home-text-button" id="swap-route" hidden><span aria-hidden="true">⇅</span> Swap airports</button><button type="button" class="home-text-button" id="anywhere-btn" aria-pressed="true">Anywhere</button></div>
+        <div class="destination-entry"><input class="form-control" list="journey-destinations" id="destination-search" placeholder="City, airport or code" autocomplete="off" aria-describedby="destination-mode-text"><button type="button" class="btn btn-outline-light" id="add-destination" aria-label="Add destination">Add <span aria-hidden="true">+</span></button></div>
+        <datalist id="journey-destinations">
+          {% for city in search_destinations|default(scope_ctx.pairs|map(attribute=1)|unique|sort) %}
+          {% set info = search_destinations[city] if search_destinations is defined else {} %}
+          <option value="{{ city }}" data-code="{{ info.code }}">{{ info.code }}{% if info.code and info.country %} · {% endif %}{{ info.country }}</option>
+          {% endfor %}
+        </datalist>
         <div id="destination-selected" class="destination-chips" aria-live="polite"></div>
-        <p class="field-help" id="destination-mode-text" role="status">Choose a starting airport to explore anywhere.</p>
+        <p class="field-help" id="destination-mode-text" role="status">Choose a start or destination. Leave the other open.</p>
       </div>
 
       <div class="journey-dates journey-field">
@@ -89,7 +93,7 @@
       </div>
 
       <details class="journey-options" id="journey-options">
-        <summary><span><strong>More journey options</strong><span class="field-help" id="options-summary">Up to 2 stops · one way</span></span><span class="picker-chevron" aria-hidden="true"></span></summary>
+        <summary><span><strong>Stops &amp; return</strong><span class="field-help" id="options-summary">Up to 2 stops · one way</span></span><span class="picker-chevron" aria-hidden="true"></span></summary>
         <div class="journey-options-body">
           <div class="journey-dates">
             <div><label for="max-stops">Maximum stops</label><select class="form-select" name="max_stops" id="max-stops"><option value="0">Direct only</option><option value="1">Up to 1 stop</option><option value="2" selected>Up to 2 stops</option></select></div>
@@ -97,16 +101,16 @@
           </div>
           <div class="return-option"><label for="return_trip"><input class="form-check-input" type="checkbox" name="return_trip" id="return_trip" aria-describedby="return-help"><span>Add return search</span></label><p class="field-help" id="return-help">Choose a starting airport and a destination to add a return.</p></div>
           <div id="return-date-wrap" hidden><label for="return-start">Return from</label><input class="form-control" type="date" name="return_start_date" id="return-start" value="{{ default_return }}" min="{{ default_start }}" disabled></div>
-          <p class="field-help options-note">Search includes layovers up to 48 hours. Fine-tune journey length and connections in your results.</p>
+          <p class="field-help options-note">Layovers can last up to 48 hours. Narrow them in results.</p>
         </div>
       </details>
 
-      <div class="search-submit"><button class="btn btn-primary" id="find-routes" type="submit" {% if not scope_ctx.usable %}disabled aria-describedby="search-availability"{% endif %}>Find routes {{ icon('all_flights') }}</button><p id="search-availability">{% if scope_ctx.partial %}Search saved flights · availability may have changed{% elif scope_ctx.usable %}Uses your saved scan · confirm availability before booking{% else %}Search becomes available after flights have been scanned.{% endif %}</p></div>
+      <div class="search-submit"><button class="btn btn-primary" id="find-routes" type="submit" {% if not scope_ctx.usable %}disabled aria-describedby="search-availability"{% endif %}>Find routes {{ icon('all_flights') }}</button><p id="search-availability">{% if scope_ctx.partial %}Search saved flights · availability may have changed{% elif scope_ctx.usable %}Saved scan · recheck seats before booking{% else %}Search becomes available after flights have been scanned.{% endif %}</p></div>
       <noscript><p class="home-notice">Enable JavaScript to select destinations and use the route builder.</p></noscript>
     </form>
     <details class="saved-searches" id="saved-searches" hidden>
       <summary>Saved searches <span class="picker-chevron" aria-hidden="true"></span></summary>
-      <p class="field-help mt-3">Keep up to 8 searches in this browser. Reusing one moves its dates forward from today and fills the form for you to review.</p>
+      <p class="field-help mt-3">Save up to 8 searches here. Dates move forward from today when you reuse one.</p>
       <label for="saved-search-name">Name this search <span class="muted">(optional)</span></label>
       <div class="destination-entry"><input class="form-control" id="saved-search-name" maxlength="50" placeholder="e.g. My weekend escape"><button class="btn btn-outline-light" type="button" id="save-search">Save search</button></div>
       <div class="saved-search-last mt-3" id="last-search-actions" hidden><button type="button" class="btn btn-outline-light btn-sm" id="reuse-last-search">Reuse last search</button><button type="button" class="home-text-button" id="forget-last-search">Forget last search</button></div>
@@ -116,10 +120,10 @@
   </section>
 
   <aside class="planner-companion" aria-label="Trip ideas and scan status">
-    {% if short_trips or feeders %}<section class="trip-starts" aria-labelledby="trip-starts-title"><h2 id="trip-starts-title" class="home-eyebrow">Other ways to explore</h2>
+    {% if short_trips or feeders %}<section class="trip-starts" aria-labelledby="trip-starts-title"><h2 id="trip-starts-title" class="home-eyebrow">Trip ideas</h2>
       {% if short_trips %}<a class="trip-shortcut" href="{{ short_trips.href }}">
         <img src="{{ url_for('static', filename='landscapes/samarkand.svg') }}" alt="">
-        <div><h3>Find short trips</h3><p>Explore flights out and back.</p></div><span aria-hidden="true">→</span>
+        <div><h3>Find short trips</h3><p>Find a return that fits your day.</p></div><span aria-hidden="true">→</span>
       </a>{% endif %}
       {% if feeders %}<a class="trip-shortcut" href="{{ feeders.href }}">
         <img src="{{ url_for('static', filename='landscapes/manchester.svg') }}" alt="">
@@ -156,6 +160,6 @@
 </div>
 {% endblock %}
 {% block scripts %}
-<script src="{{ url_for('static', filename='journey-form.js', v='20261230-filter') }}" defer></script>
+<script src="{{ url_for('static', filename='journey-form.js', v='20261230-plan') }}" defer></script>
 {% if progress_url and not login_notice %}<script src="{{ url_for('static', filename='scan-progress.js', v='20261229') }}" defer></script>{% endif %}
 {% endblock %}

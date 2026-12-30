@@ -253,3 +253,67 @@ def test_browser_download_links_and_live_log_refresh(monkeypatch, tmp_path):
     finally:
         server.shutdown()
         thread.join(timeout=5)
+
+
+def test_mobile_status_follows_current_scan_and_only_polls_logs_when_open(monkeypatch):
+    import threading
+    from types import SimpleNamespace
+    from werkzeug.serving import make_server
+    from termux import run_state
+    from tests.test_rate_limit_status_ui import health_app, NOW
+    playwright = pytest.importorskip('playwright.sync_api')
+    progress = dict(completed_groups=426, total_groups=1348, live_requests=9, flights_found=167)
+    scan = dict(state='service_unavailable', http_status=500, progress=progress,
+                retry_at='2026-09-17T13:30:00+01:00', updated_at=NOW)
+    supervisor = dict(state='scan_retry_pending', health_ok=True)
+    rate = dict(blocked=False, last_limit=dict(operation='availability', observed_at=NOW-86400))
+    monkeypatch.setattr(health_ui, 'time', SimpleNamespace(time=lambda: NOW))
+    monkeypatch.setattr(health_ui, '_shared_rate_limit_status', lambda: rate)
+    monkeypatch.setattr(health_ui, '_json_file', lambda name: supervisor if name.startswith('supervisor') else {'ok': True})
+    monkeypatch.setattr(run_state, 'read_status', lambda: scan)
+    logs = Mock(return_value={})
+    monkeypatch.setattr(health_ui, '_current_logs', logs)
+    server = make_server('127.0.0.1', 0, health_app(), threaded=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with playwright.sync_playwright() as runtime:
+            browser = runtime.chromium.launch()
+            page = browser.new_page(viewport={'width': 320, 'height': 740}, timezone_id='Asia/Tokyo')
+            page.clock.install()
+            errors = []
+            page.on('pageerror', lambda error: errors.append(str(error)))
+            page.goto(f'http://127.0.0.1:{server.server_port}/system')
+            expect = playwright.expect
+            expect(page.locator('#scan-guidance')).to_contain_text('13:30:00 BST')
+            expect(page.locator('.scan-summary')).to_contain_text('HTTP 500')
+            expect(page.locator('.scan-summary')).not_to_contain_text('429')
+            expect(page.locator('#wizz-limit-history')).to_be_hidden()
+            expect(page.locator('#scan-meter')).to_have_attribute('value', '426')
+            assert logs.call_count == 1  # Initial HTML supports offline diagnostics.
+            rate.update(blocked=True, cooldown_until=NOW + 1800)
+            page.clock.run_for(11000)
+            expect(page.locator('#scan-guidance')).to_contain_text('HTTP 429')
+            expect(page.locator('#scan-guidance')).to_contain_text('13:30:00 BST')
+            assert logs.call_count == 1
+            rate.update(blocked=False, cooldown_until=0)
+            scan.update(retry_at_epoch=1767225600)
+            page.clock.run_for(11000)
+            expect(page.locator('#scan-guidance')).to_contain_text('Ready to retry since')
+            expect(page.locator('#scan-guidance')).to_contain_text('00:00:00 GMT')
+            expect(page.locator('#scan-guidance')).not_to_contain_text('429')
+            page.locator('.log-viewer summary').first.click()
+            supervisor.update(state='scan_busy')
+            scan.update(state='running', http_status=None, progress=dict(progress, completed_groups=500))
+            page.clock.run_for(11000)
+            expect(page.locator('#scan-meter')).to_have_attribute('value', '500')
+            expect(page.locator('#scan-guidance')).to_be_hidden()
+            expect(page.locator('#scan-eta')).to_be_hidden()
+            assert logs.call_count == 2
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            assert not errors
+            browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

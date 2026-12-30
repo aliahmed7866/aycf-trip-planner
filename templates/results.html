@@ -1,42 +1,303 @@
 {% extends "base.html" %}
-{% block title %}Results · AYCF Flight OS{% endblock %}
+{% block title %}Route results · AYCF{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='results.css', v='20261230') }}">{% endblock %}
+{% block body_class %}route-results{% endblock %}
 {% block content %}
 {% set high_value_names = ['Amman','Aqaba','Kutaisi','Tbilisi','Baku','Yerevan','Alexandria','Cairo','Giza Sphinx','Sphinx','Hurghada','Sharm El Sheikh','Sharm El-Sheikh'] %}
-<style>
-  .refine-panel{position:relative;z-index:1}
-  .result-route{line-height:1.2;overflow-wrap:anywhere}
-  .connection-row{border-left:2px solid var(--line-strong);padding-left:.8rem}
-  .connection-row.risky{border-left-color:var(--amber)}
-  @media(max-width:767.98px){.refine-panel .form-label{font-size:.68rem}.result-route{font-size:1rem!important}.flight-card{scroll-margin-top:5rem}}
-</style>
-<section class="pt-2 pt-md-3 mb-4"><div class="eyebrow mb-2">Combined itinerary results</div><div class="d-flex flex-wrap justify-content-between align-items-end gap-3"><div><h1 class="h2 route mb-2">{{ origin }} <span class="muted">→</span> {{ destination or 'Anywhere' }}</h1><div class="muted">From {{ start_date }} · {{ days }} day{% if days != 1 %}s{% endif %}{% if return_requested %} · return from {{ return_start_date }}{% endif %}</div></div><a class="btn btn-outline-light" href="{{ url_for('index') }}">← Edit search</a></div></section>
+{% set edit_url = edit_search_url|default(url_for('index')) %}
+{% macro short_date(stamp) -%}
+  {% set day = stamp|string %}
+  {%- if day|length >= 10 and day[4] == '-' and 1 <= day[5:7]|int <= 12 -%}
+    {{ day[8:10]|int }} {{ 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split()[day[5:7]|int - 1] }}
+  {%- else -%}{{ day }}{%- endif -%}
+{%- endmacro %}
+{% macro elapsed(minutes) -%}
+  {{ minutes // 60 }}h{% if minutes % 60 %} {{ minutes % 60 }}m{% endif %}
+{%- endmacro %}
 
-<div class="row g-2 g-md-3 mb-3"><div class="col-4"><div class="surface-flat metric"><div class="metric-kicker">Outbound</div><div class="metric-value">{{ outbound|length }}</div></div></div><div class="col-4"><div class="surface-flat metric"><div class="metric-kicker">Return</div><div class="metric-value">{{ returns|length if return_requested else '—' }}</div></div></div><div class="col-4"><div class="surface-flat metric"><div class="metric-kicker">Live calls</div><div class="metric-value">{{ live_requests }}</div></div></div></div>
+<header class="result-intro" id="result-top">
+  <div class="result-bar">
+    <a href="{{ edit_url }}">← Edit search</a>
+    <a href="#search-coverage">Search details ↓</a>
+  </div>
+  <h1>{{ (origin.split(' + ')|length ~ ' starting airports') if ' + ' in origin and origin|length > 32 else origin }}
+    <span class="muted">→</span>
+    {{ (destination.split(' + ')|length ~ ' destinations') if destination and ' + ' in destination and destination|length > 32 else destination or 'Anywhere' }}</h1>
+  <p>{{ days }} day{{ 's' if days != 1 }} from {{ short_date(start_date) }}{% if return_requested %} · Return from {{ short_date(return_start_date) }}{% endif %}</p>
+  <p class="muted">Saved scan · Check each flight in Wizz before booking.</p>
+  {% if cache_misses %}
+    <p class="result-notice">{{ cache_misses }} missing check{{ 's' if cache_misses != 1 }}. Availability is unknown. <a href="{{ url_for('index', _anchor='scan-overview') }}">Review scan</a></p>
+  {% endif %}
+  {% if results_limited %}
+    <p class="result-notice">Result limit reached. Filters only search loaded routes. <a href="{{ edit_url }}">Narrow the search</a> to see more options.</p>
+  {% endif %}
+</header>
 
-<div class="surface-inset p-3 mb-3 small muted"><strong class="text-light">Search rules:</strong> up to {{ max_stops }} stop{% if max_stops != 1 %}s{% endif %} · minimum connection {{ min_transfer_minutes // 60 }}h {{ min_transfer_minutes % 60 }}m · {% if max_layover_minutes %}maximum layover {{ max_layover_minutes // 60 }}h{% else %}any layover within cached dates{% endif %} · {% if max_journey_minutes %}maximum journey {{ max_journey_minutes // 60 }}h{% else %}any journey duration{% endif %}.</div>
+{% if outbound or returns %}
+<section id="result-tools" aria-label="Filter and sort routes" hidden>
+  <div class="result-quick">
+    <label class="visually-hidden" for="filter-text">Filter by airport, code or flight number</label>
+    <input class="form-control" type="search" id="filter-text" placeholder="Airport, code or flight" autocomplete="off">
+    <button class="btn btn-outline-light" type="button" id="more-filters" aria-controls="extra-filters" aria-expanded="false">Filters<span id="filter-count"></span></button>
+    <label class="visually-hidden" for="filter-origin">Starting airport</label>
+    <select class="form-select" id="filter-origin"><option value="all">Any start</option></select>
+    <label class="visually-hidden" for="sort-results">Sort routes</label>
+    <select class="form-select" id="sort-results">
+      <option value="quality">Fewer stops</option>
+      <option value="departure">Earliest start</option>
+      <option value="duration">Shortest trip</option>
+      <option value="transfer">Shortest wait</option>
+    </select>
+  </div>
+  <div id="extra-filters" hidden>
+    <label>Stops
+      <select class="form-select" id="filter-route">
+        <option value="all">Any</option><option value="direct">Direct only</option>
+        <option value="1">1 stop</option><option value="2">2 stops</option>
+      </select>
+    </label>
+    <label>Connections
+      <select class="form-select" id="filter-safety">
+        <option value="all">Any</option><option value="recommended">2h 30m+</option>
+        <option value="risky">Risky only</option>
+      </select>
+    </label>
+    <label>Max journey
+      <select class="form-select" id="filter-duration">
+        <option value="0">Any</option>
+        {% for hours in [4,6,8,12,18,24,48,72] %}<option value="{{ hours * 60 }}">{{ hours }} hours</option>{% endfor %}
+      </select>
+    </label>
+    <label>Max layover
+      <select class="form-select" id="filter-layover">
+        {% for hours in [6,12,18,24,48] %}<option value="{{ hours * 60 }}" {% if hours == 48 %}selected{% endif %}>{{ hours }} hours</option>{% endfor %}
+      </select>
+    </label>
+    <label>Via
+      <select class="form-select" id="filter-hub">
+        <option value="all">Any hub</option>
+        {% for hub in result_hubs|default([]) %}<option value="{{ hub }}">{{ hub }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Destination
+      <select class="form-select" id="filter-value">
+        <option value="all">All</option><option value="high">High value</option>
+      </select>
+    </label>
+    <p class="muted">The transfer and layover limits apply to each stop. Direct routes pass the 2h 30m filter.</p>
+  </div>
+  <div class="result-bar" id="active-filters" hidden>
+    <span role="status" id="result-count"></span>
+    <button type="button" class="btn btn-outline-light btn-sm" id="reset-filters">Reset</button>
+  </div>
+</section>
+{% endif %}
 
-{% if results_limited %}<div class="surface-inset p-3 mb-3 small">The result limit was reached. These filters apply to the loaded routes; search a specific destination or a smaller departure window to explore further options.</div>{% endif %}<p class="small muted">Start broad, then narrow by journey length or the longest individual layover. Reset restores the loaded results. Onward flights must be in the current scan cache; longer stopovers may need an overnight stay.</p><section class="surface p-3 p-md-4 mb-4 refine-panel"><div class="d-flex justify-content-between align-items-center mb-3"><div><div class="eyebrow mb-1">Refine</div><h2 class="h6 mb-0">Narrow your results</h2></div><button class="btn btn-outline-light btn-sm" type="button" id="reset-filters">Reset</button></div><div class="row g-2 g-md-3"><div class="col-6 col-lg"><label class="form-label">Route</label><select class="form-select" id="filter-route"><option value="all">All routes</option><option value="direct">Direct only</option><option value="1">1 stop only</option><option value="2">2 stops only</option></select></div><div class="col-6 col-lg"><label class="form-label">Connection</label><select class="form-select" id="filter-safety"><option value="all">All · 2h+</option><option value="recommended">Recommended · 2h30+</option><option value="risky">Risky · 2h–2h29</option></select></div><div class="col-6 col-lg"><label class="form-label">Max journey</label><select class="form-select" id="filter-duration"><option value="0">Any duration</option><option value="240">4 hours</option><option value="360">6 hours</option><option value="480">8 hours</option><option value="720">12 hours</option><option value="1080">18 hours</option><option value="1440">24 hours</option><option value="2880">48 hours</option><option value="4320">72 hours</option></select></div><div class="col-6 col-lg"><label class="form-label">Max layover</label><select class="form-select" id="filter-layover"><option value="360">6 hours</option><option value="720">12 hours</option><option value="1080">18 hours</option><option value="1440">24 hours</option><option value="2880" selected>48 hours</option></select></div><div class="col-6 col-lg"><label class="form-label">Start</label><select class="form-select" id="filter-origin"><option value="all">Any start</option></select></div><div class="col-6 col-lg"><label class="form-label">Hub</label><select class="form-select" id="filter-hub"><option value="all">Any hub</option>{% for hub in result_hubs|default([]) %}<option value="{{ hub }}">{{ hub }}</option>{% endfor %}</select></div><div class="col-6 col-lg"><label class="form-label">Value</label><select class="form-select" id="filter-value"><option value="all">All destinations</option><option value="high">High-value only</option></select></div><div class="col-12 col-lg"><label class="form-label">Sort</label><select class="form-select" id="sort-results"><option value="quality">Fewer stops + safer</option><option value="departure">Earliest departure</option><option value="duration">Shortest total trip</option><option value="transfer">Shortest transfer</option></select></div></div></section>
+{% macro code(name) -%}
+  {%- if name|lower not in airport_groups|default(['london']) -%}{{ airport_code(name) or '' }}{%- endif -%}
+{%- endmacro %}
 
-{% if cache_misses %}<p class="small muted">Some routes within the released dates have not been checked. Availability is unknown, not sold out. Each missing route/date is counted once. <a href="{{ url_for('index') }}">Open Planner to refresh the scan</a>.</p>{% endif %}
-<div class="surface-flat p-3 mb-4 d-flex flex-wrap align-items-center justify-content-between gap-2"><div class="small d-flex flex-wrap align-items-center gap-2"><span class="status-dot"></span><strong>Morning cache</strong><span class="muted">{% if cache_stats.pdf %}· PDF {{ cache_stats.pdf.generated_at }}{% endif %}</span></div>{% if cache_misses %}<span class="pill warning">{{ cache_misses }} unchecked route/date{% if cache_misses != 1 %}s{% endif %}</span>{% else %}<span class="pill success">No missing checks encountered</span>{% endif %}</div>
-
-{% macro place(name) -%}{{ name }}{% if name|lower != 'london' %}{% set code = airport_code(name) %}{% if code %} <span class="muted fw-normal">{{ code }}</span>{% endif %}{% endif %}{%- endmacro %}
 {% macro result_card(r, direction) %}
-{% if r.legs %}{% set path = [r.legs[0].origin] + (r.legs | map(attribute='destination') | list) %}{% else %}{% set path = r.path or [] %}{% endif %}
+{% set first, last = r.legs[0], r.legs[-1] %}
 {% set direct = r.is_direct %}
-{% set risky_connection = r.risky_connection %}
-{% set is_high_value = r.destination in high_value_names or r.origin in high_value_names %}
-<article class="surface-flat flight-card itinerary-card p-3 p-md-4 mb-3" data-direction="{{ direction }}" data-origin="{{ path[-1] if direction == 'return' else path[0] }}" data-hubs="|{{ r.hubs|join('|') }}|" data-route="{{ 'direct' if direct else r.stop_count }}" data-stops="{{ r.stop_count }}" data-safety="{{ 'direct' if direct else ('risky' if risky_connection else 'recommended') }}" data-value="{{ 'high' if is_high_value else 'standard' }}" data-departure="{{ r.legs[0].departure }}" data-duration="{{ r.total_minutes }}" data-transfer="{{ r.connection_minutes or 0 }}" data-max-layover="{{ (r.connections | map(attribute='minutes') | max) if r.connections else 0 }}">
-  <div class="d-flex justify-content-between gap-3 align-items-start mb-3"><div class="min-w-0"><div class="d-flex flex-wrap gap-2 mb-2"><span class="pill success">Seen in scan</span>{% if is_high_value %}<span class="pill violet">High value</span>{% endif %}{% if r.daily_segment_peak %}<span class="pill {% if r.daily_segment_limit_reached %}warning{% endif %}">{{ r.daily_segment_peak }}/3 daily segments{% if r.daily_segment_limit_reached %} · limit reached{% endif %}</span>{% endif %}{% if direct %}<span class="pill">Direct</span>{% else %}<span class="pill violet">{{ r.stop_count }} stop{% if r.stop_count != 1 %}s{% endif %}</span>{% if risky_connection %}<span class="pill warning">⚠ Risky connection</span>{% else %}<span class="pill success">Recommended connections</span>{% endif %}{% endif %}</div><div class="route fs-5 result-route">{% for p in path %}{{ place(p) }}{% if not loop.last %} <span class="muted">→</span> {% endif %}{% endfor %}</div><div class="small muted mt-1">{{ r.date }} · total {{ (r.total_minutes // 60) }}h {{ (r.total_minutes % 60) }}m</div></div><div class="text-end flex-shrink-0"><div class="time">{{ r.departure_time }}</div><div class="small muted">→ {{ r.arrival_time }}</div></div></div>
-  {% if r.daily_segment_limit_reached %}<div class="surface-inset p-3 mb-2 small"><strong>AYCF daily limit:</strong> this itinerary uses all 3 permitted one-way segments on at least one calendar day. Do not plan another AYCF segment on that same day.</div>{% endif %}
-  {% if not direct %}<div class="surface-inset p-3 mb-2"><div class="small fw-semibold mb-2">Self-transfer connections</div>{% for c in r.connections %}{% set physical_hub = r.legs[loop.index0].destination if loop.index0 < (r.legs|length) else c.hub %}<div class="connection-row {% if c.risky %}risky{% endif %} {% if not loop.last %}mb-2{% endif %}"><div class="d-flex flex-wrap gap-2 align-items-center"><strong>{{ place(physical_hub) }}</strong><span class="pill">{{ c.minutes // 60 }}h {{ c.minutes % 60 }}m</span>{% if c.risky %}<span class="pill warning">⚠ Risky</span>{% else %}<span class="pill success">Recommended</span>{% endif %}</div><div class="small muted mt-1">{% if c.risky %}Below the recommended 2h30 buffer; this remains visible as a higher-risk option.{% else %}Meets the recommended 2h30 connection buffer.{% endif %}</div></div>{% endfor %}</div>{% endif %}
-  <div class="row g-2">{% for leg in r.legs %}<div class="col-12 {% if r.legs|length == 2 %}col-md-6{% elif r.legs|length >= 3 %}col-md-4{% endif %}"><div class="surface-inset p-3 h-100"><div class="d-flex justify-content-between gap-3"><div><div class="small muted">{{ place(leg.origin) }} → {{ place(leg.destination) }}</div><div class="time mt-1">{{ leg.departure[11:16] }} <span class="muted fw-normal">→</span> {{ leg.arrival[11:16] }}</div><div class="small muted mt-1">{{ leg.departure[:10] }}{% if leg.duration %} · {{ leg.duration }}{% endif %}</div></div><span class="pill mono align-self-start">{{ leg.flight_code or 'Flight' }}</span></div></div></div>{% endfor %}</div>
-  {% if trip_snapshot is defined %}{% set snapshot = trip_snapshot(r) %}{% include '_save_trip.html' %}{% endif %}
+{% set high_value = r.destination in high_value_names or r.origin in high_value_names %}
+{% set snapshot = trip_snapshot(r) if trip_snapshot is defined else none %}
+{% set local_times = snapshot and snapshot.travel_hours is not none %}
+{% set depart = snapshot.legs[0].departure_iso if local_times else first.departure %}
+{% set arrive = snapshot.legs[-1].arrival_iso if local_times else last.arrival %}
+{% set exact = local_times and flight_minutes is defined %}
+{% set duration = flight_minutes(depart, arrive) if exact else r.total_minutes %}
+{% set connections = [] %}
+{% for c in r.connections %}
+  {% set wait = flight_minutes(snapshot.legs[loop.index0].arrival_iso, snapshot.legs[loop.index].departure_iso) if exact else none %}
+  {% set minutes = wait if wait is not none else c.minutes %}
+  {% set _ = connections.append(dict(minutes=minutes, risky=minutes < 150)) %}
+{% endfor %}
+{% set shortest = connections|map(attribute='minutes')|min if connections else 0 %}
+{% set risky = connections and shortest < 150 %}
+{% set limit = r.daily_segment_limit_reached or (r.legs|length == 3 and depart[:10] == (snapshot.legs[-1].departure_iso if local_times else last.departure)[:10]) %}
+<article class="surface-flat itinerary-card"
+         data-direction="{{ direction }}" data-origin="{{ last.destination if direction == 'return' else first.origin }}"
+         data-hubs="|{{ r.hubs|join('|') }}|" data-route="{{ 'direct' if direct else r.stop_count }}" data-stops="{{ r.stop_count }}"
+         data-safety="{{ 'direct' if direct else ('risky' if risky else 'recommended') }}"
+         data-value="{{ 'high' if high_value else 'standard' }}" data-departure="{{ depart }}"
+         data-duration="{{ duration or 0 }}" data-transfer="{{ shortest }}"
+         data-max-layover="{{ (connections | map(attribute='minutes') | max) if connections else 0 }}"
+         data-search="{{ first.origin }} {{ code(first.origin) }}{% for leg in r.legs %} {{ leg.destination }} {{ code(leg.destination) }} {{ leg.flight_code|default('')|replace(' ','') }}{% endfor %}">
+  <div class="card-kicker">
+    <span>{{ short_date(depart) }} · {% if direct %}Direct{% else %}{{ r.stop_count }} stop{{ 's' if r.stop_count != 1 }}{% endif %}</span>
+    {% if duration %}<span>{{ '≈ ' if not exact }}{{ elapsed(duration) }}</span>{% endif %}
+  </div>
+  <h3>{{ first.origin }} <span class="muted">→</span> {{ last.destination }}</h3>
+  <div class="result-times">
+    <span><strong>{{ depart[11:16] }}</strong> {{ code(first.origin) }}</span>
+    <span class="time-track" aria-hidden="true"></span>
+    <span><strong>{{ arrive[11:16] }}</strong> {{ code(last.destination) }}</span>
+    {% if depart[:10] != arrive[:10] %}<span class="arrival-day">{{ short_date(arrive) }}</span>{% endif %}
+  </div>
+  {% if connections %}
+    <div class="connection-row {% if risky %}tight{% endif %}">
+      <strong>{{ 'Risky connection' if risky else 'Self-transfer' }}</strong>
+      {% for c in connections %}
+        {% set hub = r.legs[loop.index0].destination %}
+        <span>{{ code(hub) or hub }} · {{ elapsed(c.minutes) }}{% if c.risky and connections|length > 1 %} (risky){% endif %}</span>
+      {% endfor %}
+    </div>
+  {% endif %}
+  {% if connections and shortest < min_transfer_minutes %}
+    <p class="result-notice">Local times leave less than your minimum transfer. Recheck the connection before booking.</p>
+  {% endif %}
+  {% if limit %}<p class="result-notice">AYCF daily limit reached. All 3 segments fall on the same day.</p>{% endif %}
+  <details class="result-legs">
+    <summary>Flight details{% if direct and first.flight_code %} · {{ first.flight_code }}{% endif %}</summary>
+    <p class="muted">{{ 'Airport local times' if local_times else 'Times from the scan. Confirm local times in Wizz.' }}{% if high_value %} · High value{% endif %}</p>
+    {% for leg in r.legs %}
+      {% set shown = snapshot.legs[loop.index0] if local_times else leg %}
+      {% set dep = shown.departure_iso if local_times else leg.departure %}
+      {% set arr = shown.arrival_iso if local_times else leg.arrival %}
+      <div class="leg-line">
+        <strong>{{ leg.flight_code or 'Flight' }}{% if leg.duration %} · {{ leg.duration }}{% endif %}</strong>
+        <div><span>{{ leg.origin }} {{ code(leg.origin) }}</span><span>{{ short_date(dep) }} · {{ dep[11:16] }}</span></div>
+        <div><span>{{ leg.destination }} {{ code(leg.destination) }}</span><span>{{ short_date(arr) }} · {{ arr[11:16] }}</span></div>
+      </div>
+      {% if loop.index0 < connections|length %}
+        {% set wait = connections[loop.index0] %}
+        <p class="leg-wait{% if wait.risky %} tight{% endif %}">{{ elapsed(wait.minutes) }} at {{ leg.destination }}. {{ 'Below the recommended 2h30 buffer.' if wait.risky else 'Recommended connections allow at least 2h30.' }}</p>
+      {% endif %}
+    {% endfor %}
+    {% if r.daily_segment_peak %}<p>{{ r.daily_segment_peak }}/3 daily segments</p>{% endif %}
+  </details>
+  {% if snapshot %}{% include '_save_trip.html' %}{% endif %}
 </article>
 {% endmacro %}
 
-<section class="mb-4"><div class="d-flex justify-content-between align-items-center mb-3"><div><div class="eyebrow mb-1">Outbound</div><h2 class="h5 route mb-0">Route options</h2></div><span class="pill"><span id="outbound-visible">{{ outbound|length }}</span> shown</span></div><div id="outbound-results">{% if outbound %}{% for r in outbound %}{{ result_card(r, 'outbound') }}{% endfor %}<div class="surface-flat p-4 text-center d-none filtered-empty" data-empty-for="outbound"><h3 class="h6 route">No routes match these filters</h3><div class="small muted">Reset the filters or widen the duration, connection or route selection.</div></div>{% else %}<div class="surface-flat p-5 text-center"><h3 class="h5 route">No outbound match</h3><div class="small muted">Try more starting airports, a wider date range, or more approved hubs.</div></div>{% endif %}</div></section>
-{% if return_requested %}<section class="mb-4"><div class="d-flex justify-content-between align-items-center mb-3"><div><div class="eyebrow mb-1">Return</div><h2 class="h5 route mb-0">Back to your starting airports</h2></div><span class="pill"><span id="return-visible">{{ returns|length }}</span> shown</span></div><div id="return-results">{% if returns %}{% for r in returns %}{{ result_card(r, 'return') }}{% endfor %}<div class="surface-flat p-4 text-center d-none filtered-empty" data-empty-for="return"><h3 class="h6 route">No returns match these filters</h3><div class="small muted">Reset the filters to see the full cached return set.</div></div>{% else %}<div class="surface-flat p-5 text-center"><h3 class="h5 route">No return match</h3><div class="small muted">The two-way cache includes reverse routes whenever Wizz publishes them.</div></div>{% endif %}</div></section>{% endif %}
-<div class="surface-inset p-3 small muted"><strong class="text-light">AYCF guidance.</strong> 2h30+ is treated as the recommended minimum for self-transfer suggestions. Connections from 2h to 2h29 may still be shown but are explicitly marked risky. AYCF inventory is dynamic, so “cached available” means the last refresh found a pass seat; re-check Wizz before booking. Wizz limits AYCF to 3 one-way segments per calendar day, and itineraries consuming all 3 are flagged.</div>
+{% macro journeys(direction, routes) %}
+  {% set outbound_section = direction == 'outbound' %}
+  <section id="{{ direction }}-section" class="journeys">
+    <div class="result-bar">
+      <h2>{{ 'Outbound' if outbound_section else 'Return' }} <span id="{{ direction }}-visible">{{ routes|length }}</span></h2>
+      {% if return_requested and outbound_section %}<a href="#return-section">Return flights · <span id="return-jump-count">{{ returns|length }}</span> ↓</a>
+      {% elif not outbound_section %}<a href="#outbound-section">Outbound flights ↑</a>{% endif %}
+    </div>
+    <div id="{{ direction }}-results" class="route-list">
+      {% for row in routes %}{{ result_card(row, direction) }}{% endfor %}
+      {% if routes %}
+        <div class="surface-flat result-empty d-none filtered-empty">
+          No {{ direction }} routes match. <a href="#result-tools">Adjust filters ↑</a>
+        </div>
+      {% else %}
+        <div class="surface-flat result-empty">
+          <h3>No {{ direction }} match</h3>
+          <p>Try another airport or a wider date range. <a href="{{ edit_url }}">Edit search</a></p>
+        </div>
+      {% endif %}
+    </div>
+    {% if routes|length > 3 %}<a class="results-up" href="#result-top">Back to search ↑</a>{% endif %}
+  </section>
+{% endmacro %}
+{{ journeys('outbound', outbound) }}
+{% if return_requested %}{{ journeys('return', returns) }}{% endif %}
+
+<section id="search-coverage" class="surface-inset">
+  <h2>Search details</h2>
+  <p>{{ origin }} → {{ destination or 'Anywhere' }}</p>
+  <p>From {{ start_date }} · {{ days }} day{{ 's' if days != 1 }}{% if return_requested %} · Return from {{ return_start_date }}. Outbound and return flights are listed separately. Check that dates and airports line up{% endif %}.</p>
+  <p>Up to {{ max_stops }} stop{{ 's' if max_stops != 1 }} · minimum transfer {{ elapsed(min_transfer_minutes) }} · {% if max_layover_minutes %}maximum layover {{ elapsed(max_layover_minutes) }}{% else %}any layover within scanned dates{% endif %} · {% if max_journey_minutes %}maximum journey {{ elapsed(max_journey_minutes) }}{% else %}any journey duration{% endif %}.</p>
+  <p>Saved results · {{ live_requests|default(0) }} live requests{% if cache_stats.pdf %} · Route list dated {{ cache_stats.pdf.generated_at }}{% endif %}. Each missing check represents one route on one date.</p>
+  <p>Approximate times use the scan clocks. Confirm times, seats and overnight stays. Allow at least 2h 30m for self-transfers. AYCF allows up to 3 one-way flights per calendar day.</p>
+  <a href="#result-top">Back to search ↑</a>
+</section>
 {% endblock %}
-{% block scripts %}<script>(()=>{const cards=[...document.querySelectorAll('.itinerary-card')],origin=document.getElementById('filter-origin'),hub=document.getElementById('filter-hub'),route=document.getElementById('filter-route'),safety=document.getElementById('filter-safety'),duration=document.getElementById('filter-duration'),layover=document.getElementById('filter-layover'),value=document.getElementById('filter-value'),sort=document.getElementById('sort-results');[...new Set(cards.map(c=>c.dataset.origin).filter(Boolean))].sort().forEach(v=>origin.add(new Option(v,v)));function safeRank(c){return c.dataset.safety==='risky'?1:0}function apply(){const visible=[];cards.forEach(c=>{const durationLimit=+duration.value;const safetyOk=safety.value==='all'||(safety.value==='recommended'&&(c.dataset.safety==='recommended'||c.dataset.safety==='direct'))||c.dataset.safety===safety.value;const durationOk=!durationLimit||(+c.dataset.duration>0&&+c.dataset.duration<=durationLimit);const hubOk=hub.value==='all'||c.dataset.hubs.includes('|'+hub.value+'|');const ok=(route.value==='all'||c.dataset.route===route.value)&&safetyOk&&durationOk&&(!+layover.value||+c.dataset.maxLayover<=+layover.value)&&(origin.value==='all'||c.dataset.origin===origin.value)&&hubOk&&(value.value==='all'||c.dataset.value===value.value);c.style.display=ok?'':'none';if(ok)visible.push(c)});['outbound','return'].forEach(dir=>{const host=document.getElementById(dir+'-results');if(!host)return;const items=visible.filter(c=>c.dataset.direction===dir);items.sort((a,b)=>{if(sort.value==='quality')return +a.dataset.stops-+b.dataset.stops||safeRank(a)-safeRank(b)||+a.dataset.duration-+b.dataset.duration||a.dataset.departure.localeCompare(b.dataset.departure);if(sort.value==='duration')return +a.dataset.duration-+b.dataset.duration;if(sort.value==='transfer')return +a.dataset.transfer-+b.dataset.transfer;return a.dataset.departure.localeCompare(b.dataset.departure)});items.forEach(c=>host.appendChild(c));const count=document.getElementById(dir+'-visible');if(count)count.textContent=items.length;const empty=host.querySelector('.filtered-empty');if(empty)empty.classList.toggle('d-none',items.length!==0)})} [origin,hub,route,safety,duration,layover,value,sort].forEach(x=>x.addEventListener('change',apply));document.getElementById('reset-filters').addEventListener('click',()=>{origin.value=hub.value=route.value=safety.value=value.value='all';duration.value='0';layover.value='2880';sort.value='quality';apply()});apply()})();</script>{% endblock %}
+{% block scripts %}<script>
+(() => {
+  const field = id => document.getElementById(id);
+  const origin = field('filter-origin');
+  if (!origin) return;
+  const hub = field('filter-hub'), route = field('filter-route'), safety = field('filter-safety');
+  const duration = field('filter-duration'), layover = field('filter-layover'), value = field('filter-value');
+  const sort = field('sort-results'), search = field('filter-text'), reset = field('reset-filters');
+  const toggle = field('more-filters'), extra = field('extra-filters');
+  const fold = text => text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ł/g, 'l');
+  const cards = Array.from(document.querySelectorAll('.itinerary-card'), node => ({
+    node, row: node.dataset, words: fold(node.dataset.search || '')
+  }));
+  const sections = ['outbound','return'].map(direction => ({
+    host: field(direction + '-results'), count: field(direction + '-visible'),
+    items: cards.filter(item => item.row.direction === direction)
+  })).filter(section => section.host);
+  const starts = new Set(cards.map(card => card.row.origin).filter(Boolean));
+  for (const name of [...starts].sort()) origin.add(new Option(name,name));
+
+  function quality(a, b) {
+    return a.stops - b.stops || (a.safety === 'risky') - (b.safety === 'risky') ||
+      a.duration - b.duration || a.departure.localeCompare(b.departure);
+  }
+  const compare = {
+    quality,
+    departure: (a,b) => a.departure.localeCompare(b.departure),
+    duration: (a,b) => a.duration - b.duration,
+    transfer: (a,b) => a.transfer - b.transfer
+  };
+  const defaults = new Map([[route,'all'], [safety,'all'], [duration,'0'], [layover,'2880'], [hub,'all'], [value,'all']]);
+  let order = '';
+  function apply() {
+    const words = fold(search?.value || '').trim().split(/\s+/).filter(Boolean);
+    const needsSort = order !== sort.value;
+    order = sort.value;
+    let total = 0;
+    for (const {host, count, items} of sections) {
+      // Reorder the complete set only for sort changes. Filtering never
+      // detaches a form, loses a saved status or closes a flight's details.
+      if (needsSort) {
+        const sorter = compare[order] || quality;
+        items.sort((a,b) => sorter(a.row,b.row));
+        let previous = null;
+        for (const {node} of items) {
+          const next = previous ? previous.nextElementSibling : host.firstElementChild;
+          if (node !== next) host.insertBefore?.(node, next);
+          previous = node;
+        }
+      }
+      let shown = 0;
+      for (const {node, row, words: text} of items) {
+        const visible = (route.value === 'all' || row.route === route.value) &&
+          (safety.value === 'all' || row.safety === safety.value || (safety.value === 'recommended' && row.safety === 'direct')) &&
+          (!+duration.value || (+row.duration > 0 && +row.duration <= +duration.value)) &&
+          (!+layover.value || +row.maxLayover <= +layover.value) &&
+          (origin.value === 'all' || row.origin === origin.value) &&
+          (hub.value === 'all' || row.hubs.includes('|' + hub.value + '|')) &&
+          (value.value === 'all' || row.value === value.value) &&
+          words.every(word => text.includes(word));
+        if (visible) shown++;
+        const display = visible ? '' : 'none';
+        if (node.style.display !== display) node.style.display = display;
+      }
+      total += shown;
+      count.textContent = shown;
+      if (count.id === 'return-visible') field('return-jump-count').textContent = shown;
+      host.querySelector('.filtered-empty')?.classList.toggle('d-none', shown !== 0);
+    }
+    if (toggle) {
+      const advanced = [...defaults].filter(([input, initial]) => input.value !== initial).length;
+      field('filter-count').textContent = advanced ? ' · ' + advanced : '';
+      field('active-filters').hidden = !advanced && !words.length && origin.value === 'all' && order === 'quality';
+      field('result-count').textContent = total + ' of ' + cards.length + (cards.length === 1 ? ' route' : ' routes');
+    }
+  }
+  toggle?.addEventListener('click', () => {
+    extra.hidden = !extra.hidden;
+    toggle.setAttribute('aria-expanded', String(!extra.hidden));
+  });
+  reset.addEventListener('click', () => {
+    for (const [input, initial] of defaults) input.value = initial;
+    origin.value = 'all';
+    sort.value = 'quality';
+    if (search) search.value = '';
+    apply();
+  });
+  for (const input of [origin, sort, ...defaults.keys()]) input.addEventListener('change', apply);
+  search?.addEventListener('input', apply);
+  apply();
+  if (field('result-tools')) field('result-tools').hidden = false;
+})();
+</script>{% endblock %}
