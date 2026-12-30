@@ -252,8 +252,10 @@ coverage settings.
 Use **Browse flights** to see how many saved flights match each date.
 Filter by departure, destination or flight number. An airport code such as
 WMI selects Warsaw Modlin specifically. Choose **Plan** to fill in the
-airports and day for a direct search. Flight cards use the same booking
-window and freshness rules as Short trips when the local times are known.
+airports and day for a direct search. When local times are known, the
+Flights page hides past departures and flights leaving in under three hours.
+Flights whose booking window opens later stay visible. The list and date
+counts use the same cutoff. Saved scan records are kept.
 Always check availability in Wizz before booking.
 
 On route results, type an airport, code or flight number to narrow the

@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from unittest.mock import patch
 import sqlite3
 
@@ -86,6 +86,7 @@ def test_partial_current_scan_remains_visible_in_planner_and_flights(tmp_path, m
         def today(cls):
             return DAY
     monkeypatch.setattr(web, 'date', FixedDate)
+    monkeypatch.setattr('flight_board._utc_now', lambda: datetime(2026, 9, 11, 5, tzinfo=timezone.utc))
     from types import SimpleNamespace
     from scan_scope import default_scope
     db = ScanCacheDB(str(tmp_path / 'web.sqlite'))
