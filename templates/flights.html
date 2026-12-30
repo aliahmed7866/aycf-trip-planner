@@ -86,7 +86,9 @@
     <article class="surface-flat flight-card" aria-label="{{ f.origin }} to {{ f.destination }}, {{ f.flight_code }}">
       <div class="flight-meta">
         <strong>{{ f.day.strftime('%a %d %b') }}</strong>
-        <span>{{ f.flight_code or 'Flight' }}</span>
+        {% if f.flight_code and navigation_items|default([])|selectattr('endpoint','equalto','stability.page')|list %}
+        <a href="{{ url_for('stability.page', flight=f.flight_code, _anchor='flight-history') }}" aria-label="History for {{ f.flight_code }}">{{ f.flight_code }}</a>
+        {% else %}<span>{{ f.flight_code or 'Flight' }}</span>{% endif %}
         <span class="{{ 'verified' if f.status == 'Available when checked' else 'pending' }}">{{ f.status }}</span>
       </div>
       <div class="flight-route">

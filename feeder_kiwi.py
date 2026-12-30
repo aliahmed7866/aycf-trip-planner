@@ -83,24 +83,25 @@ def _rpc(session, method, params, request_id, started):
         raise LookupError()
 
 
-def _offer(row, hub, days, observed, now):
+def _offer(row, hub, days, observed, now, inbound):
+    start, end = (hub, 'MAN') if inbound else ('MAN', hub)
     if (not isinstance(row, dict) or row.get('tripType') != 'oneway' or row.get('inbound')
             or row.get('currency', 'GBP') != 'GBP' or type(row.get('price')) not in (int, float)):
         raise ValueError
     leg = row['outbound']
-    if (not isinstance(leg, dict) or leg['route'] != ['MAN', hub] or leg['stops'] != 0
+    if (not isinstance(leg, dict) or leg['route'] != [start, end] or leg['stops'] != 0
             or not isinstance(leg['segments'], list) or len(leg['segments']) != 1):
         raise ValueError
     segment = leg['segments'][0]
     if not isinstance(segment, dict):
         raise ValueError
     for part in (leg, segment):
-        if (part['from'] != 'MAN' or part['to'] != hub or part['cabinClass'] != 'Economy'
+        if (part['from'] != start or part['to'] != end or part['cabinClass'] != 'Economy'
                 or part['departureTime'] != leg['departureTime'] or part['arrivalTime'] != leg['arrivalTime']
                 or type(part['durationSeconds']) is not int or part['durationSeconds'] != row['totalDurationSeconds']):
             raise ValueError
-    departure = _local_clock(leg['departureTime'], UK_ZONE)
-    arrival = _local_clock(leg['arrivalTime'], fare_zone(hub))
+    departure = _local_clock(leg['departureTime'], fare_zone(hub) if inbound else UK_ZONE)
+    arrival = _local_clock(leg['arrivalTime'], UK_ZONE if inbound else fare_zone(hub))
     if (departure.date().isoformat() not in days or
             (arrival.astimezone(UTC) - departure.astimezone(UTC)).total_seconds() != leg['durationSeconds']):
         raise ValueError
@@ -117,13 +118,13 @@ def _offer(row, hub, days, observed, now):
     url = row.get('bookingUrl')
     if not isinstance(url, str) or not re.fullmatch(r'https://(?:www\.)?kiwi\.com/u/[a-zA-Z0-9_-]{1,80}', url):
         url = ''
-    return normalize_offer(dict(origin='MAN', destination=hub, airline=BY_CODE[code],
+    return normalize_offer(dict(origin=start, destination=end, airline=BY_CODE[code],
         flight_number=number, departure=departure.isoformat(), arrival=arrival.isoformat(),
         price_gbp=row['price'], currency='GBP', source=KIWI_SOURCE, observed_at=observed,
-        baggage=row.get('baggage'), booking_url=url), now=now)
+        baggage=row.get('baggage'), booking_url=url), now=now, inbound=inbound)
 
 
-def parse_results(data, hub, days, observed, now):
+def parse_results(data, hub, days, observed, now, *, inbound=False):
     """Treat an empty set, a partial list and a schema failure differently."""
     if (not isinstance(data, dict) or data.get('error') or data.get('currency') != 'GBP'
             or data.get('passengers') != {'adults': 1, 'children': 0, 'infants': 0}
@@ -133,7 +134,7 @@ def parse_results(data, hub, days, observed, now):
     offers, invalid = {}, 0
     for row in data['itineraries']:
         try:
-            item = _offer(row, hub, days, observed, now)
+            item = _offer(row, hub, days, observed, now, inbound)
         except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
             invalid += 1
             continue
@@ -147,16 +148,21 @@ def parse_results(data, hub, days, observed, now):
     return list(offers.values()), bool(invalid)
 
 
-def _validate_search(hub, days, current):
+def _validate_search(hub, days, current, inbound=False):
     window = lookup_days(current)
+    if inbound and hub in fare_airports() and fare_zone(hub):
+        today = current.astimezone(fare_zone(hub)).date()
+        if len(days) != 1 or days[0] not in [(today + timedelta(days=i)).isoformat() for i in range(MANCHESTER_DAYS)]:
+            raise ValueError('Choose one of the next four local departure dates.')
+        return
     if hub not in fare_airports() or (list(days) != window and (len(days) != 1 or days[0] not in window)):
         raise ValueError('Choose a listed airport and a current Manchester departure date.')
 
 
-def fetch_kiwi(hub, days, *, now=None, session=None):
+def fetch_kiwi(hub, days, *, now=None, session=None, inbound=False):
     current = _utc_now(now)
-    _validate_search(hub, days, current)
-    arguments = dict(flyFrom='MAN', flyTo=hub, departureDate=date.fromisoformat(days[0]).strftime('%d/%m/%Y'),
+    _validate_search(hub, days, current, inbound)
+    arguments = dict(flyFrom=hub if inbound else 'MAN', flyTo='MAN' if inbound else hub, departureDate=date.fromisoformat(days[0]).strftime('%d/%m/%Y'),
                      adults=1, currency='GBP', cabinClass='M', max_sector_stopovers=0)
     if len(days) > 1:
         arguments['departureDateTo'] = date.fromisoformat(days[-1]).strftime('%d/%m/%Y')
@@ -178,7 +184,7 @@ def fetch_kiwi(hub, days, *, now=None, session=None):
         observed = _observation(headers, current)
         if current - datetime.fromisoformat(observed) >= KIWI_TTL:
             raise LookupError('stale')
-        return parse_results(result.get('structuredContent'), hub, days, observed, current)
+        return parse_results(result.get('structuredContent'), hub, days, observed, current, inbound=inbound)
     except requests.RequestException:
         raise LookupError('network') from None
     except (ValueError, TypeError, OverflowError, RecursionError, FreeFeedError):
@@ -196,6 +202,9 @@ class KiwiChecks:
     def __init__(self, store):
         self.store = store
         with store._connection() as db:
+            db.execute('''CREATE TABLE IF NOT EXISTS kiwi_home (
+                hub TEXT NOT NULL, day TEXT NOT NULL, expires REAL NOT NULL,
+                offers TEXT NOT NULL, PRIMARY KEY (hub,day))''')
             db.execute('''CREATE TABLE IF NOT EXISTS kiwi_checks (
                 id INTEGER PRIMARY KEY, hub TEXT NOT NULL, first_day TEXT NOT NULL,
                 last_day TEXT NOT NULL, started REAL NOT NULL, until REAL NOT NULL,
@@ -222,24 +231,42 @@ class KiwiChecks:
         with self.store._connection() as db:
             return self._status(db, hub, days, _utc_now(now).timestamp())
 
-    def check(self, hub, days, *, now=None, fetcher=None):
+    def home_fares(self, hub, day, *, now=None):
         current = _utc_now(now)
-        _validate_search(hub, days, current)
+        with self.store._connection() as db:
+            row = db.execute('SELECT offers FROM kiwi_home WHERE hub=? AND day=? AND expires>?',
+                             (hub, day, current.timestamp())).fetchone()
+        if not row:
+            return []
+        return [item for item in json.loads(row['offers'])
+                if datetime.fromisoformat(item['departure']) > current and
+                current - datetime.fromisoformat(item['observed_at']) < KIWI_TTL]
+
+    def check(self, hub, days, *, now=None, fetcher=None, inbound=False):
+        current = _utc_now(now)
+        _validate_search(hub, days, current, inbound)
         stamp = current.timestamp()
+        # Distinct search identities, one shared request allowance and cooldown.
+        key = 'home:' + hub if inbound else hub
         with self.store._connection() as db:
             db.execute('BEGIN IMMEDIATE')
-            status = self._status(db, hub, days, stamp)
+            status = self._status(db, key, days, stamp)
             if status['cached'] or status['pause']:
                 return status['note'] if status['cached'] else status['pause']
             db.execute('DELETE FROM kiwi_checks WHERE started <= ? AND until <= ?', (stamp-86400, stamp))
             reservation = db.execute('''INSERT INTO kiwi_checks
                 (hub,first_day,last_day,started,until,state,note)
                 VALUES(?,?,?,?,?,'running','A Kiwi.com search is already in progress.')''',
-                (hub, days[0], days[-1], stamp, stamp+self.LEASE)).lastrowid
+                (key, days[0], days[-1], stamp, stamp+self.LEASE)).lastrowid
         try:
-            offers, partial = (fetcher or fetch_kiwi)(hub, days, now=current)
-            offers = [normalize_offer(item, now=current) for item in offers]
-            if any(item['destination'] != hub or _departure_date(item) not in days
+            options = {'inbound': True} if inbound else {}
+            offers, partial = (fetcher or fetch_kiwi)(hub, days, now=current, **options)
+            offers = [normalize_offer(item, now=current, inbound=inbound) for item in offers]
+            def departure_day(item):
+                if inbound:
+                    return datetime.fromisoformat(item['departure']).astimezone(fare_zone(hub)).date().isoformat()
+                return _departure_date(item)
+            if any(item['origin' if inbound else 'destination'] != hub or departure_day(item) not in days
                    or item['source'] != KIWI_SOURCE for item in offers):
                 raise LookupError()
             state = 'complete'
@@ -261,6 +288,15 @@ class KiwiChecks:
                     WHERE id=? AND state='running' AND until>?''',
                     (state, until, note, reservation, finished.timestamp())).rowcount:
                 return 'The search expired. Saved fares are unchanged.'
+            if inbound:
+                db.execute('DELETE FROM kiwi_home WHERE expires<=?', (finished.timestamp(),))
+                if state == 'complete':
+                    expiry = min([until] + [(datetime.fromisoformat(item['observed_at']) + KIWI_TTL).timestamp()
+                                            for item in offers])
+                    db.execute('INSERT OR REPLACE INTO kiwi_home VALUES (?,?,?,?)',
+                               (hub, days[0], expiry, json.dumps(offers)))
+                    db.execute("UPDATE kiwi_checks SET until=? WHERE id=?", (expiry, reservation))
+                return note
             # Results are a selection. A missing row is not a sold-out signal.
             for item in offers:
                 key = 'kiwi:MAN:' + hub + ':' + _departure_date(item)

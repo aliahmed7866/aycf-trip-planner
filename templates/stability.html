@@ -9,6 +9,26 @@
     {% endif %}
   </div>
 </section>
+<details id="flight-history" class="settings surface p-3 mb-3" {% if flight or recent %}open{% endif %}>
+  <summary>Flight number history and recent sightings</summary>
+  <form method="get" action="{{ url_for('stability.page') }}#flight-history" class="mt-3">
+    {% if filters.show_excluded %}<input type="hidden" name="show_excluded" value="1">{% endif %}
+    <label class="d-block">Flight number<input name="flight" class="form-control" placeholder="W6 2201" maxlength="16" value="{{ flight }}"></label>
+    <button type="submit" class="btn btn-primary mt-2">Look up flight</button>
+    <a class="btn btn-outline-light mt-2" href="{{ url_for('stability.page', recent=1, show_excluded=1 if filters.show_excluded else none, _anchor='flight-history') }}">Recent sightings</a>
+  </form>
+  {% if flight or recent %}
+  <p class="small muted mt-3">Latest 60 matches from saved scans. Times are UTC. Missing flights may reflect incomplete coverage. Check availability in Flights.</p>
+  {% for row in sightings %}
+  <article class="surface-inset p-3 mb-2">
+    <h2 class="h6">{{ row.number }} · {{ row.from_airport }} → {{ row.to_airport }}</h2>
+    <p class="small mb-1">Flight date {{ row.travel_date }}{% if row.departure_utc %} · Departs {{ row.departure_utc[:16]|replace('T',' ') }} UTC{% endif %}</p>
+    <p class="small mb-1">First seen {{ row.first_seen[:16] }} · Last seen {{ row.last_seen[:16] }} · {{ row.observations }} distinct check{{ '' if row.observations == 1 else 's' }}</p>
+    <span class="small muted">{% if row.latest and row.previous %}Seen in latest scan{% elif row.latest %}New since previous scan{% elif row.previous %}Absent from latest scan{% else %}Earlier observation{% endif %}</span>
+  </article>
+  {% else %}<p>No matching flight in the saved checks.</p>{% endfor %}
+  {% endif %}
+</details>
 {% if not has_history %}
 <section class="surface p-3">
   <h2 class="section-title h4">No route history yet</h2>

@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% block title %}Get home from {{ hub }} · AYCF{% endblock %}
+{% block content %}
+<a class="small" href="{{ url_for('feeders.page') }}">← Manchester connections</a>
+<h1 class="mt-3">Get home from {{ hub }}</h1>
+<p>Outbound · MAN{% for leg in outbound.legs %} → {{ leg.destination }}{% endfor %} · £{{ outbound.price_gbp }} + €{{ outbound.aycf_total_eur }}<br>
+Arrive {{ outbound.legs[-1].arrival }} local. Recheck your outbound seats and fare before paying.</p>
+{% if error %}<p class="alert alert-warning" role="alert">{{ error }}</p>{% endif %}
+{% if note %}<p class="alert alert-info" role="status">{{ note }}</p>{% endif %}
+<details class="settings surface p-3 mb-3">
+  <summary>Outbound flights and airline links</summary>
+  {% for leg in outbound.legs %}
+  <p class="small mt-3 mb-1">{{ leg.origin }} → {{ leg.destination }} · {{ leg.flight_code }} · {{ outbound.airline if loop.first else 'Wizz AYCF' }}<br>{{ leg.departure }} → {{ leg.arrival }}
+  <br>{% if leg.checked_utc %}Checked {{ leg.checked_utc[:16]|replace('T',' ') }} UTC{% else %}Check time unknown{% endif %}</p>
+  {% endfor %}
+  {% if outbound.airline in sites %}<a href="{{ sites[outbound.airline] }}" rel="noreferrer" target="_blank">Recheck {{ outbound.airline }} ↗</a> · {% endif %}
+  <a href="https://multipass.wizzair.com/en/w6/subscriptions/spa/private-page/wallets" rel="noreferrer" target="_blank">Check Wizz seats ↗</a>
+</details>
+<form method="post" class="surface p-3 mb-3">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  {% if manual_checked %}<input type="hidden" name="manual_checked" value="{{ manual_checked }}">{% endif %}
+  <input type="hidden" name="snapshot" value="{{ outbound|tojson|forceescape }}">
+  <div class="row g-3">
+    <label class="col-md-6">Home by (UK time, optional)<input class="form-control" type="datetime-local" name="deadline" value="{{ values.deadline }}"></label>
+    <label class="col-md-6">Travel after landing (minutes)<input class="form-control" type="number" min="0" max="1440" name="ground" value="{{ values.get('ground','0') }}"></label>
+    <label class="col-md-6">Minimum stay<select name="minimum" class="form-select">
+      {% for n in ('3.5','8','12','24','36','48') %}<option value="{{ n }}" {% if values.minimum == n %}selected{% endif %}>{{ n }} hours</option>{% endfor %}
+    </select></label>
+    <label class="col-md-6">Arrive at<select name="home_airport" class="form-select">
+      <option value="">Any UK airport</option><option value="MAN" {% if values.home_airport == 'MAN' %}selected{% endif %}>Manchester only</option>
+      {% for code in uk_airports if code != 'MAN' %}<option {% if values.home_airport == code %}selected{% endif %}>{{ code }}</option>{% endfor %}
+    </select></label>
+    <label class="col-md-6">Extra costs to include (£)<input class="form-control" type="number" step=".01" min="0" name="extras" placeholder="Ground travel, bags, hotel…" value="{{ values.extras }}"></label>
+    <label class="col-md-6">Maximum paid return (£)<input class="form-control" type="number" step=".01" min="0" name="cap" placeholder="Any" value="{{ values.cap }}"></label>
+  </div>
+  <button class="btn btn-primary mt-3" name="action" value="filter">Show direct returns</button>
+  <details class="settings mt-3" {% if values.action in ('manual','kiwi') or not has_scan %}open{% endif %}>
+    <summary>Paid flight to Manchester</summary>
+    {% if days %}
+    <p class="small mt-3">One direct fare search shares the existing Kiwi.com allowance. Quotes expire after 15 minutes.</p>
+    <label class="d-block">Depart {{ hub }} on<select name="day" class="form-select">
+    {% for d in days %}<option {% if d == day %}selected{% endif %}>{{ d }}</option>{% endfor %}</select></label>
+    <button class="btn btn-outline-light mt-2" name="action" value="kiwi">Check Kiwi.com for {{ hub }} → MAN</button>
+    {% endif %}
+    <h2 class="h5 mt-4">Enter a fare you found</h2>
+    <div class="row g-3">
+      <label class="col-md-6">Airline<select class="form-select" name="airline">
+      {% for airline in airlines %}<option {% if values.airline == airline %}selected{% endif %}>{{ airline }}</option>{% endfor %}</select></label>
+      <label class="col-md-6">Flight number<input class="form-control" name="number" value="{{ values.number }}" maxlength="12"></label>
+      <label class="col-md-6">Depart {{ hub }} (local)<input class="form-control" type="datetime-local" name="dep" value="{{ values.dep }}"></label>
+      <label class="col-md-6">Arrive MAN (UK)<input class="form-control" type="datetime-local" name="arr" value="{{ values.arr }}"></label>
+      <label class="col-md-6">Fare (£)<input class="form-control" type="number" min="0.01" step=".01" name="fare" value="{{ values.fare }}"></label>
+    </div>
+    <button class="btn btn-outline-light mt-3" name="action" value="manual">Compare my fare</button>
+    {% if manual_checked %}<button class="btn btn-outline-light mt-3" name="action" value="clear">Remove my fare</button>{% endif %}
+  </details>
+</form>
+<h2 class="h4">Direct returns</h2>
+<p class="small muted">AYCF from the saved scan and paid fares for the selected day. Times are local. Separate tickets and self-transfers are unprotected. Add any ground travel, hotels or bags above.</p>
+{% if not has_scan %}<p>Run a scan to include AYCF flights.</p>{% endif %}
+{% for option in options %}
+{% set snapshot = option.snapshot %}{% set leg = snapshot.legs[-1] %}
+<article class="surface-flat p-3 mb-3">
+  <h3 class="h5">{{ leg.origin }} → {{ leg.destination }} · {{ leg.flight_code }} · {{ snapshot.return_airline or 'AYCF' }}</h3>
+  <p>{{ leg.departure }} → {{ leg.arrival }}<br>
+  {{ snapshot.stay_hours }}h stay · ≈ {{ snapshot.daytime_hours }}h useful daytime{% if values.get('ground',0)|int %} · Home {{ option.home_at }} UK{% endif %}</p>
+  <p><strong>Round trip £{{ snapshot.total_gbp }} + €{{ snapshot.aycf_total_eur }}</strong><br>
+  <span class="small">Outbound £{{ snapshot.price_gbp }}{% if snapshot.return_gbp %} · Return £{{ snapshot.return_gbp }}{% else %} · Return included in AYCF fees{% endif %} · Added £{{ snapshot.extras_gbp }}</span></p>
+  <p class="small">{{ 'Manual fare' if option.status == 'manual' else option.status }}{% if leg.checked_utc %} · Checked {{ leg.checked_utc[:16]|replace('T',' ') }} UTC{% endif %}</p>
+  <p class="small muted">Oldest check across this trip · {{ (option.oldest[:16]|replace('T',' ') ~ ' UTC') if option.oldest else 'unknown' }}</p>
+  {% if snapshot.return_airline in sites %}<a href="{{ sites[snapshot.return_airline] }}" rel="noreferrer" target="_blank">Check {{ snapshot.return_airline }} ↗</a>{% endif %}
+  {% if option.offer and option.offer.booking_url %}<a href="{{ option.offer.booking_url }}" target="_blank" rel="noopener noreferrer">Recheck return fare ↗</a>{% endif %}
+  {% with save_label='Save round trip' %}{% include "_save_trip.html" %}{% endwith %}
+</article>
+{% else %}
+{% if not error %}<p>No matching direct return in these checks. Other flights may be available.</p>{% endif %}
+{% endfor %}
+<a href="{{ url_for('index', origin=hub, after=outbound.legs[-1].arrival_iso, _anchor='route-search-title') }}">Search for connecting flights from {{ hub }} →</a>
+{% endblock %}

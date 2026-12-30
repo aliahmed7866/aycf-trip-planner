@@ -1,0 +1,7 @@
+{% if manchester_returns %}
+<form method="post" action="{{ url_for('feeders.home') }}" class="my-3">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="snapshot" value="{{ snapshot|tojson|forceescape }}">
+  <button class="btn btn-primary" type="submit">Plan the journey home</button>
+</form>
+{% endif %}

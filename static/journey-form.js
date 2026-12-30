@@ -87,12 +87,22 @@
       (returnTrip.checked && (!starts.length || !ends.size));
   }
 
+  const discover = form.querySelector('#discover-return');
+  function updateDiscovery() {
+    if (!discover) return;
+    const starts = originChoices.filter(choice => choice.checked);
+    discover.hidden = !starts.length || hasDestination || returnTrip.checked ||
+      Boolean(input.value.trim()) || !context.hidden ||
+      starts.some(choice => !choice.dataset.country.startsWith('United Kingdom'));
+  }
+
   function sync() {
     const origins = selectedOrigins();
     const ends = destinations();
     const from = origins.length > 0;
     hasDestination = ends.size > 0;
     updateSwap(origins, ends);
+    updateDiscovery();
     legacy.value = selected.values().next().value || '';
     // An intermediate keystroke or removed chip must not change the trip type.
     returnTrip.disabled = !returnTrip.checked && (!from || !hasDestination);
@@ -188,7 +198,10 @@
     input.setCustomValidity('');
     // Only an exact city match changes the options while typing.
     if (invalid || (!selected.size && hasDestination !== Boolean(typedCity()))) sync();
-    else updateSwap();
+    else {
+      updateSwap();
+      if (!hasDestination) updateDiscovery();
+    }
   });
   form.querySelector('#add-destination').addEventListener('click', () => {
     if (addTyped()) input.focus();

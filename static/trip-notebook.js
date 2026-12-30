@@ -4,20 +4,22 @@
     const form = event.target;
     if (!form.matches('[data-save-trip]') || event.defaultPrevented) return;
     event.preventDefault();
-    const button = form.querySelector('button');
+    const button = event.submitter || form.querySelector('button');
+    const dataToSave = new FormData(form);
+    if (button.name) dataToSave.set(button.name, button.value);
     const status = form.parentElement.querySelector('[data-save-status]');
     if (button.disabled) return;
-    button.disabled = true;
+    form.querySelectorAll('button').forEach(b => b.disabled = true);
     status.textContent = 'Saving…';
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 12000);
     try {
-      const response = await fetch(form.action, {method: 'POST', body: new FormData(form),
+      const response = await fetch(form.action, {method: 'POST', body: dataToSave,
         headers: {Accept: 'application/json'}, signal: controller.signal});
       if (response.redirected) throw new Error('Please sign in again, then save this trip.');
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || 'Could not save. Reload the page and try again.');
-      button.textContent = 'Saved ✓';
+      button.textContent = button.name === 'watch' ? 'Watching ✓' : 'Saved ✓';
       status.textContent = data.message;
     } catch (error) {
       status.textContent = error.name === 'AbortError'
@@ -25,7 +27,7 @@
         : (error.message || 'Could not save. Check AYCF is running and try again.');
     } finally {
       clearTimeout(timeout);
-      button.disabled = false;
+      form.querySelectorAll('button').forEach(b => b.disabled = false);
     }
   });
   const form = document.getElementById('compare-trips-form');
