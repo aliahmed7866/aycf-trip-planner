@@ -176,7 +176,7 @@ def feeder_opportunities(db, run_id, scope, countries=DEFAULT_COUNTRIES, now=Non
         return report
     with db.connect() as conn:
         rows = [dict(row) for row in conn.execute('''
-            SELECT f.* FROM route_flights f JOIN route_checks c
+            SELECT f.*, c.complete AS check_complete FROM route_flights f JOIN route_checks c
               ON f.pdf_run_id=c.pdf_run_id AND f.origin=c.origin
              AND f.destination=c.destination AND f.travel_date=c.travel_date
             WHERE f.pdf_run_id=? ORDER BY f.departure, f.flight_code
@@ -212,7 +212,7 @@ def feeder_opportunities(db, run_id, scope, countries=DEFAULT_COUNTRIES, now=Non
         if signature in seen:
             continue
         seen.add(signature)
-        leg = {'origin': origin, 'destination': destination,
+        leg = {'origin': origin, 'destination': destination, 'check_complete': bool(row['check_complete']),
                'origin_name': labels.get(origin, origin_name),
                'destination_name': labels.get(destination, destination_name),
                'flight_number': row['flight_code'], 'departure': dep.isoformat(),

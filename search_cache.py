@@ -1,15 +1,48 @@
 """One search's memoized cache reads and unique missing route/date checks."""
 from collections import defaultdict
 from copy import deepcopy
+from dataclasses import dataclass, field
 from datetime import date
+
+import flight_eligibility
+from scanner import Flight
 
 from scan_scope import route_allowed
 
 
+@dataclass(frozen=True)
+class SearchFlight(Flight):
+    """A request-local view of a flight. Never update the stored scan."""
+    evidence: dict = field(default_factory=dict, compare=False)
+
+    def to_dict(self):
+        return {**super().to_dict(), **self.evidence}
+
+
+def _eligible(rows, now):
+    for raw in rows:
+        row = dict(raw)
+        assessment = flight_eligibility.assess_flight(row, now)
+        if assessment is None:
+            continue
+        origin, destination = assessment.pop('origin'), assessment.pop('destination')
+        dep, arr = assessment.pop('dep'), assessment.pop('arr')
+        local = assessment.pop('local')
+        assessment.update(travel_date=assessment.pop('day').isoformat(),
+                          departure_iso=dep.isoformat() if local else None,
+                          arrival_iso=arr.isoformat() if local else None,
+                          departure=row['departure'], arrival=row['arrival'])
+        yield SearchFlight(origin, destination, row['flight_code'], dep, arr,
+                           row.get('departure_text') or '', row.get('arrival_text') or '',
+                           row.get('duration') or '', assessment)
+
+
 class SearchCache:
-    def __init__(self, db, run_id):
+    def __init__(self, db, run_id, *, now=None):
+        self.now = now or flight_eligibility.now_utc()
         self.db, self.run_id = db, run_id
         self.missing = set()
+        self.consulted = {}
         self._flights = {}
         self._snapshot_lookup = None
         self._graph = self._scope = self._checked_routes = None
@@ -39,7 +72,7 @@ class SearchCache:
         if day not in self._adjacency:
             if self._checked_routes is None:
                 if hasattr(self.db, 'search_snapshot'):
-                    self._checked_routes, self._snapshot_lookup = self.db.search_snapshot(self.run_id)
+                    self._checked_routes, self._snapshot_lookup = self.db.search_snapshot(self.run_id, include_evidence=True)
                 elif hasattr(self.db, 'searchable_routes'):
                     self._checked_routes = self.db.searchable_routes(self.run_id)
                 elif hasattr(self.db, 'checked_routes'):
@@ -63,11 +96,21 @@ class SearchCache:
             return []
         key = (pdf_run_id or self.run_id, origin, destination, travel_day)
         if key not in self._flights:
-            if self._snapshot_lookup is not None and key[0] == self.run_id:
-                self._flights[key] = self._snapshot_lookup(origin, destination, travel_day)
+            if key[0] == self.run_id and hasattr(self.db, 'search_snapshot'):
+                if self._snapshot_lookup is None:
+                    self._checked_routes, self._snapshot_lookup = self.db.search_snapshot(self.run_id, include_evidence=True)
+                rows = self._snapshot_lookup(origin, destination, travel_day)
             else:
-                self._flights[key] = self.db.get_flights(origin, destination, travel_day, key[0])
-        result = self._flights[key]
+                flights = self.db.get_flights(origin, destination, travel_day, key[0])
+                rows = None if flights is None else [
+                    dict(vars(f), departure=f.departure.isoformat(), arrival=f.arrival.isoformat(),
+                         travel_date=travel_day.isoformat(), check_complete=False) for f in flights]
+            # Distinguish a verified zero from missing, pending and filtered flights.
+            checked = None if rows is None or (rows and not rows[0]['check_complete']) else bool(rows)
+            result = None if rows is None else list(_eligible(rows, self.now))
+            self._flights[key] = (result, checked)
+        result, checked = self._flights[key]
+        self.consulted[(origin, destination, travel_day)] = checked
         if result is None:
             self.missing.add((origin, destination, travel_day.isoformat()))
         return result

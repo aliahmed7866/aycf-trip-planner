@@ -1,8 +1,15 @@
 import unittest
-from datetime import date, datetime
+from datetime import date, datetime, timezone
+
+import pytest
 
 from itinerary_search import cached_scan_itineraries
 from scanner import Flight
+
+
+@pytest.fixture(autouse=True)
+def before_departures(monkeypatch):
+    monkeypatch.setattr('flight_eligibility.now_utc', lambda: datetime(2026, 8, 28, tzinfo=timezone.utc))
 
 
 class FakeGraph:

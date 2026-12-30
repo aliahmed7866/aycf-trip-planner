@@ -1,4 +1,5 @@
 import tempfile
+import time
 import unittest
 from datetime import date, timedelta
 from pathlib import Path
@@ -25,7 +26,7 @@ class WatchNotificationTests(unittest.TestCase):
             class DummyScanDB:
                 pass
 
-            with patch("watch_service.available_dates_for_watch", return_value={travel_day}), patch(
+            with patch("watch_service._watch_evidence", return_value=({travel_day: time.time() + 3600}, {travel_day})), patch(
                 "watch_service.send_termux_notification",
                 side_effect=[(False, "Termux API permission denied"), (True, "Notification submitted to Android.")],
             ):

@@ -200,7 +200,8 @@ def test_dst_clock_change_is_real_elapsed_time(db):
 
 
 @pytest.fixture
-def web(db):
+def web(db, monkeypatch):
+    monkeypatch.setattr("flight_eligibility.now_utc", lambda: NOW)
     root = Path(__file__).resolve().parents[1]
     app = Flask(__name__, template_folder=str(root / 'templates'), static_folder=str(root / 'static'))
     app.secret_key = 'test'
@@ -299,6 +300,7 @@ def test_short_trip_browser(web, db, monkeypatch, tmp_path, width):
             assert page.locator('#return-by').input_value() == preset.get_attribute('data-return')
             page.get_by_role('button', name='Clear dates').click()
             assert not page.locator('#return-by').input_value()
+            page.locator('#trip-airports summary').click()
             page.locator('[name="origins"][value="Liverpool"]').uncheck()
             page.locator('[name="returns"][value="London Luton"]').uncheck()
             page.get_by_role('button', name='Find complete trips').click()
@@ -454,3 +456,26 @@ def test_sort_by_travel_time_applies_before_the_display_limit(db):
     home(db, '2026-09-12T14:00', '2026-09-12T15:00', destination='Rome')
     assert search(db, limit=1)['trips'][0]['destination'] == 'Budapest'
     assert search(db, limit=1, sort_by='travel')['trips'][0]['destination'] == 'Rome'
+
+
+def test_unresolved_legacy_group_cannot_prove_return(db):
+    outward(db, 'Warsaw')
+    home(db, destination='Warsaw')
+    with db.connect() as conn:
+        conn.execute("UPDATE route_flights SET physical_destination='' WHERE destination='Warsaw'")
+    report = search(db)
+    assert not report['trips'] and report['omitted_times'] == 1
+
+
+def test_weekend_beyond_inventory_skips_pairing_and_offers_scanned_dates(web, db, monkeypatch):
+    from datetime import timedelta
+    import short_trips_blueprint as module
+    outward(db)
+    app, ctx = web
+    after = datetime.now(UK_ZONE).date() + timedelta(days=14)
+    monkeypatch.setattr(module, 'released_short_trips', lambda *a, **kw: pytest.fail('Uncovered dates'))
+    response = app.test_client().post('/short-trips', data={
+        'csrf_token': 'csrf', 'origins': 'London Luton', 'returns': 'Liverpool',
+        'leave_after': f'{after}T16:00', 'return_by': f'{after + timedelta(days=3)}T09:00'})
+    assert '0 of 4 days covered' in response.text and 'Use scanned dates' in response.text
+    assert 'No complete trip' not in response.text

@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Flights · AYCF{% endblock %}
-{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='flights.css', v='20261230') }}">{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='flights.css', v='20261230-type') }}">{% endblock %}
 {% block body_class %}flight-board{% endblock %}
 {% block content %}
 {% from "_illustrations.html" import postcard %}
@@ -85,7 +85,7 @@
         <div>{{ 'Local times' if f.local else 'Scan times · verify locally' }}{% if f.duration %} · {{ f.duration }}{% endif %}<br>Last checked: {{ f.checked }}
           {% if f.opens_at %}<br>Booking opens {{ f.opens_at }}{% endif %}
         </div>
-        <a class="btn btn-outline-light" href="{{ f.plan }}" aria-label="Plan {{ f.origin }} to {{ f.destination }} on {{ f.travel_date }}">Plan <span aria-hidden="true">→</span></a>
+        <a class="btn btn-outline-light" href="{{ f.plan }}" aria-label="Plan {{ f.origin }} to {{ f.destination }} on {{ f.travel_date }}, {{ f.flight_code }} at {{ f.dep.strftime('%H:%M') }}">Plan <span aria-hidden="true">→</span></a>
       </footer>
     </article>
   {% endfor %}

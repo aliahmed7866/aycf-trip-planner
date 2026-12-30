@@ -37,10 +37,13 @@ def test_search_reads_one_run_once_and_counts_only_requested_gaps(tmp_path):
 
     graph = Graph()
     with patch.object(db, 'connect', wraps=db.connect) as connections:
-        cache = SearchCache(db, 'current')
+        cache = SearchCache(db, 'current', now=datetime(2026, 10, 30, tzinfo=timezone.utc))
         rows, missing = cached_scan_itineraries(graph, cache, 'London', None, day,
                                                 max_stops=0, pdf_run_id='current')
-        assert [row['legs'] for row in rows] == [[flight.to_dict()]]
+        assert len(rows) == len(rows[0]['legs']) == 1
+        leg = rows[0]['legs'][0]
+        assert flight.to_dict().items() <= leg.items()
+        assert leg['status'] == 'Awaiting refresh' and not leg['check_complete']
         assert missing == 1  # Only the partial check without flights.
         assert cache.missing == {('London', 'Budapest', '2026-10-31')}
         assert cache.get_flights('London', 'Budapest', end) == []

@@ -18,6 +18,10 @@
     cities.set(option.value.toLowerCase(), option.value);
     if (option.dataset.code) cities.set(option.dataset.code.toLowerCase(), option.value);
   }
+  const decision = form.querySelector('#one-way-choice');
+  const context = form.querySelector('#return-context');
+  const after = context.querySelector('input');
+  const contextMessage = context.querySelector('span');
   const selected = new Set();
   const typedCity = () => cities.get(input.value.trim().toLowerCase());
   let hasDestination = false;
@@ -36,13 +40,14 @@
     hasDestination = selected.size > 0 || Boolean(typedCity());
     swap.hidden = !reversePair();
     legacy.value = selected.values().next().value || '';
-    returnTrip.disabled = !from || !hasDestination;
-    if (returnTrip.disabled) returnTrip.checked = false;
+    // An intermediate keystroke or removed chip must not change the trip type.
+    returnTrip.disabled = !returnTrip.checked && (!from || !hasDestination);
+    if (!returnTrip.checked) decision.hidden = true;
     returnDate.disabled = !returnTrip.checked;
     form.querySelector('#return-date-wrap').hidden = !returnTrip.checked;
     form.querySelector('#return-help').textContent = returnTrip.disabled
       ? 'Choose a starting airport and a destination to add a return.'
-      : 'Include a separate search for your journey home.';
+      : 'Choose an outbound in results to match a return.';
     returnDate.min = startDate.value || startDate.min;
     if (returnDate.value && returnDate.value < returnDate.min) returnDate.value = returnDate.min;
     form.querySelector('#origin-summary').textContent = origins.length
@@ -51,7 +56,9 @@
     const stops = form.querySelector('#max-stops');
     form.querySelector('#options-summary').textContent = `${stops.selectedOptions[0].textContent} · ${returnTrip.checked ? 'with return search' : 'one way'}`;
     anywhere.setAttribute('aria-pressed', String(!hasDestination));
-    message.textContent = hasDestination
+    message.textContent = returnTrip.checked && (!from || !hasDestination)
+      ? 'A return needs both a starting airport and a destination. Choose both or switch to one way.'
+      : hasDestination
       ? (from ? 'Add more destinations to compare your options.' : 'Searching from any scanned origin.')
       : (from ? 'Explore anywhere, or add a destination.' : 'Choose a start or destination. Leave the other open.');
   }
@@ -122,12 +129,26 @@
     sync();
   });
   anywhere.addEventListener('click', () => {
+    if (!returnTrip.checked) return clearDestinations();
+    decision.hidden = false;
+    form.querySelector('#keep-return').focus();
+  });
+  form.querySelector('#keep-return').addEventListener('click', () => {
+    decision.hidden = true;
+    input.focus();
+  });
+  form.querySelector('#switch-one-way').addEventListener('click', () => {
+    returnTrip.checked = false;
+    clearDestinations();
+    anywhere.focus();
+  });
+  function clearDestinations() {
     selected.clear();
     chips.replaceChildren();
     input.value = '';
     input.setCustomValidity('');
     sync();
-  });
+  }
   const originFilter = form.querySelector('#origin-filter');
   const fold = text => text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ł/g, 'l');
   const options = form.querySelector('.origin-options');
@@ -136,18 +157,25 @@
     label: choice.closest('label'),
     text: fold([choice.value, choice.dataset.code, choice.dataset.country].join(' ')),
   }));
+  const manchester = form.querySelector('#manchester-connect');
+  const codes = new Set(['man', ...fold(originFilter?.dataset.codes || '').split(' '),
+    ...originChoices.map(choice => fold(choice.dataset.code || ''))].filter(Boolean));
   let matches = originChoices;
   function filterOrigins(query) {
-    const words = fold(query.trim()).split(/\s+/);
+    const term = fold(query.trim());
+    const words = term.split(/\s+/);
+    const codeOnly = codes.has(term);
+    if (manchester) manchester.hidden = !['man', 'manchester'].includes(term);
     // Reset scroll before changing row visibility to avoid forcing layout of the new list.
     options.scrollTop = 0;
     matches = originChoices.filter((choice, i) => {
       const {label, text} = airports[i];
-      const hidden = !words.every(word => text.includes(word));
+      const hidden = codeOnly ? fold(choice.dataset.code || '') !== term
+        : !words.every(word => text.includes(word));
       if (label.hidden !== hidden) label.hidden = hidden;
       return !hidden;
     });
-    if (empty.hidden !== Boolean(matches.length)) empty.hidden = Boolean(matches.length);
+    empty.hidden = Boolean(matches.length || (manchester && !manchester.hidden));
   }
   function resetFilter() {
     if (!originFilter) return;
@@ -159,7 +187,8 @@
     originFilter.addEventListener('keydown', event => {
       if (event.key !== 'Enter' || event.isComposing) return;
       event.preventDefault();
-      if (matches.length === 1 && !matches[0].checked) matches[0].click();
+      if (!matches.length && manchester && !manchester.hidden) manchester.focus();
+      else if (matches.length === 1 && !matches[0].checked) matches[0].click();
     });
   }
   form.querySelector('#clear-origins').addEventListener('click', () => {
@@ -175,14 +204,35 @@
   });
   form.addEventListener('change', () => { input.setCustomValidity(''); sync(); });
   form.addEventListener('submit', event => {
+    if (!context.hidden && after.disabled) {
+      event.preventDefault();
+      originPicker.open = true;
+      originPicker.querySelector('summary').focus();
+      return;
+    }
     if (input.value.trim() && !addTyped()) {
       event.preventDefault();
+    } else if (returnTrip.checked && (!originChoices.some(choice => choice.checked &&
+        [...selected].some(name => name !== choice.value)))) {
+      event.preventDefault();
+      message.textContent = 'Choose different starting and destination airports for a return, or switch to one way.';
+      input.setCustomValidity(message.textContent);
+      input.reportValidity();
     } else if (!selected.size && !originChoices.some(choice => choice.checked)) {
       event.preventDefault();
       input.setCustomValidity('Choose a starting airport or a destination.');
       input.reportValidity();
     }
   });
+  function clearArrival() {
+    after.disabled = true;
+    after.value = '';
+    context.hidden = true;
+  }
+  context.querySelector('button').addEventListener('click', clearArrival);
+  for (const control of [...originChoices, swap, form.querySelector('#clear-origins')]) {
+    control.addEventListener('click', clearArrival);
+  }
   // Keep small, explicit search preferences in this browser, never credentials.
   const savedPanel = document.getElementById('saved-searches');
   if (savedPanel) {
@@ -224,6 +274,7 @@
         ? 'Browser storage is unavailable. You can still search normally.' : (error.message || 'Could not save this search.');
     }
     function capture() {
+      if (!context.hidden) throw new Error('This return depends on a specific arrival. Save the Manchester outbound, then use Find a return from Saved trips.');
       if (input.value.trim() && !addTyped()) throw new Error('Choose a destination from the list first.');
       if (!form.reportValidity()) throw new Error('Check the dates and search options above.');
       const profile = {origins:originChoices.filter(choice => choice.checked).map(choice => choice.value), destinations:[...selected],
@@ -239,6 +290,7 @@
         notice.textContent = 'An airport in this search is no longer in your scan. Update scan coverage or make a new search.';
         return false;
       }
+      clearArrival();
       originChoices.forEach(choice => { choice.checked = profile.origins.includes(choice.value); });
       resetFilter();
       selected.clear(); chips.replaceChildren(); input.value = ''; input.setCustomValidity('');
@@ -300,7 +352,7 @@
       try { const data = readSaved(); data.last = null; writeSaved(data); renderSaved(); status.textContent = 'Last search forgotten.'; } catch (error) { report(error); }
     });
     form.addEventListener('submit', event => {
-      if (event.defaultPrevented) return;
+      if (event.defaultPrevented || !context.hidden) return;
       try { const data = readSaved(); data.last = capture(); writeSaved(data); } catch (error) { report(error); }
     });
     window.addEventListener('storage', event => {
@@ -324,6 +376,27 @@
       else {
         notice.textContent = 'These search dates or options are no longer available. Choose new ones below.';
         notice.hidden = false;
+      }
+    }
+    if (params.has('after')) {
+      const stamp = params.get('after');
+      const code = params.get('origin');
+      const origin = code ? originChoices.find(item => item.dataset.code === code || item.value === code)
+        : originChoices.find(item => item.checked);
+      if (origin && Number.isFinite(Date.parse(stamp)) && /(?:Z|[+-]\d\d:\d\d)$/.test(stamp)) {
+        if (code) {
+          originChoices.forEach(choice => { choice.checked = choice === origin; });
+          startDate.value = stamp.slice(0, 10) > startDate.min ? stamp.slice(0, 10) : startDate.min;
+        }
+        after.disabled = false;
+        after.value = stamp;
+        contextMessage.textContent = 'Arrive in ' + origin.value + ' on ' +
+          stamp.slice(0,16).replace('T', ' at ') + ' local time. Allow 2h before flying back. Choose your return airport below.';
+        context.hidden = false;
+      } else {
+        contextMessage.textContent = 'No verified starting point for ' + (code || 'this airport') +
+          ' at ' + stamp.slice(0, 16).replace('T', ' ') + '. Choose a different start or clear the arrival limit to browse.';
+        context.hidden = false;
       }
     }
     savedPanel.hidden = false;

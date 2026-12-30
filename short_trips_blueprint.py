@@ -1,5 +1,6 @@
 """Read-only short-trip search using the app's current scan identity."""
-from datetime import datetime
+from datetime import date, datetime
+from journey_coverage import date_coverage
 from flask import Blueprint, render_template, request
 
 from airport_catalog import country_for
@@ -50,6 +51,12 @@ def create_short_trips_blueprint(current_scope_run, db, csrf_ok):
                                if country_for(name) != 'United Kingdom' and not endpoint_excluded(name, scope)})
         errors, result, historical = [], None, None
         preferences_saved = None
+        window = None
+        run = ctx.get('run') or (db.get_pdf_run(ctx['run_id']) if ctx.get('run_id') else None)
+        try:
+            first, last = (date.fromisoformat(str(run[key])[:10]) for key in ('departure_start', 'departure_end'))
+        except (TypeError, ValueError, KeyError):
+            first = last = None
         if submitted:
             if not csrf_ok():
                 errors.append('Your search form expired. Please submit it again.')
@@ -87,6 +94,11 @@ def create_short_trips_blueprint(current_scope_run, db, csrf_ok):
                 except OSError:
                     # A full disk must not prevent searching existing flights.
                     preferences_saved = False
+                if earliest or latest:
+                    start = max(datetime.now(UK_ZONE).date(), earliest.date()) if earliest else datetime.now(UK_ZONE).date()
+                    finish = latest.date() if latest else max(start, last or start)
+                    window = date_coverage(first, last, start, finish)
+            if not errors and (not window or window['covered']):
                 result = released_short_trips(db, ctx['run_id'], scope, selected_origins, selected_returns,
                                              leave_after=earliest, return_by=latest, sort_by=values['sort_by'],
                                              destinations=[values['destination']] if values['destination'] else [], **settings)
@@ -95,7 +107,7 @@ def create_short_trips_blueprint(current_scope_run, db, csrf_ok):
                     min_stay_hours=settings['min_stay_hours'], min_daytime_hours=settings['min_daytime_hours'],
                     max_journey_minutes=settings['max_journey_minutes'], leave_after=earliest, return_by=latest)
         coverage = inbound_coverage(db, ctx['run_id'], ctx['pairs'], scope, selected_returns, today=datetime.now(UK_ZONE).date()) if ctx.get('run_id') else None
-        return render_template('short_trips.html', presets=weekend_presets(), preferences_saved=preferences_saved, coverage=coverage, search_ready=search_ready, scope_ctx=ctx, uk_options=options,
+        return render_template('short_trips.html', window=window, scan_end=last, presets=weekend_presets(), preferences_saved=preferences_saved, coverage=coverage, search_ready=search_ready, scope_ctx=ctx, uk_options=options,
                                selected_origins=selected_origins, selected_returns=selected_returns,
                                destinations=destinations, values=values, errors=errors, result=result, historical=historical), (400 if errors else 200)
 

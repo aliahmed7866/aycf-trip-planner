@@ -1,5 +1,5 @@
 import tempfile
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 from cache_db import ScanCacheDB
@@ -26,7 +26,8 @@ def test_special_coverage_includes_both_pdf_directions():
     assert ("Yerevan", "Budapest") in primary
 
 
-def test_any_date_watch_uses_all_available_dates_and_migrates_existing_db():
+def test_any_date_watch_uses_all_available_dates_and_migrates_existing_db(monkeypatch):
+    monkeypatch.setattr('flight_eligibility.now_utc', lambda: datetime(2026, 9, 2, 12, tzinfo=timezone.utc))
     with tempfile.TemporaryDirectory() as td:
         scan_path = str(Path(td) / "scan.sqlite3")
         watch_path = str(Path(td) / "watches.sqlite3")
@@ -36,6 +37,11 @@ def test_any_date_watch_uses_all_available_dates_and_migrates_existing_db():
         with db.connect() as conn:
             conn.execute("INSERT INTO route_checks(pdf_run_id,origin,destination,travel_date,fetched_at,flight_count) VALUES(?,?,?,?,?,?)", (run_id,"Liverpool","Yerevan","2026-09-03","2026-09-02T01:00:00",1))
             conn.execute("INSERT INTO route_checks(pdf_run_id,origin,destination,travel_date,fetched_at,flight_count) VALUES(?,?,?,?,?,?)", (run_id,"Liverpool","Yerevan","2026-09-04","2026-09-02T01:00:00",0))
+        # A count alone no longer proves a usable departure.
+        flight = Flight("Liverpool", "Yerevan", "W1", datetime(2026, 9, 3, 8),
+                        datetime(2026, 9, 3, 16), "08:00", "16:00")
+        db.replace_route_check(run_id, "Liverpool", "Yerevan", date(2026, 9, 3),
+                               [flight], observed_at="2026-09-02T01:00:00")
         db.mark_pdf_scanned(run_id)
         watch_id = watch_service.add_watch("Liverpool", "Yerevan", any_date=True, path=watch_path)
         watch = [w for w in watch_service.list_watches(watch_path) if w["id"] == watch_id][0]
@@ -78,18 +84,20 @@ def test_uncovered_watch_preserves_existing_available_match():
             conn.execute("INSERT INTO route_checks(pdf_run_id,origin,destination,travel_date,fetched_at,flight_count) VALUES(?,?,?,?,?,?)", (run_id, "A", "X", "2026-09-03", "2026-09-03T01:00:00", 0))
             conn.execute("INSERT INTO route_checks(pdf_run_id,origin,destination,travel_date,fetched_at,flight_count) VALUES(?,?,?,?,?,?)", (run_id, "Y", "B", "2026-09-03", "2026-09-03T01:00:00", 0))
         db.mark_pdf_scanned(run_id)
-        watch_id = watch_service.add_watch("A", "B", any_date=True, path=watch_path)
+        watch_id = watch_service.add_watch("Liverpool", "Budapest", any_date=True, path=watch_path)
         with watch_service._connect(watch_path) as conn:
             conn.execute("INSERT INTO flight_watch_matches(watch_id,flight_date,first_seen_at,last_seen_at,available) VALUES(?,?,?,?,1)", (watch_id, "2026-09-04", "2026-09-03T01:00:00", "2026-09-03T01:00:00"))
         summary = watch_service.check_watches(db, notify=False, path=watch_path)
         watch = watch_service.list_watches(watch_path)[0]
     assert summary["uncovered"] == 1
     assert summary["errors"] == 0
-    assert watch["active_matches"] == 1
+    assert watch["active_matches"] == 0
+    assert watch["previous_matches"] == 1
     assert "Not covered by latest scan" in watch["last_error"]
 
 
-def test_exact_london_airport_watch_filters_physical_flights():
+def test_exact_london_airport_watch_filters_physical_flights(monkeypatch):
+    monkeypatch.setattr('flight_eligibility.now_utc', lambda: datetime(2026, 9, 3, tzinfo=timezone.utc))
     with tempfile.TemporaryDirectory() as td:
         db = ScanCacheDB(str(Path(td) / "scan.sqlite3"))
         run_id = "run-london"
@@ -97,8 +105,8 @@ def test_exact_london_airport_watch_filters_physical_flights():
         db.upsert_pdf_run(run_id, "2026-09-03T00:00:00", "2026-09-03", "2026-09-06", 1, scope_id="scope", scope=scope)
         luton = Flight("London Luton", "Budapest", "W1", datetime(2026, 9, 3, 8), datetime(2026, 9, 3, 11), "08:00", "11:00")
         gatwick = Flight("London Gatwick", "Budapest", "W2", datetime(2026, 9, 4, 8), datetime(2026, 9, 4, 11), "08:00", "11:00")
-        db.replace_route_check(run_id, "London", "Budapest", date(2026, 9, 3), [luton])
-        db.replace_route_check(run_id, "London", "Budapest", date(2026, 9, 4), [gatwick])
+        db.replace_route_check(run_id, "London", "Budapest", date(2026, 9, 3), [luton], observed_at="2026-09-03T00:00:00")
+        db.replace_route_check(run_id, "London", "Budapest", date(2026, 9, 4), [gatwick], observed_at="2026-09-03T00:00:00")
         db.mark_pdf_scanned(run_id)
         watch = {"origin": "London Luton", "destination": "Budapest", "any_date": 1}
         available = watch_service.available_dates_for_watch(db, watch)

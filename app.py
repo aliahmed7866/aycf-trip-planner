@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 from flask import Flask, flash, jsonify, redirect, render_template, request, session, url_for
 
 from cache_db import ScanCacheDB
+from journey_coverage import arrival_cutoff, route_coverage, record_checks
 from data_updater import update_data_if_needed
 from direct_pdf import refresh_direct_snapshot
 from itinerary_search import cached_scan_itineraries
@@ -304,7 +305,7 @@ def create_app(*, local_catalogue=False):
     @app.get("/")
     def index():
         scope_ctx = current_scope_run()
-        from airport_catalog import country_for
+        from airport_catalog import CURRENT_WIZZ_IATA, country_for
         departures, arrivals = (scanned_airports(db, scope_ctx["run_id"], scope_ctx["scope"], date.today())
                                 if scope_ctx["usable"] else (scope_ctx["scope"]["origins"], {}))
 
@@ -327,7 +328,7 @@ def create_app(*, local_catalogue=False):
             progress = None  # Idle coverage comes from the current inventory.
         vault = _vault_or_none()
         return render_template(
-            "index.html", scope_ctx=scope_ctx, search_origins=search_origins, search_destinations=search_destinations,
+            "index.html", scope_ctx=scope_ctx, known_airports=sorted(CURRENT_WIZZ_IATA), search_origins=search_origins, search_destinations=search_destinations,
             scan_progress=progress,
             progress_url=url_for("morning_progress", scan=scope_ctx["run_id"], scope=scope_ctx["scope_id"]),
             connected=bool(vault and vault.exists()),
@@ -434,7 +435,16 @@ def create_app(*, local_catalogue=False):
         min_transfer = _form_int("min_transfer_minutes", DEFAULT_MIN_TRANSFER, 120, 600)
         max_layover = DEFAULT_MAX_LAYOVER  # Discover up to 48h per connection; results filters narrow this.
         max_journey = DEFAULT_MAX_JOURNEY  # Journey duration is a reversible results filter.
-        wants_return = request.form.get("return_trip") == "on" and bool(destination and raw_origins)
+        wants_return = request.form.get("return_trip") == "on"
+        if wants_return and (not raw_origins or not destination_raw):
+            flash("Choose a starting airport and destination for a return, or select one way.", "warning")
+            return redirect(url_for("index"))
+        try:
+            after = request.form.get("after")
+            cutoff = arrival_cutoff(after)
+        except ValueError as exc:
+            flash(str(exc), "warning")
+            return redirect(url_for("index"))
         try:
             return_start = date.fromisoformat((request.form.get("return_start_date") or "").strip()) if wants_return else start_day
         except ValueError:
@@ -447,19 +457,25 @@ def create_app(*, local_catalogue=False):
             flash("Refresh pending. Results include previously found flights whose availability may have changed.", "warning")
         cache_run_id = scope_ctx["run_id"]
         search_db = SearchCache(db, cache_run_id)
+        coverage = route_coverage(search_db, raw_origins, ([destination_raw] if destination_raw else []), start_day, days,
+                                  max_stops, min_transfer, return_start if wants_return else None, after=after)
+        check_out = not coverage.get("outbound") or coverage["outbound"]["covered"]
+        check_back = wants_return and (not coverage.get("return") or coverage["return"]["covered"])
         max_results = _env_int("AYCF_MAX_RESULTS", 100, 1, 500)
         max_paths = _env_int("AYCF_MAX_PATHS_PER_DAY", 250, 10, 1000)
         outbound, returns = [], []
         try:
             seen = set()
-            for origin in canonical_origins:
-                found, _ = cached_scan_itineraries(graph, search_db, origin, destination, start_day, days=days, max_stops=max_stops, min_transfer_minutes=min_transfer, limit=max_results, max_paths_per_day=max_paths, pdf_run_id=cache_run_id, max_transfer_minutes=max_layover, scope=scope_ctx["scope"], approved_hubs=scope_ctx["scope"].get("connection_hubs") or [], max_journey_minutes=max_journey, requested_origins=raw_origins, requested_destinations=[destination_raw] if destination_raw else None)
+            for origin in canonical_origins if check_out else ():
+                found, _ = cached_scan_itineraries(graph, search_db, origin, destination, start_day, days=days, earliest_departure=cutoff, max_stops=max_stops, min_transfer_minutes=min_transfer, limit=max_results, max_paths_per_day=max_paths, pdf_run_id=cache_run_id, max_transfer_minutes=max_layover, scope=scope_ctx["scope"], approved_hubs=scope_ctx["scope"].get("connection_hubs") or [], max_journey_minutes=max_journey, requested_origins=raw_origins, requested_destinations=[destination_raw] if destination_raw else None)
                 append_unique(outbound, seen, approved_connections(found, scope_ctx["scope"]))
-            if wants_return:
+            record_checks(coverage, "outbound", search_db)
+            if check_back:
                 seen_return = set()
                 for target_origin in canonical_origins:
                     found, _ = cached_scan_itineraries(graph, search_db, destination, target_origin, return_start, days=days, max_stops=max_stops, min_transfer_minutes=min_transfer, limit=max_results, max_paths_per_day=max_paths, pdf_run_id=cache_run_id, max_transfer_minutes=max_layover, scope=scope_ctx["scope"], approved_hubs=scope_ctx["scope"].get("connection_hubs") or [], max_journey_minutes=max_journey, requested_origins=[destination_raw] if destination_raw else None, requested_destinations=raw_origins)
                     append_unique(returns, seen_return, approved_connections(found, scope_ctx["scope"]))
+            record_checks(coverage, "return", search_db)
         except Exception as exc:
             app.logger.exception("Cached AYCF search failed")
             flash(f"Cache search failed safely: {exc}", "danger")
@@ -469,16 +485,18 @@ def create_app(*, local_catalogue=False):
         display_origins = raw_origins or ["Any scanned origin"]
         hubs = sorted({hub for row in outbound + returns for hub in row.get("hubs", [])})
         edit_url = planner_url(raw_origins, [destination_raw] if destination_raw else [], start_day, days,
-                               max_stops, min_transfer, return_start if wants_return else None)
-        return render_template("results.html", edit_search_url=edit_url, outbound=outbound, returns=returns, origins=display_origins, origin=" + ".join(display_origins), destination=destination_raw or destination, start_date=start_day.isoformat(), return_start_date=return_start.isoformat() if wants_return else None, days=days, max_stops=max_stops, min_transfer_minutes=min_transfer, max_layover_minutes=max_layover, max_journey_minutes=max_journey, live_requests=0, return_requested=wants_return, result_source="morning-cache", cache_misses=len(search_db.missing), cache_stats=db.stats(cache_run_id), results_limited=(len(outbound) >= max_results or len(returns) >= max_results), result_hubs=hubs)
+                               max_stops, min_transfer, return_start if wants_return else None, after=after)
+        return render_template("results.html", date_ranges=coverage, cutoff=cutoff, edit_search_url=edit_url, outbound=outbound, returns=returns, origins=display_origins, origin=" + ".join(display_origins), destination=destination_raw or destination, start_date=start_day.isoformat(), return_start_date=return_start.isoformat() if wants_return else None, days=days, max_stops=max_stops, min_transfer_minutes=min_transfer, max_layover_minutes=max_layover, max_journey_minutes=max_journey, live_requests=0, return_requested=wants_return, result_source="morning-cache", cache_misses=len(search_db.missing), cache_stats=db.stats(cache_run_id), results_limited=(len(outbound) >= max_results or len(returns) >= max_results), result_hubs=hubs)
 
     from notebook_blueprint import create_notebook_blueprint
-    app.register_blueprint(create_notebook_blueprint(csrf_ok))
+    from feeder_store import FeederStore
+    fare_store = FeederStore(str(Path(db.path).with_name('feeder_quotes.sqlite3')))
+    app.register_blueprint(create_notebook_blueprint(csrf_ok, fare_store))
 
     from short_trips_blueprint import create_short_trips_blueprint
     app.register_blueprint(create_short_trips_blueprint(current_scope_run, db, csrf_ok))
     from feeder_blueprint import create_feeder_blueprint
-    app.register_blueprint(create_feeder_blueprint(current_scope_run, db, csrf_ok))
+    app.register_blueprint(create_feeder_blueprint(current_scope_run, db, csrf_ok, store=fare_store))
 
     @app.get("/flights")
     def all_flights():

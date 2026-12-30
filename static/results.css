@@ -71,3 +71,14 @@
   .route-results .itinerary-card h3 { font-size:1.17rem; }
   .journeys .result-bar > a { font-size:.82rem; }
 }
+.route-results .result-notice a, .leg-line div span:last-child { white-space:normal; }
+.route-results #pairing { overflow-wrap:anywhere; }
+#pairing button, [data-choose-outbound] { margin-top:.4rem; min-height:44px; }
+[data-choose-outbound][aria-pressed=true] { outline:3px solid var(--focus-ring); }
+@media(max-width:420px) {
+  .result-quick { grid-template-columns:repeat(auto-fit,minmax(min(7.5rem,100%),1fr)); }
+  #filter-text { width:100%; grid-column:1; }
+  #more-filters { grid-column:auto; grid-row:auto; width:100%; }
+  #extra-filters { grid-template-columns:repeat(auto-fit,minmax(min(8rem,100%),1fr)); }
+  .route-results :is(.result-intro, .journeys) { overflow-wrap:anywhere; }
+}

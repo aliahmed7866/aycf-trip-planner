@@ -10,7 +10,7 @@ def navigation_context():
         ('Manchester connections', 'feeders.page', 'feeders', False),
         ('Flights', 'all_flights', 'flights', True),
         ('Watches', 'watches.watchlist', 'watches', True),
-        ('Stability', 'stability.page', 'stability', False),
+        ('Route history', 'stability.page', 'stability', False),
         ('Scan settings', 'scan_settings.page', 'settings', False),
         ('System status', 'system_health.page', 'system', False),
     ]

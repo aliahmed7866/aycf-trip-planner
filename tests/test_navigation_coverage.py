@@ -162,6 +162,9 @@ def test_planner_browser_add_remove_and_submit_typed_destination(tmp_path, monke
     assert app.test_client().get('/').status_code == 200
     db = ScanCacheDB()
     run = db.latest_pdf_run()['run_id']
+    # Use tomorrow's noon departure so the real booking window is open.
+    from datetime import timedelta
+    day += timedelta(days=1)
     dep = datetime.combine(day, time(12))
     arr = datetime.combine(day, time(15))
     db.replace_route_check(run, 'Liverpool', 'Budapest', day, [

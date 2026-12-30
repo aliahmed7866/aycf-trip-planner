@@ -240,3 +240,42 @@
   .check-hubs small { text-align:center; }
   .manchester-stats { font-size:.76rem; }
 }
+
+/* Keep both date meanings and the direct-flight budget visible together. */
+.date-switch, .filter-tags, .fare-switch, .fare-jumps { display:flex; flex-wrap:wrap; gap:.25rem; }
+.date-switch { align-items:center; margin:.3rem 0; }
+.date-switch a, .filter-tags a, .find-return { display:inline-flex; min-height:44px; align-items:center; font-size:.85rem; color:var(--accent); font-weight:650; }
+.date-switch a { padding:.35rem .5rem; border-bottom:3px solid transparent; }
+.date-switch [aria-current] { color:var(--text); border-color:var(--accent); }
+.date-switch .fare-reset { margin-left:auto; }
+.filter-tags a { white-space:normal; background:var(--tint); padding:.2rem .55rem; min-height:36px; border-radius:var(--radius-md); }
+.fare-comparison { display:grid; gap:.45rem; background:var(--tint); padding:.6rem; border-radius:var(--radius-md); font-size:.85rem; }
+.fare-comparison a { color:var(--accent); padding-block:.15rem; line-height:1.5; }
+.fare-link { grid-column:1/-1; font-size:.85rem; }
+.fare-link a { padding:.35rem 0; }
+.fare-tools label { font-size:.9rem; font-weight:650; margin-bottom:.35rem; }
+.fare-tools input { min-width:0; }
+.fare-tools button { flex:none; }
+.fare-days a, .fare-day, .fare-line > div, .manchester-option-grid > div,
+.manchester-actions > *, .manchester-auto-controls form, .manchester-price { min-width:0; }
+#main-content { container-type:inline-size; overflow-wrap:anywhere; }
+#main-content :is(.btn, .fare-switch a, .manchester-heading a) { white-space:normal; overflow-wrap:anywhere; }
+#main-content :is(input, select, summary, .fare-day) { scroll-margin-block:5rem 7rem; }
+@container (max-width: 18.25rem) {
+  .postcard h1 { font-size:1.2rem; }
+  .lookup-form, .connection-tools, .manchester-filters, .manchester-trip-title, .fare-line { grid-template-columns:minmax(0,1fr); }
+  .lookup-form select, .lookup-form input { font-size:.91rem; }
+  .lookup-form button span { display:inline; }
+  .lookup-form button, .lookup-form select, .lookup-form input { min-width:0; }
+  .fare-days { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .fare-days a { padding:.4rem .1rem; }
+  .fare-switch a { flex:1 1 auto; }
+  .fare-switch a, .date-switch a { justify-content:center; margin-inline:0; }
+  .date-switch .fare-reset { margin-left:0; }
+  .manchester-price, .fare-line > div:nth-child(2) { text-align:left; margin-left:0; }
+  .hub-shortlist, .fare-tools > div, .manchester-auto-controls { flex-wrap:wrap; }
+  .hub-shortlist a, .manchester-auto-controls form { flex:1 1 7rem; min-width:0; }
+  .manchester-hub, .manchester-manual, .manchester-trip, .manchester-check, .fare-day, #fare-paste-box { padding:.55rem; }
+  #cash-lookup, .manchester-filters { padding:.45rem; }
+  .manchester-actions .btn, .manchester-auto-controls .btn { padding-inline:.4rem; }
+}

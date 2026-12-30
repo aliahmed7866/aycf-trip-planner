@@ -9,6 +9,7 @@ from feeder_catalog import fare_airports, fare_zone
 from feeder_google import search_url, skyscanner_url
 from feeder_ranking import rank_feeder_targets, _eligible_dates
 from feeder_trips import current_fares
+from manchester_preview import flight_id
 from short_trips import airport_zone, UK_ZONE, leg_evidence
 
 
@@ -101,7 +102,7 @@ def current_fare_board(days, targets, fares, matches, plan, *, all_prices=False,
         else:
             reason = ('No onward match' if (hub, day) not in targets else
                       'Over budget' if amount >= 40 and not all_prices else 'Transfer outside limits')
-        by_day[day].append(dict(hub=hub, name=labels.get(hub, ''), price=item['price_gbp'],
+        by_day[day].append(dict(flight=flight_id(item), over=key in over and not connects, hub=hub, name=labels.get(hub, ''), price=item['price_gbp'],
                                 dep=local.strftime('%H:%M'), arr=arrival.strftime('%H:%M'),
                                 next_day=arrival.date() > local.date(), fits=connects, reason=reason, detail=detail,
                                 airline=item['airline'], source=item['source'], seen=item['observed_at'],
@@ -239,3 +240,49 @@ def describe_matches(rows, *, now=None):
         trip['transfer_label'] = f"{trip['transfer_minutes']//60}h {trip['transfer_minutes']%60:02d}m"
         trip['duration_label'] = f"{trip['total_minutes']//60}h {trip['total_minutes']%60:02d}m"
     return rows
+
+
+def outbound_snapshot(trip):
+    """Freeze the prices and local instants that were displayed on this card."""
+    feeder = trip['feeder']
+    legs = []
+    for item in (feeder, *trip['legs']):
+        legs.append(dict(origin=item['origin'], destination=item['destination'],
+                         flight_code=item['flight_number'],
+                         departure=item['departure_local'], departure_iso=item['departure_local'],
+                         arrival=item['arrival_local'], arrival_iso=item['arrival_local'],
+                         checked_utc=item.get('observed_at') or item.get('checked_utc'),
+                         check_complete=item.get('check_complete', True)))
+    return dict(kind='manchester', legs=legs, outbound_count=len(legs), airline=feeder['airline'],
+                travel_hours=trip['total_minutes'] / 60, price_gbp=trip['feeder_price_gbp'],
+                aycf_total_eur=trip['aycf_total_eur'])
+
+
+def comparisons(matches, cards):
+    """Give one side-by-side comparison per destination/day on this page without re-sorting."""
+    groups = defaultdict(list)
+    for trip in matches:
+        groups[trip['destination'], trip['feeder']['departure_local'][:10]].append(trip)
+    for card in cards:
+        group = groups.pop((card['destination'], card['feeder']['departure_local'][:10]), None)
+        if not group or len(group) < 2:
+            continue
+        low = min(group, key=lambda t: (Decimal(t['feeder_price_gbp']), t['total_minutes']))
+        quick = min(group, key=lambda t: (t['total_minutes'], Decimal(t['feeder_price_gbp'])))
+        if quick is low:
+            continue
+        extra = Decimal(quick['feeder_price_gbp']) - Decimal(low['feeder_price_gbp'])
+        delta = quick['aycf_fee_count'] - low['aycf_fee_count']
+        hours, minutes = divmod(low['total_minutes'] - quick['total_minutes'], 60)
+        saved = (f'{hours}h ' if hours else '') + (f'{minutes}m' if minutes else '')
+        amount = f'{extra:.2f}'.removesuffix('.00')
+        card['comparison'] = dict(difference=f'£{amount} more saves {saved.strip()}',
+                                  fee_changed=bool(delta), alternatives=[])
+        for label, trip in [('Lowest fare', low), ('Quickest', quick)]:
+            fare = trip['feeder']
+            h, m = divmod(trip['total_minutes'], 60)
+            card['comparison']['alternatives'].append(dict(
+                label=label, hub=trip['hub'], date=fare['departure_local'][:10],
+                flight=flight_id(fare), number=fare['flight_number'], time=fare['departure_local'][11:16],
+                duration=f'{h}h' + (f' {m}m' if m else ''), price=trip['feeder_price_gbp'],
+                legs=trip['aycf_fee_count'], euros=format(Decimal(trip['aycf_fee_eur']) * trip['aycf_fee_count'], '.2f')))

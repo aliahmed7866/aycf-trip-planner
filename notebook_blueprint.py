@@ -3,12 +3,16 @@ import json
 import sqlite3
 
 from flask import Blueprint, Response, abort, flash, jsonify, redirect, render_template, request, url_for
-from trip_notebook import calendar_text, itinerary_text, list_trips, remove_trip, save_trip, snapshot_for_result
+from trip_notebook import PAIR_MIN_HOURS, attach_current_fares, pair_routes, calendar_text, itinerary_text, list_trips, remove_trip, save_trip, snapshot_for_result
 
 
-def create_notebook_blueprint(csrf_ok):
+def create_notebook_blueprint(csrf_ok, fare_store=None):
     bp = Blueprint('notebook', __name__)
     bp.add_app_template_global(snapshot_for_result, 'trip_snapshot')
+
+    @bp.app_context_processor
+    def pair_options():
+        return {'pair_min_hours': PAIR_MIN_HOURS}
 
     @bp.after_request
     def private_response(response):
@@ -29,6 +33,7 @@ def create_notebook_blueprint(csrf_ok):
         error = None
         try:
             trips = list_trips()
+            attach_current_fares(trips, fare_store)
         except (sqlite3.Error, OSError):
             trips = []
             error = 'Saved trips could not be opened. Your flight searches still work; try again shortly.'
@@ -40,6 +45,8 @@ def create_notebook_blueprint(csrf_ok):
     def save():
         try:
             value = json.loads(request.form.get('snapshot', ''))
+            if 'paired_outbound' in request.form:
+                value = pair_routes(json.loads(request.form['paired_outbound']), value)
             identity, existed = save_trip(value)
         except (ValueError, TypeError) as exc:
             if request.accept_mimetypes.best == 'application/json':

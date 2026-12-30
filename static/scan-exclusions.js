@@ -10,6 +10,22 @@
   const preview = document.getElementById('exclusion-preview');
   const status = document.getElementById('exclusion-dirty');
   const saveError = document.getElementById('exclusion-save-error');
+  const bar = document.getElementById('scan-changes');
+  const save = document.getElementById('save-exclusions');
+  const summary = document.getElementById('scan-changes-summary');
+  const review = document.getElementById('scan-changes-review');
+  const conflicts = document.getElementById('exclusion-conflicts');
+  const settings = [...form.querySelectorAll('input[name]:not([type=hidden]), select[name]')];
+  const initial = settings.map(input => input.type === 'checkbox' ? input.defaultChecked :
+    input.tagName === 'SELECT' ? [...input.options].find(option => option.defaultSelected)?.value ?? input.value : input.defaultValue);
+  const savedImpact = preview.cloneNode(true);
+  const savedConflicts = conflicts.textContent;
+  const connections = document.getElementById('connection-preview');
+  const savedConnections = connections.textContent;
+  function fitBar() {
+    document.documentElement.style.setProperty('--action-bar-height', bar.offsetHeight + 'px');
+  }
+  if ('ResizeObserver' in window) new ResizeObserver(fitBar).observe(bar);
   const groups = [...form.querySelectorAll('[data-country-group]')];
   const airportRows = [...form.querySelectorAll('[data-airport-row]')];
   const routeRows = [...form.querySelectorAll('[data-route-row]')];
@@ -74,16 +90,34 @@
     document.getElementById('route-exclusion-no-results').hidden = visibleRoutes > 0;
   }
   function changed() {
-    dirty = true;
-    status.textContent = 'Unsaved changes.';
+    const count = settings.reduce((total, input, i) =>
+      total + ((input.type === 'checkbox' ? input.checked : input.value) !== initial[i] ? 1 : 0), 0);
+    // Use the same submit control in both layouts, including without scripts.
+    if (dirty !== (count > 0)) {
+      dirty = count > 0;
+      bar.hidden = !dirty;
+      save.textContent = dirty ? 'Save' : 'Save scan settings';
+      if (dirty) bar.append(save);
+      else status.before(save);
+    }
+    const changes = count + (count === 1 ? ' change' : ' changes');
+    status.textContent = dirty ? 'Unsaved changes.' : 'Showing saved settings.';
     saveError.textContent = '';
     syncInherited(); filter();
     const current = ++generation;
     clearTimeout(timer);
     if (controller) controller.abort();
-    // Keep Save stationary when a number input blurs during a pointer click.
-    // Replacing a wrapped estimate with one line must not move its hit target.
-    preview.style.minHeight = `${Math.max(preview.getBoundingClientRect().height, parseFloat(preview.style.minHeight) || 0)}px`;
+    if (!dirty) {
+      preview.replaceChildren(...savedImpact.cloneNode(true).childNodes);
+      conflicts.textContent = savedConflicts;
+      connections.textContent = savedConnections;
+      fitBar();
+      return;
+    }
+    summary.textContent = changes + ' · Estimating…';
+    review.textContent = 'Review impact';
+    conflicts.textContent = '';
+    fitBar();
     preview.textContent = 'Updating estimate…';
     timer = setTimeout(async () => {
       controller = new AbortController();
@@ -97,7 +131,6 @@
         const detail = document.createElement('div');
         detail.className = 'small muted';
         detail.textContent = `${data.saved_requests} requests avoided · ${data.window.days} days · ${data.window.label}. Estimates exclude retries and login.`;
-        const connections = document.getElementById('connection-preview');
         if (connections && data.connection_coverage) {
           connections.textContent = `Extra coverage: ${data.connection_coverage.extra_checks} checks; ${data.connection_coverage.deferred_bundles} connection candidates deferred by the budget.`;
         }
@@ -106,9 +139,16 @@
         if (!data.route_count) messages.push('No routes remain in this scan scope. Re-enable places or adjust scanner configuration.');
         if (data.blocked_preferences.length) messages.push(`Preferred destinations paused: ${data.blocked_preferences.join(', ')}.`);
         if (data.blocked_watches) messages.push(`${data.blocked_watches} watch(es) paused.`);
-        document.getElementById('exclusion-conflicts').textContent = messages.join(' ');
+        conflicts.textContent = messages.join(' ');
+        summary.textContent = changes + ' · ' + data.request_units + ' requests';
+        const countPaused = data.blocked_preferences.length + data.blocked_watches;
+        review.textContent = !data.route_count ? 'Review · No routes left' :
+          countPaused ? 'Review · ' + countPaused + (countPaused === 1 ? ' conflict' : ' conflicts') : 'Review impact';
       } catch (error) {
-        if (current === generation && error.name !== 'AbortError') preview.textContent = 'Could not update the estimate. Your choices are still here; try saving or reload.';
+        if (current === generation && error.name !== 'AbortError') {
+          summary.textContent = changes + ' · Estimate unavailable';
+          preview.textContent = 'Could not update the estimate. Your choices are still here. Try saving or reload.';
+        }
       }
     }, 250);
   }
@@ -116,6 +156,8 @@
   routeSearch.addEventListener('input', filter);
   onlyExcluded.addEventListener('change', filter);
   form.addEventListener('change', event => {
+    // The number field already changed on input. Its blur must not move Save.
+    if (event.target.name === 'connection_budget') return;
     if (event.target.name.startsWith('excluded_') || event.target.name.startsWith('connection_') || event.target.name.startsWith('scope_') || event.target.name === 'destination_mode') changed();
   });
   form.addEventListener('input', event => {
@@ -136,6 +178,7 @@
     if (controller) controller.abort();
     const controls = [...form.querySelectorAll('input, select, button')];
     controls.forEach(control => { control.disabled = true; });
+    summary.textContent = 'Saving…';
     status.textContent = 'Saving…'; saveError.textContent = '';
     try {
       const response = await fetch(form.action, {method: 'POST', body, headers: {'Accept': 'application/json'}});
@@ -147,6 +190,8 @@
       saving = false; controls.forEach(control => { control.disabled = false; });
       status.textContent = 'Not saved — your choices are retained on this page.';
       saveError.textContent = error.message;
+      summary.textContent = 'Not saved';
+      review.textContent = 'Review the error';
     }
   });
   syncInherited(); filter();

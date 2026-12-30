@@ -4,13 +4,17 @@ import shutil
 import sqlite3
 import subprocess
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timezone
+from difflib import get_close_matches
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from airport_resolution import archive_name, is_airport_specific
+import flight_eligibility
+from airport_catalog import airport_code, airport_labels
+from short_trips import BOOKING_CLOSES, OBSERVATION_MAX_AGE
 from cache_db import ScanCacheDB
-from scan_scope import normalize_name, load_scope, route_allowed, exclusions_fingerprint
+from scan_scope import (AIRPORT_GROUPS, concrete_route_allowed, endpoint_key, endpoint_matches,
+                        normalize_name, load_scope, route_allowed, exclusions_fingerprint)
 
 
 NOTIFICATION_CHANNEL_ID = "aycf-flight-alerts"
@@ -52,6 +56,9 @@ def _ensure_match_columns(conn: sqlite3.Connection) -> None:
     columns = {row["name"] for row in conn.execute("PRAGMA table_info(flight_watch_matches)").fetchall()}
     if "notification_attempted_at" not in columns:
         conn.execute("ALTER TABLE flight_watch_matches ADD COLUMN notification_attempted_at TEXT")
+    if "valid_until" not in columns:
+        # Unverified historical matches stay available as previous evidence only.
+        conn.execute("ALTER TABLE flight_watch_matches ADD COLUMN valid_until REAL")
     if "notification_error" not in columns:
         conn.execute("ALTER TABLE flight_watch_matches ADD COLUMN notification_error TEXT")
 
@@ -96,37 +103,73 @@ def _now() -> str:
     return datetime.now().astimezone().isoformat(timespec="seconds")
 
 
+class WatchInputError(ValueError):
+    def __init__(self, field, message):
+        self.field = field
+        super().__init__(message)
+
+
+_WATCH_LABELS = airport_labels()
+_WATCH_CHOICES = sorted(set(_WATCH_LABELS.values()) | {name.title() for name in AIRPORT_GROUPS})
+
+
+def watch_airport(value, field):
+    """Canonicalize exact airports without widening an IATA code to a city."""
+    value = str(value or '').strip()
+    if not value:
+        raise WatchInputError(field, 'Choose an airport or enter its three-letter code.')
+    key = normalize_name(value)
+    if key in AIRPORT_GROUPS:
+        return key.title()
+    code = airport_code(value)
+    if code in _WATCH_LABELS:
+        return _WATCH_LABELS[code]
+    lookup = {normalize_name(label): label for label in _WATCH_CHOICES}
+    nearest = get_close_matches(key[:100], lookup, n=1, cutoff=.72)
+    hint = f' Did you mean {lookup[nearest[0]]}?' if nearest else ''
+    raise WatchInputError(field, f'{value[:100]} is not in the Wizz airport list.{hint} Choose an airport to continue.')
+
+
+def _watch_day(value, field):
+    try:
+        return date.fromisoformat(value)
+    except (ValueError, TypeError):
+        raise WatchInputError(field, 'Choose a valid travel date or select Any date.') from None
+
+
 def add_watch(origin: str, destination: str, date_from: str = "", date_to: Optional[str] = None, any_date: bool = False, path: Optional[str] = None) -> int:
-    origin = (origin or "").strip()
-    destination = (destination or "").strip()
-    if not origin or not destination:
-        raise ValueError("Origin and destination are required.")
-    if normalize_name(origin) == normalize_name(destination):
-        raise ValueError("Origin and destination must be different.")
+    origin = watch_airport(origin, 'origin')
+    destination = watch_airport(destination, 'destination')
+    if endpoint_matches(origin, destination) or endpoint_matches(destination, origin):
+        raise WatchInputError('destination', "Origin and destination must be different.")
     if any_date:
         start_text, end_text = ANY_DATE_FROM, ANY_DATE_TO
     else:
-        if not date_from:
-            raise ValueError("Choose a date/date range, or enable Any date.")
-        start = date.fromisoformat(date_from)
-        end = date.fromisoformat(date_to or date_from)
+        start = _watch_day(date_from, 'date_from')
+        end = _watch_day(date_to or date_from, 'date_to')
         if end < start:
-            raise ValueError("End date cannot be before start date.")
+            raise WatchInputError('date_to', "End date cannot be before start date.")
         if start < date.today():
-            raise ValueError("Watch dates cannot be in the past.")
+            raise WatchInputError('date_from', "Watch dates cannot be in the past.")
         if (end - start).days > 62:
-            raise ValueError("A watch date range can be at most 63 days.")
+            raise WatchInputError('date_to', "A watch date range can be at most 63 days.")
         start_text, end_text = start.isoformat(), end.isoformat()
     path = init_watch_db(path)
     try:
         with _connect(path) as conn:
+            # Existing installations may store an alias or an IATA code.
+            for saved in conn.execute("SELECT origin, destination FROM flight_watches WHERE date_from=? AND date_to=?",
+                                      (start_text, end_text)):
+                if (endpoint_key(saved['origin']), endpoint_key(saved['destination'])) == (
+                        endpoint_key(origin), endpoint_key(destination)):
+                    raise WatchInputError('destination', "That watch already exists. Choose another route or date.")
             cur = conn.execute(
                 "INSERT INTO flight_watches(origin,destination,date_from,date_to,any_date,created_at) VALUES(?,?,?,?,?,?)",
                 (origin, destination, start_text, end_text, 1 if any_date else 0, _now()),
             )
             return int(cur.lastrowid)
     except sqlite3.IntegrityError as exc:
-        raise ValueError("That route watch already exists for the same date mode.") from exc
+        raise WatchInputError('destination', "That route watch already exists for the same date mode.") from exc
 
 
 def list_watches(path: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -134,13 +177,14 @@ def list_watches(path: Optional[str] = None) -> List[Dict[str, Any]]:
     with _connect(path) as conn:
         rows = conn.execute("""
           SELECT w.*,
-                 COALESCE(SUM(CASE WHEN m.available=1 THEN 1 ELSE 0 END),0) active_matches,
-                 MAX(CASE WHEN m.available=1 THEN m.flight_date END) latest_match_date,
-                 COALESCE(SUM(CASE WHEN m.available=1 AND m.notified_at IS NULL THEN 1 ELSE 0 END),0) pending_notifications
+                 COUNT(CASE WHEN m.valid_until >= :now THEN 1 END) active_matches,
+                 MAX(CASE WHEN m.valid_until >= :now THEN m.flight_date END) latest_match_date,
+                 COUNT(CASE WHEN m.valid_until >= :now AND m.notified_at IS NULL THEN 1 END) pending_notifications,
+                 COUNT(CASE WHEN m.valid_until IS NULL OR m.valid_until < :now THEN m.id END) previous_matches
           FROM flight_watches w
-          LEFT JOIN flight_watch_matches m ON m.watch_id=w.id
-          GROUP BY w.id ORDER BY w.enabled DESC,w.created_at DESC
-        """).fetchall()
+          LEFT JOIN flight_watch_matches m ON m.watch_id=w.id AND m.available=1
+          GROUP BY w.id ORDER BY w.enabled DESC,active_matches DESC,w.created_at DESC
+        """, {'now': flight_eligibility.now_utc().timestamp()}).fetchall()
         return [dict(r) for r in rows]
 
 
@@ -150,8 +194,9 @@ def recent_matches(path: Optional[str] = None, limit: int = 50) -> List[Dict[str
         rows = conn.execute("""
           SELECT m.*,w.origin,w.destination,w.any_date FROM flight_watch_matches m
           JOIN flight_watches w ON w.id=m.watch_id
-          WHERE m.available=1 ORDER BY m.last_seen_at DESC,m.id DESC LIMIT ?
-        """, (max(1,min(int(limit),250)),)).fetchall()
+          WHERE m.available=1 AND w.enabled=1 AND m.valid_until >= ?
+          ORDER BY m.last_seen_at DESC,m.id DESC LIMIT ?
+        """, (flight_eligibility.now_utc().timestamp(), max(1,min(int(limit),250)))).fetchall()
         return [dict(r) for r in rows]
 
 
@@ -167,41 +212,44 @@ def delete_watch(watch_id: int, path: Optional[str] = None) -> bool:
         return conn.execute("DELETE FROM flight_watches WHERE id=?", (watch_id,)).rowcount > 0
 
 
-def _scope_airports(run: Dict[str, Any]) -> Set[str]:
-    try:
-        scope = json.loads(str(run.get("scope_json") or "{}"))
-    except (TypeError, ValueError, json.JSONDecodeError):
-        return set()
-    return {normalize_name(value) for value in scope.get("origins") or [] if str(value).strip()}
+def _route_candidate(actual, requested):
+    """A city-level check can contain several exact airport observations."""
+    return (endpoint_key(actual) == endpoint_key(requested)
+            or (normalize_name(actual) in AIRPORT_GROUPS and endpoint_matches(requested, actual))
+            or (normalize_name(requested) in AIRPORT_GROUPS and endpoint_matches(actual, requested)))
 
 
-def _resolve_route_pair(db: ScanCacheDB, run: Dict[str, Any], requested_origin: str, requested_destination: str) -> Tuple[str, str]:
-    run_id = str(run["run_id"])
-    logical_key = (normalize_name(archive_name(requested_origin)), normalize_name(archive_name(requested_destination)))
-    with db.connect() as conn:
-        pairs = conn.execute(
-            "SELECT DISTINCT origin,destination FROM route_checks WHERE pdf_run_id=?",
-            (run_id,),
-        ).fetchall()
-    pair_map = {(normalize_name(row["origin"]), normalize_name(row["destination"])): (row["origin"], row["destination"]) for row in pairs}
-    resolved = pair_map.get(logical_key)
-    if not resolved:
-        raise WatchRouteNotCovered(f"{requested_origin} → {requested_destination} was not checked in the latest completed scan.")
-
-    selected_airports = _scope_airports(run)
-    for requested in (requested_origin, requested_destination):
-        if is_airport_specific(requested) and normalize_name(requested) not in selected_airports:
-            raise WatchRouteNotCovered(f"{requested} was not included in the latest completed scan scope.")
-    return resolved
+def _physical_match(actual, requested):
+    if normalize_name(actual) in AIRPORT_GROUPS:
+        return False
+    return airport_code(actual) in _WATCH_LABELS and endpoint_matches(actual, requested)
 
 
-def available_dates_for_watch(db: ScanCacheDB, watch: Dict[str, Any]) -> Set[date]:
+def _scope_proves_check(row, requested, scope):
+    """Prove a checked zero without inferring an airport from its sibling."""
+    if row['request_pairs_json']:
+        try:
+            pairs = json.loads(row['request_pairs_json'])
+            return any(_physical_match(a, requested[0]) and _physical_match(b, requested[1])
+                       for a, b in pairs)
+        except (TypeError, ValueError):
+            return False
+    for actual, wanted in zip((row['origin'], row['destination']), requested):
+        if normalize_name(actual) in AIRPORT_GROUPS and normalize_name(wanted) not in AIRPORT_GROUPS:
+            if not any(endpoint_key(name) == endpoint_key(wanted) for name in scope.get('origins') or []):
+                return False
+    return True
+
+
+def _watch_evidence(db, watch):
+    """Group only verified physical flights by date and track coverage separately."""
     scope = load_scope()
-    from airport_catalog import is_current_wizz_airport
-    for requested in (str(watch['origin']), str(watch['destination'])):
-        if not is_current_wizz_airport(requested):
-            raise WatchRouteNotCovered(f"{requested} is not in the current Wizz airport catalog; this watch is not covered.")
-    if not route_allowed(str(watch["origin"]), str(watch["destination"]), scope):
+    try:
+        requested = (watch_airport(watch['origin'], 'origin'),
+                     watch_airport(watch['destination'], 'destination'))
+    except WatchInputError as exc:
+        raise WatchRouteNotCovered(str(exc)) from exc
+    if not route_allowed(*requested, scope):
         raise WatchRouteNotCovered("Paused by scan exclusions. Re-enable the country, airport or route to resume this watch.")
     run = db.latest_completed_pdf_run()
     if not run:
@@ -213,32 +261,69 @@ def available_dates_for_watch(db: ScanCacheDB, watch: Dict[str, Any]) -> Set[dat
         previous_scope = {}
     if not isinstance(previous_scope, dict):
         previous_scope = {}
-    # A city-wide old result may contain only flights from a newly excluded
-    # airport. Do not notify from it while the new scope is waiting for a scan.
     if exclusions_fingerprint(scope) != exclusions_fingerprint(previous_scope):
-        raise WatchRouteNotCovered("Scan exclusions changed; waiting for a completed scan with the current settings.")
-    requested_origin = str(watch["origin"])
-    requested_destination = str(watch["destination"])
-    origin, destination = _resolve_route_pair(db, run, requested_origin, requested_destination)
-    params: List[Any] = [run_id, origin, destination]
-    exact_airport = is_airport_specific(requested_origin) or is_airport_specific(requested_destination)
-    if exact_airport:
-        sql = "SELECT DISTINCT travel_date FROM route_flights WHERE pdf_run_id=? AND origin=? AND destination=?"
-        if is_airport_specific(requested_origin):
-            sql += " AND COALESCE(NULLIF(physical_origin,''),origin)=?"
-            params.append(requested_origin)
-        if is_airport_specific(requested_destination):
-            sql += " AND COALESCE(NULLIF(physical_destination,''),destination)=?"
-            params.append(requested_destination)
-    else:
-        sql = "SELECT travel_date FROM route_checks WHERE pdf_run_id=? AND origin=? AND destination=? AND flight_count>0"
-    if not bool(watch.get("any_date")):
-        sql += " AND travel_date BETWEEN ? AND ?"
-        params.extend([str(watch["date_from"]), str(watch["date_to"])])
-    sql += " ORDER BY travel_date"
+        raise WatchRouteNotCovered("Scan exclusions changed, waiting for a completed scan with the current settings.")
+    latest = db.latest_pdf_run()
+    if latest and latest['run_id'] != run_id:
+        raise WatchRouteNotCovered("A newer scan is still in progress.")
+
+    start = str(run.get('departure_start') or ANY_DATE_FROM)[:10]
+    end = str(run.get('departure_end') or ANY_DATE_TO)[:10]
+    if not watch.get('any_date'):
+        start = max(start, watch['date_from'])
+        end = min(end, watch['date_to'])
+    if start > end:
+        raise WatchRouteNotCovered('The selected dates are outside this scan.')
     with db.connect() as conn:
-        rows = conn.execute(sql, params).fetchall()
-    return {date.fromisoformat(row["travel_date"]) for row in rows}
+        pairs = conn.execute('SELECT DISTINCT origin,destination FROM route_checks WHERE pdf_run_id=?',
+                             (run_id,)).fetchall()
+        rows = []
+        for origin, destination in pairs:
+            if not (_route_candidate(origin, requested[0]) and _route_candidate(destination, requested[1])):
+                continue
+            rows.extend(conn.execute("""
+                SELECT c.origin,c.destination,c.travel_date,c.complete AS check_complete,
+                       c.request_pairs_json,c.flight_count,f.physical_origin,f.physical_destination,
+                       f.flight_code,f.departure,f.arrival,f.departure_text,f.arrival_text,f.fetched_at
+                FROM route_checks c LEFT JOIN route_flights f
+                  USING(pdf_run_id,origin,destination,travel_date)
+                WHERE c.pdf_run_id=? AND c.origin=? AND c.destination=? AND c.travel_date BETWEEN ? AND ?
+            """, (run_id, origin, destination, start, end)))
+    now = flight_eligibility.now_utc()
+    checked, pending, active = set(), set(), {}
+    for row in rows:
+        day = date.fromisoformat(row['travel_date'])
+        if not row['check_complete']:
+            pending.add(day)
+            continue
+        if _scope_proves_check(row, requested, previous_scope):
+            checked.add(day)
+        if not str(row['flight_code'] or '').strip():
+            if row['flight_count']:
+                pending.add(day)  # A nonzero aggregate without flight clocks is insufficient.
+            continue
+        origin = row['physical_origin'] or row['origin']
+        destination = row['physical_destination'] or row['destination']
+        if not (_physical_match(origin, requested[0]) and _physical_match(destination, requested[1])
+                and concrete_route_allowed(origin, destination, scope)):
+            continue
+        checked.add(day)
+        leg = flight_eligibility.assess_flight(dict(row), now)
+        if leg is None:
+            continue
+        if not leg['local'] or leg['freshness'] != 'recent' or leg['window'] != 'open':
+            pending.add(day)
+            continue
+        expires = min(leg['dep'].astimezone(timezone.utc) - BOOKING_CLOSES,
+                      datetime.fromisoformat(leg['checked_utc']) + OBSERVATION_MAX_AGE)
+        active[day] = max(active.get(day, 0), expires.timestamp())
+    if not checked:
+        raise WatchRouteNotCovered(f'{requested[0]} → {requested[1]} has no verified check for these dates.')
+    return active, checked - pending
+
+
+def available_dates_for_watch(db: ScanCacheDB, watch: Dict[str, Any]) -> Set[date]:
+    return set(_watch_evidence(db, watch)[0])
 
 
 def notification_status() -> Dict[str, Any]:
@@ -324,7 +409,7 @@ def _watch_notification_id(watch_id: int, flight_date: date) -> str:
 
 
 def send_termux_notification(origin: str, destination: str, flight_date: date, watch_id: int) -> Tuple[bool, str]:
-    return _run_notification("AYCF flight available", f"{origin} → {destination} · {flight_date.strftime('%a %d %b %Y')}", _watch_notification_id(watch_id, flight_date))
+    return _run_notification("AYCF flight seen", f"{origin} → {destination} · {flight_date.strftime('%a %d %b %Y')} · Confirm in Wizz", _watch_notification_id(watch_id, flight_date))
 
 
 def send_route_dates_notification(origin: str, destination: str, dates: List[date], watch_id: int) -> Tuple[bool, str]:
@@ -332,91 +417,90 @@ def send_route_dates_notification(origin: str, destination: str, dates: List[dat
     preview = ", ".join(labels[:4])
     if len(labels) > 4:
         preview += f" +{len(labels)-4} more"
-    return _run_notification("AYCF route available", f"{origin} → {destination} · {preview}", str(180000 + int(watch_id) % 8000))
+    return _run_notification("AYCF route seen", f"{origin} → {destination} · {preview} · Confirm in Wizz", str(180000 + int(watch_id) % 8000))
 
 
 def send_test_notification() -> Tuple[bool, str]:
     return _run_notification("AYCF notifications ready", "Test alert from your AYCF flight watcher.", "990001")
 
 
+def _record_watch(conn, watch, available, checked, notify, summary):
+    """Keep history through missing coverage and retry only still-usable dates."""
+    watch_id = watch['id']
+    now = _now()
+    # Serialize the deduplication decision across automatic and manual checks.
+    conn.execute("BEGIN IMMEDIATE")
+    if not conn.execute("SELECT 1 FROM flight_watches WHERE id=? AND enabled=1", (watch_id,)).fetchone():
+        return
+    existing = {date.fromisoformat(row['flight_date']): dict(row) for row in conn.execute(
+        "SELECT * FROM flight_watch_matches WHERE watch_id=?", (watch_id,))}
+    alerts = []
+    for day, prior in existing.items():
+        if day not in available and prior['available']:
+            # A missing, stale or partial check is not proof a seat disappeared.
+            conn.execute("UPDATE flight_watch_matches SET available=?,valid_until=NULL WHERE id=?",
+                         (int(day not in checked), prior['id']))
+    for day, until in sorted(available.items()):
+        prior = existing.get(day)
+        newly = prior is None or not prior['available']
+        conn.execute("""
+            INSERT INTO flight_watch_matches(watch_id,flight_date,first_seen_at,last_seen_at,available,valid_until)
+            VALUES(?,?,?,?,1,?)
+            ON CONFLICT(watch_id,flight_date) DO UPDATE SET
+              last_seen_at=excluded.last_seen_at,valid_until=excluded.valid_until,available=1,
+              notified_at=CASE WHEN available=1 THEN notified_at END,
+              notification_error=CASE WHEN available=1 THEN notification_error END
+        """, (watch_id, day.isoformat(), now, now, until))
+        if newly:
+            summary["new_matches"] += 1
+        if notify and (newly or not prior['notified_at']):
+            alerts.append(day)
+
+    groups = [alerts] if watch['any_date'] else [[d] for d in alerts]
+    for group in groups:
+        cutoff = flight_eligibility.now_utc().timestamp()
+        days = [d for d in group if available[d] >= cutoff]
+        if not days:
+            continue
+        if watch['any_date']:
+            sent, detail = send_route_dates_notification(watch['origin'], watch['destination'], days, watch_id)
+        else:
+            sent, detail = send_termux_notification(watch['origin'], watch['destination'], days[0], watch_id)
+        summary["notifications" if sent else "notification_failures"] += 1
+        conn.executemany("""UPDATE flight_watch_matches SET notified_at=?,notification_attempted_at=?,
+                            notification_error=? WHERE watch_id=? AND flight_date=?""",
+                         [(now if sent else None, now, None if sent else detail[:500], watch_id, d.isoformat())
+                          for d in days])
+    message = None if available or checked else "Waiting for a recent check inside the booking window."
+    conn.execute("UPDATE flight_watches SET last_checked_at=?,last_error=? WHERE id=?", (now, message, watch_id))
+
+
 def check_watches(scan_db: Optional[ScanCacheDB] = None, notify: bool = True, path: Optional[str] = None) -> Dict[str, Any]:
     scan_db = scan_db or ScanCacheDB()
     path = init_watch_db(path)
-    summary = {"checked":0,"new_matches":0,"notifications":0,"notification_failures":0,"uncovered":0,"errors":0}
-    now = _now()
+    summary = dict(checked=0, new_matches=0, notifications=0, notification_failures=0, uncovered=0, errors=0)
     with _connect(path) as conn:
-        watches = [dict(r) for r in conn.execute("SELECT * FROM flight_watches WHERE enabled=1 ORDER BY id").fetchall()]
+        watches = [dict(r) for r in conn.execute("SELECT * FROM flight_watches WHERE enabled=1 ORDER BY id")]
     for watch in watches:
         summary["checked"] += 1
         try:
-            available = available_dates_for_watch(scan_db,watch)
-            available_iso = {d.isoformat() for d in available}
-            pending_group: List[date] = []
+            available, checked = _watch_evidence(scan_db, watch)
             with _connect(path) as conn:
-                existing = {r["flight_date"]:dict(r) for r in conn.execute("SELECT * FROM flight_watch_matches WHERE watch_id=?",(watch["id"],)).fetchall()}
-                for d in sorted(available):
-                    key=d.isoformat(); prior=existing.get(key); newly=prior is None or not bool(prior["available"])
-                    if prior is None:
-                        conn.execute("INSERT INTO flight_watch_matches(watch_id,flight_date,first_seen_at,last_seen_at,available) VALUES(?,?,?,?,1)",(watch["id"],key,now,now))
-                    else:
-                        conn.execute("UPDATE flight_watch_matches SET last_seen_at=?,available=1 WHERE id=?",(now,prior["id"]))
-                    if newly:
-                        summary["new_matches"] += 1
-                    should_notify = notify and (newly or prior is None or not prior.get("notified_at"))
-                    if should_notify and bool(watch.get("any_date")):
-                        pending_group.append(d)
-                    elif should_notify:
-                        sent, detail = send_termux_notification(watch["origin"],watch["destination"],d,int(watch["id"]))
-                        if sent:
-                            summary["notifications"] += 1
-                            conn.execute("UPDATE flight_watch_matches SET notified_at=?,notification_attempted_at=?,notification_error=NULL WHERE watch_id=? AND flight_date=?",(now,now,watch["id"],key))
-                        else:
-                            summary["notification_failures"] += 1
-                            conn.execute("UPDATE flight_watch_matches SET notification_attempted_at=?,notification_error=? WHERE watch_id=? AND flight_date=?",(now,detail[:500],watch["id"],key))
-                if pending_group:
-                    sent, detail = send_route_dates_notification(watch["origin"], watch["destination"], pending_group, int(watch["id"]))
-                    keys=[d.isoformat() for d in pending_group]
-                    placeholders=",".join("?" for _ in keys)
-                    if sent:
-                        summary["notifications"] += 1
-                        conn.execute(f"UPDATE flight_watch_matches SET notified_at=?,notification_attempted_at=?,notification_error=NULL WHERE watch_id=? AND flight_date IN ({placeholders})", [now,now,watch["id"],*keys])
-                    else:
-                        summary["notification_failures"] += 1
-                        conn.execute(f"UPDATE flight_watch_matches SET notification_attempted_at=?,notification_error=? WHERE watch_id=? AND flight_date IN ({placeholders})", [now,detail[:500],watch["id"],*keys])
-                for key,prior in existing.items():
-                    if bool(prior["available"]) and key not in available_iso:
-                        conn.execute("UPDATE flight_watch_matches SET available=0,last_seen_at=? WHERE id=?",(now,prior["id"]))
-                conn.execute("UPDATE flight_watches SET last_checked_at=?,last_error=NULL WHERE id=?",(now,watch["id"]))
+                _record_watch(conn, watch, available, checked, notify, summary)
+            continue
         except WatchRouteNotCovered as exc:
             summary["uncovered"] += 1
-            with _connect(path) as conn:
-                conn.execute(
-                    "UPDATE flight_watches SET last_checked_at=?,last_error=? WHERE id=?",
-                    (now, f"Not covered by latest scan: {exc}"[:500], watch["id"]),
-                )
+            message = f"Not covered by latest scan: {exc}"
         except Exception as exc:
             summary["errors"] += 1
-            with _connect(path) as conn:
-                conn.execute("UPDATE flight_watches SET last_checked_at=?,last_error=? WHERE id=?",(now,f"{type(exc).__name__}: {exc}"[:500],watch["id"]))
+            message = f"{type(exc).__name__}: {exc}"
+        with _connect(path) as conn:
+            conn.execute("UPDATE flight_watch_matches SET valid_until=NULL WHERE watch_id=?", (watch['id'],))
+            conn.execute("UPDATE flight_watches SET last_checked_at=?,last_error=? WHERE id=?",
+                         (_now(), message[:500], watch["id"]))
     return summary
 
 
 def watch_city_options(scan_db: Optional[ScanCacheDB] = None) -> List[str]:
-    scan_db = scan_db or ScanCacheDB()
-    run = scan_db.latest_completed_pdf_run() or scan_db.latest_pdf_run()
-    if not run:
-        return []
-    with scan_db.connect() as conn:
-        rows = conn.execute("SELECT origin,destination FROM route_checks WHERE pdf_run_id=?",(run["run_id"],)).fetchall()
-        physical = conn.execute(
-            "SELECT physical_origin,physical_destination FROM route_flights WHERE pdf_run_id=?",
-            (run["run_id"],),
-        ).fetchall()
-    options = {x for row in rows for x in (row["origin"], row["destination"]) if x}
-    options.update(x for row in physical for x in (row["physical_origin"], row["physical_destination"]) if x)
-    try:
-        scope = json.loads(str(run.get("scope_json") or "{}"))
-        options.update(str(value) for value in scope.get("origins") or [] if str(value).strip())
-    except (TypeError, ValueError, json.JSONDecodeError):
-        pass
-    return sorted(options)
+    """Offer valid airports even when the next scan has yet to cover the route."""
+    return list(_WATCH_CHOICES)

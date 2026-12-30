@@ -1,9 +1,11 @@
 {% extends "base.html" %}
 {% block title %}Route results · AYCF{% endblock %}
-{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='results.css', v='20261230') }}">{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='results.css', v='20261230-pair') }}">{% endblock %}
 {% block body_class %}route-results{% endblock %}
 {% block content %}
 {% set high_value_names = ['Amman','Aqaba','Kutaisi','Tbilisi','Baku','Yerevan','Alexandria','Cairo','Giza Sphinx','Sphinx','Hurghada','Sharm El Sheikh','Sharm El-Sheikh'] %}
+{% set ranges = date_ranges|default({}) %}
+{% set pairable = return_requested and outbound and returns and trip_snapshot is defined %}
 {% set edit_url = edit_search_url|default(url_for('index')) %}
 {% macro short_date(stamp) -%}
   {% set day = stamp|string %}
@@ -25,6 +27,14 @@
     {{ (destination.split(' + ')|length ~ ' destinations') if destination and ' + ' in destination and destination|length > 32 else destination or 'Anywhere' }}</h1>
   <p>{{ days }} day{{ 's' if days != 1 }} from {{ short_date(start_date) }}{% if return_requested %} · Return from {{ short_date(return_start_date) }}{% endif %}</p>
   <p class="muted">Saved scan · Check each flight in Wizz before booking.</p>
+  {% if cutoff %}<p>Return after arrival · Earliest departure {{ cutoff.strftime('%d %b %H:%M %z') }}</p>{% endif %}
+  {% for direction, info in ranges.items() if info.covered < info.requested %}
+  <p class="result-notice"><strong>{{ direction|capitalize }} · {{ info.covered }} of {{ info.requested }} days covered</strong> by the scan window.
+    {% if not info.covered %}{{ short_date(info.start) }} is outside this scan.{% endif %} Departures through {{ short_date(info.last) }}.
+    {% if info.alternative %}<a href="{{ info.alternative }}">Try {{ short_date(info.alternative_day) }}</a>{% endif %}
+    {% if info.watch %} · <a href="{{ info.watch }}">Watch {{ direction }}</a>{% endif %}
+  </p>
+  {% endfor %}
   {% if cache_misses %}
     <p class="result-notice">{{ cache_misses }} missing check{{ 's' if cache_misses != 1 }}. Availability is unknown. <a href="{{ url_for('index', _anchor='scan-overview') }}">Review scan</a></p>
   {% endif %}
@@ -116,7 +126,7 @@
 {% set shortest = connections|map(attribute='minutes')|min if connections else 0 %}
 {% set risky = connections and shortest < 150 %}
 {% set limit = r.daily_segment_limit_reached or (r.legs|length == 3 and depart[:10] == (snapshot.legs[-1].departure_iso if local_times else last.departure)[:10]) %}
-<article class="surface-flat itinerary-card"
+<article class="surface-flat itinerary-card" data-start-code="{{ code(first.origin) }}" data-end-code="{{ code(last.destination) }}"
          data-direction="{{ direction }}" data-origin="{{ last.destination if direction == 'return' else first.origin }}"
          data-hubs="|{{ r.hubs|join('|') }}|" data-route="{{ 'direct' if direct else r.stop_count }}" data-stops="{{ r.stop_count }}"
          data-safety="{{ 'direct' if direct else ('risky' if risky else 'recommended') }}"
@@ -148,8 +158,14 @@
     <p class="result-notice">Local times leave less than your minimum transfer. Recheck the connection before booking.</p>
   {% endif %}
   {% if limit %}<p class="result-notice">AYCF daily limit reached. All 3 segments fall on the same day.</p>{% endif %}
+  {% for leg in r.legs if leg.status %}
+    <p class="small {{ 'muted' if leg.status == 'Available when checked' else 'result-notice' }}">
+      {% if not direct %}{{ leg.flight_code or leg.origin }} · {% endif %}{{ leg.status }}{% if leg.opens_at %} · Opens {{ leg.opens_at }}{% endif %}
+      {% if leg.checked_utc %} · Checked {{ short_date(leg.checked_utc) }} {{ leg.checked_utc[11:16] }} UTC{% else %} · Check time unknown{% endif %}
+    </p>
+  {% endfor %}
   <details class="result-legs">
-    <summary>Flight details{% if direct and first.flight_code %} · {{ first.flight_code }}{% endif %}</summary>
+    <summary aria-label="Flight details · {{ first.origin }} to {{ last.destination }} · {{ short_date(depart) }} {{ depart[11:16] }} · {{ r.legs|map(attribute='flight_code')|join(', ') }}">Flight details{% if direct and first.flight_code %} · {{ first.flight_code }}{% endif %}</summary>
     <p class="muted">{{ 'Airport local times' if local_times else 'Times from the scan. Confirm local times in Wizz.' }}{% if high_value %} · High value{% endif %}</p>
     {% for leg in r.legs %}
       {% set shown = snapshot.legs[loop.index0] if local_times else leg %}
@@ -167,6 +183,13 @@
     {% endfor %}
     {% if r.daily_segment_peak %}<p>{{ r.daily_segment_peak }}/3 daily segments</p>{% endif %}
   </details>
+  {% if pairable %}
+    {% if not local_times or not code(first.origin) or not code(last.destination) %}
+      <p class="small">Confirm exact times and airports in Wizz before pairing flights.</p>
+    {% elif direction == 'outbound' %}
+      <button type="button" class="btn btn-primary btn-sm" data-choose-outbound hidden>Choose outbound</button>
+    {% endif %}
+  {% endif %}
   {% if snapshot %}{% include '_save_trip.html' %}{% endif %}
 </article>
 {% endmacro %}
@@ -179,16 +202,36 @@
       {% if return_requested and outbound_section %}<a href="#return-section">Return flights · <span id="return-jump-count">{{ returns|length }}</span> ↓</a>
       {% elif not outbound_section %}<a href="#outbound-section">Outbound flights ↑</a>{% endif %}
     </div>
+    {% if return_requested %}
+      {% if outbound_section and pairable %}
+        <p class="small muted mb-2">Browse separately or choose an outbound to match returns.</p>
+      {% elif not outbound_section %}
+        <div id="pairing" data-stay-hours="{{ pair_min_hours|default(2) }}" class="surface-inset p-2 mb-2" tabindex="-1" hidden>
+          <p id="pair-summary" role="status"></p>
+          <button type="button" id="clear-outbound" class="btn btn-outline-light btn-sm">Clear outbound</button>
+        </div>
+        <p class="small muted mb-2" id="independent-returns">Separate return options may leave before you arrive.</p>
+      {% endif %}
+    {% endif %}
     <div id="{{ direction }}-results" class="route-list">
       {% for row in routes %}{{ result_card(row, direction) }}{% endfor %}
       {% if routes %}
         <div class="surface-flat result-empty d-none filtered-empty">
-          No {{ direction }} routes match. <a href="#result-tools">Adjust filters ↑</a>
+          <span data-empty>No {{ direction }} routes match.</span> <a href="#result-tools">Adjust filters ↑</a>
         </div>
       {% else %}
         <div class="surface-flat result-empty">
-          <h3>No {{ direction }} match</h3>
-          <p>Try another airport or a wider date range. <a href="{{ edit_url }}">Edit search</a></p>
+          {% set info = ranges.get(direction) %}
+          {% if info and not info.covered %}
+            <h3>{{ direction|capitalize }} outside this scan</h3><p>Check again when the scan includes {{ short_date(info.start) }}.</p>
+          {% elif info and info.unknown %}
+            <h3>{{ direction|capitalize }} availability unknown</h3><p>Some routes or dates have no completed check. <a href="{{ url_for('index', _anchor='scan-overview') }}">Review scan</a></p>
+          {% elif info and info.empty %}
+            <h3>No seats found in the completed checks</h3><p>Try nearby dates within the scan.</p>
+          {% else %}
+            <h3>No {{ direction }} match</h3><p>No eligible flights fit this search in the dates checked.</p>
+          {% endif %}
+          <a href="{{ edit_url }}">Edit search</a>
         </div>
       {% endif %}
     </div>
@@ -240,6 +283,72 @@
   };
   const defaults = new Map([[route,'all'], [safety,'all'], [duration,'0'], [layover,'2880'], [hub,'all'], [value,'all']]);
   let order = '';
+  let selected = null;
+  const pairing = field('pairing');
+  const stayHours = Number(pairing?.dataset.stayHours);
+  const snapshotOf = node => {
+    const value = node.querySelector('input[name=snapshot]')?.value;
+    return value ? JSON.parse(value) : null;
+  };
+  function compatible(card) {
+    if (!selected || card.row.direction !== 'return') return true;
+    const back = card.snapshot?.legs;
+    const out = selected.snapshot.legs;
+    if (!back?.length || !back.every(leg => leg.departure_iso && leg.arrival_iso)
+        || selected.row.endCode !== card.row.startCode || selected.row.startCode !== card.row.endCode
+        || !card.row.startCode || !card.row.endCode) return false;
+    const stay = Date.parse(back[0].departure_iso) - Date.parse(out.at(-1).arrival_iso);
+    if (!(stay >= stayHours * 3600000)) return false;
+    const counts = new Map();
+    for (const leg of [...out, ...back]) {
+      const day = leg.departure_iso.slice(0,10);
+      counts.set(day, (counts.get(day) || 0) + 1);
+      if (counts.get(day) > 3) return false;
+    }
+    return true;
+  }
+  function choose(card) {
+    const previous = selected;
+    selected = card;
+    for (const item of cards) {
+      item.choose?.setAttribute('aria-pressed', String(item === card));
+      if (item.row.direction !== 'return') continue;
+      const form = item.node.querySelector('form');
+      if (!form) continue;
+      form.querySelector('[name=paired_outbound]')?.remove();
+      const pair = card && compatible(item);
+      if (pair) {
+        const extra = document.createElement('input');
+        extra.type = 'hidden';
+        extra.name = 'paired_outbound';
+        extra.value = JSON.stringify(card.snapshot);
+        form.append(extra);
+      }
+      form.querySelector('button').textContent = pair ? 'Save round trip' : 'Save trip';
+      form.parentElement.querySelector('[data-save-status]').textContent = '';
+    }
+    pairing.hidden = !card;
+    field('independent-returns').hidden = Boolean(card);
+    apply();
+    if (card) {
+      const last = card.snapshot.legs.at(-1);
+      field('pair-summary').textContent = 'Arrive at ' + last.destination + ' · ' + last.arrival +
+        '. Same airports, at least ' + stayHours + 'h at destination, up to 3 flights per day.';
+      pairing.focus();
+      pairing.scrollIntoView({block:'start'});
+    } else previous?.choose.focus();
+  }
+  if (pairing) {
+    for (const item of cards) {
+      item.snapshot = snapshotOf(item.node);
+      item.choose = item.node.querySelector('[data-choose-outbound]');
+      if (!item.choose) continue;
+      item.choose.hidden = false;
+      item.choose.setAttribute('aria-pressed', 'false');
+      item.choose.addEventListener('click', () => choose(item));
+    }
+    field('clear-outbound').addEventListener('click', () => choose(null));
+  }
   function apply() {
     const words = fold(search?.value || '').trim().split(/\s+/).filter(Boolean);
     const needsSort = order !== sort.value;
@@ -259,8 +368,9 @@
         }
       }
       let shown = 0;
-      for (const {node, row, words: text} of items) {
-        const visible = (route.value === 'all' || row.route === route.value) &&
+      for (const item of items) {
+        const {node, row, words: text} = item;
+        const visible = compatible(item) && (route.value === 'all' || row.route === route.value) &&
           (safety.value === 'all' || row.safety === safety.value || (safety.value === 'recommended' && row.safety === 'direct')) &&
           (!+duration.value || (+row.duration > 0 && +row.duration <= +duration.value)) &&
           (!+layover.value || +row.maxLayover <= +layover.value) &&
@@ -275,6 +385,11 @@
       total += shown;
       count.textContent = shown;
       if (count.id === 'return-visible') field('return-jump-count').textContent = shown;
+      if (pairing && count.id === 'return-visible' && items.length) {
+        host.querySelector('[data-empty]').textContent = selected && !items.some(compatible)
+          ? 'No compatible returns among the loaded flights. Clear the outbound or change your dates.'
+          : 'No return routes match.';
+      }
       host.querySelector('.filtered-empty')?.classList.toggle('d-none', shown !== 0);
     }
     if (toggle) {

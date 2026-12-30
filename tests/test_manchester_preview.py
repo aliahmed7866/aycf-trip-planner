@@ -7,7 +7,7 @@ from flask import Flask, render_template
 
 from feeder_blueprint import create_feeder_blueprint
 from feeder_store import FeederStore
-from manchester_preview import cached_preview
+from manchester_preview import cached_preview, flight_id
 from navigation import navigation_context
 from short_trips import UK_ZONE
 
@@ -32,7 +32,8 @@ def test_preview_uses_uk_dates_current_price_and_full_four_day_window(tmp_path):
         ]:
             store._put_offer(db, item)
     assert cached_preview(store, run, now=now) == dict(
-        hub='BUD', price='42.00', time='Mon 13 Jul · 00:15', over_budget=True)
+        hub='BUD', price='42.00', time='Mon 13 Jul · 00:15', over_budget=True,
+        flight=flight_id(quote(now, now + timedelta(days=3), '42.00')), day='2026-07-13', destination=None)
     assert cached_preview(store, run, now=now + timedelta(hours=7)) is None
     assert cached_preview(store, dict(run, departure_end='2026-07-09'), now=now) is None
 

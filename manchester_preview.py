@@ -1,11 +1,25 @@
 """A cash fare for the home shortcut, without running the connection search."""
 from datetime import datetime, timezone
 from decimal import Decimal
+import hashlib
 import json
 import sqlite3
 
 from feeder_trips import current_fares, manchester_days
 from short_trips import UK_ZONE
+
+
+def flight_id(item):
+    """A price-independent identity for the exact cash flight, including both instants."""
+    key = [item[k] for k in ('destination', 'airline', 'flight_number', 'departure', 'arrival')]
+    return hashlib.sha256(json.dumps(key).encode()).hexdigest()[:24]
+
+
+def preview_offer(offer, destination=None):
+    local = datetime.fromisoformat(offer['departure']).astimezone(UK_ZONE)
+    return {'hub': offer['destination'], 'price': offer['price_gbp'],
+            'time': local.strftime('%a %d %b · %H:%M'), 'over_budget': Decimal(offer['price_gbp']) >= 40,
+            'day': local.date().isoformat(), 'flight': flight_id(offer), 'destination': destination}
 
 
 def cached_preview(store, run, *, now=None):
@@ -29,6 +43,4 @@ def cached_preview(store, run, *, now=None):
     if not fares:
         return None
     offer = min(fares, key=lambda row: (Decimal(row['price_gbp']), row['departure'], row['destination']))
-    local = datetime.fromisoformat(offer['departure']).astimezone(UK_ZONE)
-    return {'hub': offer['destination'], 'price': offer['price_gbp'],
-            'time': local.strftime('%a %d %b · %H:%M'), 'over_budget': Decimal(offer['price_gbp']) >= 40}
+    return preview_offer(offer)

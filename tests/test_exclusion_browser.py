@@ -264,3 +264,122 @@ def test_hub_launcher_search_navigation_and_no_embedded_places(tmp_path, monkeyp
             browser.close()
     finally:
         server.shutdown();thread.join(timeout=5)
+
+
+def test_pending_bar_tracks_reverted_changes_and_saves_without_scrolling(settings_server):
+    with playwright.sync_playwright() as runtime:
+        browser = runtime.chromium.launch()
+        page = browser.new_page(viewport={"width": 390, "height": 844})
+        page.goto(settings_server)
+        bar = page.locator("#scan-changes")
+        liverpool = page.locator('[name="scope_origins"][value="Liverpool"]')
+        playwright.expect(bar).to_be_hidden()
+        liverpool.uncheck()
+        playwright.expect(bar).to_contain_text("1 change")
+        playwright.expect(bar).to_contain_text("requests")
+        playwright.expect(bar).to_contain_text("conflict")
+        liverpool.check()
+        playwright.expect(bar).to_be_hidden()
+        liverpool.uncheck()
+        page.locator("#exclusion-search").focus()
+        page.set_viewport_size({"width": 390, "height": 400})
+        page.set_viewport_size({"width": 390, "height": 844})
+        playwright.expect(bar).to_be_in_viewport()
+        assert bar.bounding_box()["y"] + bar.bounding_box()["height"] <= page.locator(".bottom-nav").bounding_box()["y"]
+        bar.get_by_role("link").click()
+        playwright.expect(page.locator("#exclusion-conflicts")).to_be_in_viewport()
+        with page.expect_navigation():
+            bar.get_by_role("button", name="Save scan settings").click()
+        playwright.expect(bar).to_be_hidden()
+        assert "Liverpool" not in load_scope()["origins"]
+        browser.close()
+
+
+def test_phone_text_zoom_setup_and_history_labels(tmp_path, monkeypatch):
+    from datetime import date, datetime, time, timedelta
+    from app import create_app
+    from cache_db import ScanCacheDB
+    from scanner import Flight
+    import stability_blueprint as history
+    import watch_blueprint
+    from termux import health_ui
+
+    monkeypatch.setenv("AYCF_CACHE_DIR", str(tmp_path))
+    monkeypatch.setenv("AYCF_WATCH_DB", str(tmp_path / "watches.sqlite3"))
+    monkeypatch.setattr(health_ui, "STATE_DIR", tmp_path)
+    monkeypatch.setattr(health_ui, "LOG_DIR", tmp_path)
+    status = {}
+    monkeypatch.setattr(health_ui, "_json_file", lambda name: status if name.startswith("wizz") else {})
+    monkeypatch.setattr(watch_blueprint, "notification_status", lambda: dict(ok=False, detail="Alerts are off"))
+    monkeypatch.setattr(history, "snapshot_latest_run", lambda db: None)
+    monkeypatch.setattr(history, "_cache", lambda: dict(rows=[
+        dict(origin="Liverpool", destination="Budapest", archive_score=90, availability_rate=None,
+             recent_30d=90, trend="steady")
+    ], stats=dict(snapshots=1, flights=1), external=dict(snapshot_days=1, routes=1)))
+    monkeypatch.setattr(history, "recommend_trips", lambda *a, **kw: [])
+    direct = tmp_path / "direct-data"
+    direct.mkdir()
+    (direct / "routes.csv").write_text("departure_from,departure_to,data_generated\n"
+                                       f"Liverpool,Budapest,{date.today()}T07:00:00\n")
+    app = create_app(local_catalogue=True)
+    db = ScanCacheDB()
+    app.register_blueprint(health_ui.bp)
+    app.register_blueprint(history.bp)
+    app.register_blueprint(watch_blueprint.create_watch_blueprint(db))
+    app.test_client().get("/")
+    day = date.today() + timedelta(days=1)
+    departure = datetime.combine(day, time(12))
+    db.replace_route_check(db.latest_pdf_run()["run_id"], "Liverpool", "Budapest", day, [
+        Flight("Liverpool", "Budapest", "W6123", departure, departure + timedelta(hours=3), "12:00", "15:00")
+    ])
+    server = make_server("127.0.0.1", 0, app)
+    base = f"http://127.0.0.1:{server.server_port}"
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with playwright.sync_playwright() as runtime:
+            browser = runtime.chromium.launch()
+            page = browser.new_page(viewport={"width": 390, "height": 844})
+            expect = playwright.expect
+            page.goto(base + "/system#wizz-login")
+            expect(page.get_by_label("Email or username")).to_be_in_viewport()
+            expect(page.get_by_role("button", name="Use signed-in Chrome session")).to_be_visible()
+            expect(page.get_by_role("button", name="Check saved sign-in")).to_be_hidden()
+            status.update(ok=True, state="verified")
+            page.reload()
+            expect(page.get_by_role("button", name="Run first scan")).to_be_visible()
+            status.update(ok=False, state="expired")
+            page.reload()
+            expect(page.get_by_role("button", name="Check saved sign-in")).to_be_visible()
+            page.goto(base + "/stability")
+            expect(page.get_by_role("searchbox", name="Search routes")).to_be_visible()
+            for field in ("Origin", "Destination", "Sort"):
+                expect(page.get_by_role("combobox", name=field, exact=True)).to_be_visible()
+            page.get_by_role("link", name="Recommended trips").click()
+            for field in ("Starting airport", "Journey type", "Plan by", "Season"):
+                expect(page.get_by_role("combobox", name=field, exact=True)).to_be_visible()
+            expect(page.locator("#recommend-month")).to_be_hidden()
+            page.get_by_label("Plan by").select_option("month")
+            expect(page.get_by_role("combobox", name="Month", exact=True)).to_be_visible()
+            expect(page.locator("#recommend-season")).to_be_hidden()
+            for path in ("/flights", "/short-trips", "/watches", "/settings/scan-exclusions", "/system#wizz-login"):
+                assert page.goto(base + path).ok
+                if path == "/flights":
+                    expect(page.locator(".flight-card")).to_have_count(1)
+                    page.locator("#flight-filters summary").click()
+                if path in ("/short-trips", "/watches"):
+                    page.locator("main details").evaluate_all("els => els.forEach(e => e.open = true)")
+                page.add_style_tag(content=":root { font-size: 200% !important }")
+                page.evaluate("document.fonts.ready")
+                for width in (320, 360, 390):
+                    page.set_viewport_size({"width": width, "height": 800})
+                    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (path, width)
+                    assert page.evaluate("""() => {
+                        const label = document.querySelector('.scene-caption');
+                        return !label?.getClientRects().length || label.getBoundingClientRect().top >=
+                            document.querySelector('.postcard h1').getBoundingClientRect().bottom;
+                    }"""), (path, width)
+            browser.close()
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)

@@ -1062,7 +1062,9 @@ def test_wizz_day_finds_overnight_from_manchester_in_phone_browser(hub_network):
             expect(page.locator('.manchester-trip')).to_contain_text('MAN → PRG → TIA')
             expect(page.locator('.manchester-trip')).to_contain_text('Overnight at hub')
             expect(page.locator('.manchester-trip')).to_contain_text('£22.00')
-            expect(page.locator(f'.fare-days a[data-day="{previous}"]')).to_contain_text('1 trip')
+            expect(page.locator('.date-switch [aria-current]')).to_have_text('First Wizz flight')
+            expect(page.locator(f'.fare-days a[data-day="{day}"]')).to_contain_text('1 trip')
+            expect(page.locator('.journey-times')).to_contain_text(datetime.fromisoformat(previous).strftime('%d %b'))
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
             assert not posts and not errors
             browser.close()
@@ -1090,11 +1092,11 @@ def test_connection_pages_retain_all_matches_and_filters_beyond_one_hundred(page
                           observed_at=datetime.now(timezone.utc).isoformat()))
     client = page_app.test_client()
     url = f'/feeder-trips?budget=all&wizz_on={day}&country=Georgia'
-    for i in range(1, 6):
+    for i in range(1, 14):
         page = client.get(url).text
-        assert '101 priced connections' in page and f'Page {i} of 5' in page
-        assert page.count('class="manchester-trip surface-flat"') == (24 if i < 5 else 5)
-        if i < 5:
+        assert '101 priced connections' in page and f'Page {i} of 13' in page
+        assert page.count('class="manchester-trip surface-flat"') == (8 if i < 13 else 5)
+        if i < 13:
             url = unescape(re.search('href="([^"]+)">Next trips', page)[1])
             assert 'budget=all' in url and f'wizz_on={day}' in url and 'country=Georgia' in url
     assert 'W9099 · airport local times' in page

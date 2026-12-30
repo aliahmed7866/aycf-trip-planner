@@ -3,7 +3,7 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <input type="hidden" name="action" value="lookup">
     <div>
-      <label for="lookup-airport">MAN to</label>
+      <label for="lookup-airport">Fly via</label>
       <input type="search" class="form-control" name="hub" id="lookup-airport" list="cash-airports"
              autocomplete="off" placeholder="Airport" maxlength="60" value="{{ via or '' }}" required>
       <datalist id="cash-airports">
@@ -11,7 +11,7 @@
       </datalist>
     </div>
     <div>
-      <label for="lookup-date">Departure</label>
+      <label for="lookup-date">Leave MAN</label>
       <select class="form-select" name="date" id="lookup-date">
         <option value="all">All 4 days</option>
         {% for day in lookup_days %}<option value="{{ day }}" {% if values.leave_on == day %}selected{% endif %}>{{ (day|manchester_time)[4:10] }}</option>{% endfor %}
@@ -19,7 +19,7 @@
     </div>
     <button class="btn btn-primary" aria-label="Find fares · free">Find<span> fares</span></button>
   </form>
-  <p class="fare-caption">Free via Kiwi.com · Compare airlines</p>
+  <p class="fare-caption">Free via Kiwi.com · The £40 limit applies only to the Manchester leg of connections.</p>
   <div id="lookup-progress" hidden>
     <p class="fare-caption" role="status"></p>
     <div data-saved-prices></div>
@@ -29,7 +29,7 @@
 <section id="lookup-results" aria-label="Fare search results">
   <div class="manchester-heading">
     <h2>MAN → {{ via }} · {{ airports[via] }}</h2>
-    <a href="{{ url_for('feeders.page', **dict(values, via='', leave_on='')) }}">Clear search</a>
+    <a href="{{ url_for('feeders.page', **dict(values, via='', leave_on='', flight='')) }}">Clear search</a>
   </div>
   <div id="lookup-status" role="status">
     {% if lookup.note or lookup.pause %}<p class="fare-caption">{{ lookup.note or lookup.pause }}
@@ -37,7 +37,7 @@
     {% else %}<p class="fare-caption">Showing saved prices. Use Find fares to check this route again.</p>{% endif %}
     {% if total_matches or higher_count %}
       <div class="lookup-links">
-        {% if total_matches %}<a href="#connections">{{ total_matches }} matching journey{{ '' if total_matches == 1 else 's' }} ↓</a>{% endif %}
+        {% if total_matches %}<a href="#connections">{{ total_matches }} matching journey{{ '' if total_matches == 1 else 's' }} · all listed departures ↓</a>{% endif %}
         {% if higher_count and values.budget != 'all' %}<a href="{{ url_for('feeders.page', **dict(values, budget='all')) }}#connections">{{ higher_count }} more at £40 or above →</a>{% endif %}
       </div>
     {% endif %}
