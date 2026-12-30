@@ -11,7 +11,8 @@ from functools import lru_cache
 from pathlib import Path
 import sqlite3
 
-from feeder_trips import DEFAULT_COUNTRIES, UTC, _now, _physical_code, _timestamp
+from airport_catalog import CURRENT_WIZZ_IATA, country_for
+from feeder_trips import DEFAULT_COUNTRIES, ONWARD_COUNTRIES, UTC, _now, _physical_code, _timestamp
 from route_history import history_db_path
 from short_trips import UK_ZONE
 
@@ -142,14 +143,20 @@ def _eligible_dates(opportunity, report, now):
     departure = _timestamp(opportunity['first_departure'])
     minimum = _minutes(report, 'min_transfer_minutes', 180, 120)
     maximum = _minutes(report, 'max_layover_minutes', 1440, 0)
+    return list(_eligible_days(departure, tuple(opportunity.get('feeder_dates', ())), minimum, maximum, now))
+
+
+@lru_cache(maxsize=2048)
+def _eligible_days(departure, feeder_dates, minimum, maximum, now):
+    """Share date arithmetic between onward paths with exactly the same cutoff."""
     if maximum < minimum:
-        return []
+        return ()
     earliest = max(now, departure - timedelta(minutes=maximum, hours=8))
     latest = departure - timedelta(minutes=minimum, hours=1)
     if latest <= now or earliest > latest:
-        return []
+        return ()
     dates = []
-    for value in sorted(set(opportunity.get('feeder_dates', []))):
+    for value in sorted(set(feeder_dates)):
         try:
             day = date.fromisoformat(value)
             beginning = datetime.combine(day, time.min, UK_ZONE).astimezone(UTC)
@@ -158,7 +165,7 @@ def _eligible_dates(opportunity, report, now):
             continue
         if beginning <= latest and end > earliest:
             dates.append(day.isoformat())
-    return dates
+    return tuple(dates)
 
 
 def rank_feeder_targets(report, history_path=None, now=None):
@@ -173,17 +180,23 @@ def rank_feeder_targets(report, history_path=None, now=None):
     now = _now(now)
     eligible = []
     pairs = set()
+    broad = report.get('all_destinations') is True
+    countries_allowed = ONWARD_COUNTRIES if broad else DEFAULT_COUNTRIES
+    manchester_hubs = set(report.get('manchester_hubs') or ())
     for opportunity in report.get('opportunities', []):
         try:
             hub = _physical_code(opportunity.get('hub'))
             legs = opportunity.get('legs') or []
-            if (not hub or hub == 'MAN' or not 1 <= len(legs) <= 2
-                    or opportunity.get('country') not in DEFAULT_COUNTRIES
+            if (not 1 <= len(legs) <= 2
+                    or opportunity.get('country') not in countries_allowed
+                    or country_for(opportunity.get('destination')) != opportunity['country']
                     or legs[0]['origin'] != hub
-                    or legs[-1]['destination'] != opportunity.get('destination')
-                    or any(_physical_code(leg['origin']) != leg['origin']
-                           or _physical_code(leg['destination']) != leg['destination']
-                           for leg in legs)):
+                    or legs[-1]['destination'] != opportunity.get('destination')):
+                continue
+            airports = [hub] + [leg['destination'] for leg in legs]
+            if (len(set(airports)) != len(airports) or not CURRENT_WIZZ_IATA.issuperset(airports)
+                    or (len(legs) == 2 and (legs[1]['origin'] != airports[1]
+                                           or country_for(airports[1]) == 'United Kingdom'))):
                 continue
             days = _eligible_dates(opportunity, report, now)
             if not days:
@@ -192,14 +205,18 @@ def rank_feeder_targets(report, history_path=None, now=None):
                                leg.get('flight_number', '')) for leg in legs)
             pairs.update((leg['origin'], leg['destination']) for leg in legs)
             eligible.append((hub, days, signature, opportunity))
-        except (ValueError, TypeError, KeyError, OverflowError):
+        except (AttributeError, ValueError, TypeError, KeyError, OverflowError):
             continue
     if not eligible:
         return []
     evidence = _history_evidence(history_path, now, frozenset(pairs))
     grouped = defaultdict(dict)
+    histories = {}
     for hub, days, signature, opportunity in eligible:
-        history = _path_history(opportunity['legs'], evidence, now)
+        path = tuple((origin, destination) for origin, destination, *_ in signature)
+        if path not in histories:
+            histories[path] = _path_history(opportunity['legs'], evidence, now)
+        history = histories[path]
         for day in days:
             grouped[(hub, day)][signature] = (opportunity, history)
     targets = []
@@ -211,14 +228,25 @@ def rank_feeder_targets(report, history_path=None, now=None):
             pair[1]['history_rate'] or 0, pair[1]['history_days'],
             pair[0]['destination']))
         direct = sum(len(item['legs']) == 1 for item, _ in items)
+        destination_codes = {item['destination'] for item, _ in items}
+        direct_codes = {item['destination'] for item, _ in items if len(item['legs']) == 1}
+        priority = {item['destination'] for item, _ in items if item['country'] in DEFAULT_COUNTRIES}
         countries = sorted({item['country'] for item, _ in items})
         destinations = sorted({item.get('destination_name') or item['destination'] for item, _ in items})
         departure_day = _timestamp(best['first_departure']).astimezone(UK_ZONE).date()
         day_gap = (departure_day - date.fromisoformat(day)).days
         day_bonus = 20 if day_gap == 0 else 10 if day_gap == 1 else 0
-        score = ((1000 if direct else 0) + (400 if history['stable'] else 0)
-                 + 2 * (history['history_rate'] or 0) + min(history['history_days'], 20) * 5
-                 + 50 * len(countries) + 5 * min(len(items), 10) + day_bonus)
+        if broad:
+            # A recent Manchester fare is a useful lead worth about one more
+            # direct destination. Repeats to the same airport add no breadth.
+            score = (100 * len(destination_codes) + 100 * len(direct_codes)
+                     + 50 * len(countries) + 40 * len(priority) + 150 * bool(direct)
+                     + 200 * (hub in manchester_hubs) + 60 * history['stable']
+                     + 0.4 * (history['history_rate'] or 0) + day_bonus)
+        else:
+            score = ((1000 if direct else 0) + (400 if history['stable'] else 0)
+                     + 2 * (history['history_rate'] or 0) + min(history['history_days'], 20) * 5
+                     + 50 * len(countries) + 5 * min(len(items), 10) + day_bonus)
         connection_text = f"{direct} direct AYCF option{'s' if direct != 1 else ''}" if direct else 'Two AYCF legs required'
         if history['checked_days'] >= 3:
             evidence_text = (f"{history['history_rate']:g}% of {history['checked_days']} checked days "
@@ -227,7 +255,13 @@ def rank_feeder_targets(report, history_path=None, now=None):
             evidence_text = 'Limited exact-airport history; current availability only'
         targets.append({'hub': hub, 'date': day, 'hub_name': best.get('hub_name') or hub,
                         'destinations': destinations, 'countries': countries,
+                        'destination_count': len(destination_codes), 'direct_destination_count': len(direct_codes),
+                        'priority_count': len(priority), 'manchester_seen': hub in manchester_hubs,
                         **history, 'opportunity_count': len(items), 'direct_count': direct,
                         'reason': f"{connection_text}; {evidence_text}.", 'score': round(score, 1)})
-    targets.sort(key=lambda item: (-item['score'], item['date'], item['hub']))
+    # A UK-heavy scan can contain many routes from nearby UK departure
+    # airports with no evidence of a connecting Manchester flight.
+    targets.sort(key=lambda item: (
+        broad and not item['manchester_seen'] and country_for(item['hub']) == 'United Kingdom',
+        -item['score'], item['date'], item['hub']))
     return targets

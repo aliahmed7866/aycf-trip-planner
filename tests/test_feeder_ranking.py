@@ -132,6 +132,42 @@ def test_direct_routes_diversity_and_duplicate_paths(tmp_path):
     assert targets == rank(list(reversed(items)), path)
 
 
+def test_anywhere_ranks_distinct_destinations_not_flight_frequency(tmp_path):
+    frequent = [opportunity('WAW', departure=f'2026-09-17T15:{i:02d}Z') for i in range(40)]
+    items = frequent + [opportunity('BUD', 'TIA', 'Albania'),
+                        opportunity('BUD', 'TIA', 'Albania', via='WMI'),
+                        opportunity('BUD', 'PRG', 'Czechia')]
+    targets = rank(items, tmp_path/'missing', all_destinations=True)
+    top = targets[0]
+    assert top['hub'] == 'BUD' and top['opportunity_count'] == 3
+    assert top['destination_count'] == top['direct_destination_count'] == 2
+    assert top['priority_count'] == 0 and top['countries'] == ['Albania', 'Czechia']
+    other = next(t for t in targets if t['hub'] == 'WAW')
+    assert other['opportunity_count'] == 40 and other['destination_count'] == 1
+    assert targets == rank(list(reversed(items)), tmp_path/'missing', all_destinations=True)
+
+
+def test_anywhere_retains_priority_and_prefers_hubs_with_manchester_evidence(tmp_path):
+    items = [opportunity('WAW'), opportunity('BUD', 'SOF', 'Bulgaria'),
+             opportunity('LTN'), opportunity('LTN', 'EVN', 'Armenia')]
+    def hubs(seen):
+        targets = rank(items, tmp_path/'missing', all_destinations=True, manchester_hubs=seen)
+        assert all(t['manchester_seen'] == (t['hub'] in seen) for t in targets)
+        return [t['hub'] for t in targets if t['date'] == '2026-09-17']
+    assert hubs([]) == ['WAW', 'BUD', 'LTN']
+    assert hubs(['BUD', 'MXP']) == ['BUD', 'WAW', 'LTN']
+    assert hubs(['LTN']) == ['LTN', 'WAW', 'BUD']
+
+
+def test_anywhere_rejects_loop_mismatched_airport_and_unmapped_routes(tmp_path):
+    mixed = opportunity('BUD', via='WMI')
+    mixed['legs'][1]['origin'] = 'WAW'
+    items = [mixed, opportunity('BUD', 'BUD', 'Hungary', via='WMI'),
+             opportunity(country='Hungary'), opportunity('ZZZ'), opportunity('MAN'),
+             opportunity('BUD', 'LTN', 'United Kingdom'), opportunity('BUD', via='LTN')]
+    assert rank(items, tmp_path/'missing', all_destinations=True) == []
+
+
 def test_broad_dates_pruned_and_future_departure_window_required(tmp_path):
     item = opportunity(departure='2026-09-18T15:00Z', dates=('2026-09-16', '2026-09-17', '2026-09-18'))
     targets = rank([item], tmp_path / 'missing')

@@ -1,7 +1,7 @@
 <section id="fare-results" class="manchester-section" aria-label="Direct flights from Manchester">
   <details open class="fare-list">
     <summary>{% if via %}{{ fare_count }} priced departure{{ '' if fare_count == 1 else 's' }}{% else %}Airport prices from MAN{% endif %}{% if values.leave_on %} · {{ (values.leave_on|manchester_time)[:10] }}{% endif %}</summary>
-    <p class="fare-caption">{% if via %}Local times · one adult · all prices. Confirm seats and bags before booking.{% else %}Direct flights at all prices, including those that miss a connection. Times are local. Prices can change.{% endif %}</p>
+    <p class="fare-caption">{% if via %}Local times · one adult · all prices. Confirm seats and bags before booking.{% else %}Direct flights at all prices. Local times. Prices can change.{% endif %} Onward matches use the current scan and filters.</p>
     {% if fare_count %}
     <div class="fare-tools" hidden>
       <label class="visually-hidden" for="fare-filter">Filter Manchester flights</label>
@@ -27,6 +27,7 @@
           <small class="{{ 'fare-fit' if row.fits }}">{{ row.reason }}</small>
           <a href="{{ row.link }}" rel="noopener noreferrer" target="_blank" aria-label="Recheck {{ row.hub }} for £{{ row.price }}">Recheck ↗</a>
         </div>
+      {% if row.detail %}<p class="fare-other" data-connection-timing>{{ row.detail }}</p>{% endif %}
       {% if row.alternative %}{% set alt = row.alternative %}
       <p class="fare-other" data-alternative>
         {{ alt.source }} · {{ alt.observed_at|manchester_time }} UTC ·

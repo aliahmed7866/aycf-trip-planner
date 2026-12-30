@@ -7,7 +7,7 @@ share the same conservative allowance, including failed requests.
 from __future__ import annotations
 
 from contextlib import contextmanager
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import hashlib
 import json
@@ -158,6 +158,17 @@ class FeederStore:
         normalized = normalize_offer(offer)
         with self._connection() as connection:
             return self._put_offer(connection, normalized)
+
+    def recent_manchester_hubs(self, now=None):
+        """Route evidence for ordering searches only. Never use it as a fare."""
+        today = _utc_now(now).astimezone(MANCHESTER_ZONE).date()
+        with self._connection() as conn:
+            rows = conn.execute('''
+                SELECT DISTINCT destination FROM offers
+                 WHERE origin='MAN' AND departure_date BETWEEN ? AND ?
+                 ORDER BY destination
+            ''', ((today - timedelta(days=28)).isoformat(), (today + timedelta(days=3)).isoformat()))
+            return [row[0] for row in rows]
 
     def list_offers(self, *, from_day=None, include_past_manual=True):
         # A single OR plus ORDER BY can walk every historical provider result
