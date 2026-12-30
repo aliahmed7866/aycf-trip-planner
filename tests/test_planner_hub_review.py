@@ -1,6 +1,6 @@
 """Regressions from the September planner/Hub review; no live Wizz requests."""
 from contextlib import contextmanager
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 import subprocess
 from types import SimpleNamespace
@@ -14,7 +14,8 @@ from termux import admin_hub as hub, automated_morning, health_ui, run_state
 
 
 @pytest.fixture
-def journey(tmp_path):
+def journey(tmp_path, monkeypatch):
+    monkeypatch.setattr('flight_eligibility.now_utc', lambda: datetime(2026, 9, 16, tzinfo=timezone.utc))
     db = ScanCacheDB(str(tmp_path / 'flights.sqlite'))
     db.upsert_pdf_run('current', '2026-09-16', '2026-09-16', '2026-09-19', 2)
     from scanner import Flight

@@ -6,62 +6,87 @@
   let lastPlan = initial ? JSON.parse(initial.textContent) : null;
   let lastSignature = lastPlan ? signature(lastPlan) : '';
 
-  // Search the returned flights locally, including later departures at the same airport.
-  const normalized = value => value.normalize('NFD').replace(/[\u0300-\u036f\s]/g, '').toLowerCase();
-  const flightText = new WeakMap();
-  let filterText = '';
-  const expandedDays = new Set();
-  function filterFares() {
-    const list = document.getElementById('fare-results');
-    const tools = list?.querySelector('.fare-tools');
-    if (!tools) return;
-    tools.hidden = false;
-    const input = tools.querySelector('input');
-    if (input.value !== filterText) input.value = filterText;
-    const query = normalized(filterText);
-    let total = 0;
-    for (const day of list.querySelectorAll('.fare-day')) {
-      const button = day.querySelector('[data-show-fares]');
-      const expanded = expandedDays.has(day.dataset.date);
-      let count = 0;
-      for (const row of day.querySelectorAll('[data-flight]')) {
-        if (query && !flightText.has(row)) flightText.set(row, normalized(row.dataset.flight));
-        const match = !query || flightText.get(row).includes(query);
-        if (match) count++;
-        const hide = !match || (!query && !expanded && count > 3);
-        if (row.hidden !== hide) row.hidden = hide;
+  // Only the first fares are sent with the page. Search every checked row on
+  // this device, with the same ordinary GET links available without scripting.
+  let filterTimer, sequence = 0;
+  async function readFares(url, targetDay = '') {
+    const version = ++sequence;
+    const original = document.getElementById('fare-results');
+    const local = new URL(url);
+    local.searchParams.set('fragment', 'fares');
+    original.setAttribute('aria-busy', 'true');
+    try {
+      const response = await request(local, {headers: {Accept: 'text/html'}});
+      const html = await response.text();
+      if (sequence !== version || navigating || lookingUp) return;
+      const next = new DOMParser().parseFromString(html, 'text/html').getElementById('fare-results');
+      if (!next) throw new Error('Fares unavailable');
+      const current = document.getElementById('fare-results');
+      const status = current.querySelector('[data-filter-count]');
+      const body = current.querySelector('.daily-fares');
+      const focus = targetDay && document.getElementById(targetDay);
+      const top = focus && focus.getBoundingClientRect().top;
+      if (status) status.textContent = next.querySelector('[data-filter-count]')?.textContent ||
+        'No current fares. Try another date.';
+      body.replaceWith(next.querySelector('.daily-fares'));
+      history.replaceState(history.state, '', url);
+      if (focus) {
+        const day = document.getElementById(targetDay);
+        day?.focus({preventScroll:true});
+        if (day && top < innerHeight) {
+          window.scrollBy({top: day.getBoundingClientRect().top - Math.max(top, 75), behavior:'instant'});
+        }
       }
-      day.hidden = Boolean(query && count === 0);
-      total += count;
-      if (button) {
-        button.hidden = Boolean(query);
-        button.textContent = expanded ? 'Show fewer' : `Show all ${count} flights`;
-        button.setAttribute('aria-expanded', String(expanded));
-      }
+    } catch (_) {
+      const status = original.querySelector('[data-filter-count]');
+      if (status && sequence === version) status.textContent = 'Could not load saved fares. Try Filter again.';
+    } finally {
+      if (sequence === version) original.removeAttribute('aria-busy');
     }
-    tools.querySelector('[data-filter-count]').textContent = !query ? '' :
-      total ? `${total} matching flight${total === 1 ? '' : 's'}` : 'No matching flights in the returned fares.';
   }
-  document.addEventListener('input', event => {
-    if (event.target.id !== 'fare-filter') return;
-    filterText = event.target.value;
-    filterFares();
-  });
-  document.addEventListener('click', event => {
-    const button = event.target.closest('[data-show-fares]');
-    if (!button) return;
-    const day = button.closest('.fare-day').dataset.date;
-    if (expandedDays.has(day)) expandedDays.delete(day);
-    else expandedDays.add(day);
-    filterFares();
-  });
-  filterFares();
+  function filterFares() {
+    const field = document.getElementById('fare-filter');
+    if (!field) return;
+    const url = new URL(location.href);
+    url.searchParams.delete('fare_day');
+    url.searchParams.delete('fare_page');
+    if (field.value) url.searchParams.set('fare_q', field.value);
+    else url.searchParams.delete('fare_q');
+    readFares(url);
+  }
+  if (window.fetch && window.AbortController) {
+    document.addEventListener('input', event => {
+      if (event.target.id !== 'fare-filter') return;
+      clearTimeout(filterTimer);
+      sequence++;
+      filterTimer = setTimeout(filterFares, 175);
+    });
+    document.addEventListener('click', event => {
+      const link = event.target.closest('[data-show-fares], [data-fare-page]');
+      if (!link || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      clearTimeout(filterTimer);
+      const url = new URL(location.href);
+      const page = new URL(link.href);
+      for (const key of ['fare_q', 'fare_page', 'fare_day']) {
+        if (page.searchParams.get(key)) url.searchParams.set(key, page.searchParams.get(key));
+        else url.searchParams.delete(key);
+      }
+      readFares(url, page.hash.slice(1));
+    });
+  }
 
   // Native forms remain usable without JavaScript. Delegation also covers cards
   // updated after a background check; do not auto-refresh during navigation.
   document.addEventListener('submit', event => {
     const form = event.target;
-    if (!(form instanceof HTMLFormElement)) return;
+    if (!(form instanceof HTMLFormElement) || form.matches('[data-save-trip]')) return;
+    if (form.matches('.fare-tools') && window.fetch && window.AbortController) {
+      event.preventDefault();
+      clearTimeout(filterTimer);
+      filterFares();
+      return;
+    }
     if (form.elements.namedItem('action')?.value === 'lookup' && window.fetch && window.AbortController) {
       event.preventDefault();
       if (!lookingUp && !navigating) lookup(form);
@@ -74,13 +99,62 @@
     form.dataset.busy = 'true';
     const button = form.querySelector('button');
     button.disabled = true;
+    form.dataset.previousLabel = button.textContent;
     button.textContent = 'Checking fares…';
     const status = document.createElement('p');
     status.setAttribute('role', 'status');
     status.textContent = 'Checking Manchester fares. Saved results stay available.';
     form.append(status);
   });
-  window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
+  // A browser may discard the page between viewing a card and coming back
+  // from a return search. Store only disclosure identities on this history
+  // entry. Never copy form data or restore another flight at the same rank.
+  const controls = 'summary, button, a';
+  function rememberJourneys() {
+    const active = document.activeElement;
+    const card = active?.closest('.manchester-trip');
+    const details = document.querySelectorAll('[data-journey][open]');
+    const state = {
+      open: Array.from(details, item => item.dataset.journey),
+      focus: card?.querySelector('[data-journey]')?.dataset.journey,
+      index: card ? Array.from(card.querySelectorAll(controls)).indexOf(active) : -1,
+      top: active?.getBoundingClientRect().top
+    };
+    history.replaceState({...history.state, manchester:state}, '');
+  }
+  window.addEventListener('pagehide', rememberJourneys);
+  const saved = history.state?.manchester;
+  if (saved && performance.getEntriesByType('navigation')[0]?.type === 'back_forward') {
+    for (const item of document.querySelectorAll('[data-journey]')) {
+      const focused = item.dataset.journey === saved.focus;
+      item.open = saved.open.includes(item.dataset.journey);
+      const more = item.closest('.more-connections');
+      if (more && (item.open || focused)) more.open = true;
+      if (!focused) continue;
+      const control = item.closest('.manchester-trip').querySelectorAll(controls)[saved.index];
+      if (control) window.addEventListener('pageshow', () => requestAnimationFrame(() => {
+        control.focus({preventScroll:true});
+        window.scrollBy({top:control.getBoundingClientRect().top - saved.top, behavior:'instant'});
+      }), {once:true});
+    }
+  }
+  window.addEventListener('pageshow', event => {
+    if (!event.persisted) return;
+    navigating = false;
+    for (const form of document.querySelectorAll('[data-fare-check][data-busy]')) {
+      const button = form.querySelector('button');
+      button.disabled = false;
+      button.textContent = form.dataset.previousLabel;
+      delete form.dataset.busy;
+      form.querySelector('[role=status]')?.remove();
+    }
+    for (const input of document.querySelectorAll('form [name=action][value=lookup]')) {
+      input.form.querySelector('button').disabled = false;
+    }
+    lookingUp = false;
+    document.getElementById('lookup-progress').hidden = true;
+    if (panel && initial && window.fetch) schedule(350);
+  });
   if (!panel || !initial || !window.fetch) return;
 
   const message = panel.querySelector('[data-auto-message]');
@@ -193,6 +267,8 @@
   }
 
   async function refreshResults() {
+    const oldQuery = location.search;
+    const oldVersion = sequence;
     const response = await request(location.href, { headers: { Accept: 'text/html' } });
     const html = await response.text();
     if (navigating || lookingUp) return false;
@@ -203,6 +279,15 @@
     for (const id of ['lookup-status', 'connections', 'manchester-stats', 'fare-results', 'missing-fares', 'fare-observations', 'free-source', 'google-source', 'serpapi-source']) {
       const current = document.getElementById(id), replacement = next.getElementById(id);
       if (!current || !replacement) continue;
+      if (id === 'fare-results') {
+        const field = current.querySelector('#fare-filter');
+        const loading = current.hasAttribute('aria-busy') || oldVersion !== sequence;
+        const edited = field && field.value !== (new URL(location.href).searchParams.get('fare_q') || '');
+        if (loading || edited || oldQuery !== location.search) {
+          complete = false;
+          continue;
+        }
+      }
       const active = document.activeElement;
       const keepFilter = id === 'fare-results' && active?.id === 'fare-filter';
       const focusedTrip = id === 'connections' && active?.matches('.manchester-steps > summary')
@@ -239,7 +324,6 @@
         }
       }
       if (id === 'fare-results') {
-        filterFares();
         if (keepFilter) {
           const field = document.getElementById('fare-filter');
           field?.focus({preventScroll:true});
@@ -302,6 +386,16 @@
   });
   // The page and each POST already return a plan. The server revalidates
   // eligibility on every POST. Only poll when we need a new snapshot.
+  if (initial.hasAttribute('data-invalid-form')) {
+    stopped = true;
+    // A fragment left over from a date or hub link can override autofocus.
+    const invalid = document.querySelector('#manual-fare [aria-invalid=true]');
+    if (invalid) window.addEventListener('pageshow', () => {
+      invalid.focus({preventScroll:true});
+      invalid.scrollIntoView({block:'center', behavior:'instant'});
+    }, {once:true});
+    return;
+  }
   renderPlan(lastPlan);
   if (lastPlan.enabled && (lastPlan.due_dates.length || lastPlan.fallback_dates.length)) schedule(350, lastPlan);
   else schedule(lastPlan.running.length ? 5000 : 60000);
@@ -334,6 +428,7 @@
       }
     }
     form.reset();
+    for (const name of ['number','departure','arrival','price']) field(name).value = '';
     day = link.dataset.day;
     field('hub').value = link.dataset.enterHub;
     manual.open = true;

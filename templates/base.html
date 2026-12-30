@@ -21,8 +21,8 @@
   <link rel="apple-touch-icon" href="{{ url_for('static', filename='icon-192.png') }}">
   <title>{% block title %}AYCF Flight OS{% endblock %}</title>
   <link href="{{ url_for('static', filename='vendor/bootstrap.min.css', v='5.3.3') }}" rel="stylesheet">
-  <link rel="stylesheet" href="{{ url_for('static', filename='suite.css', v='20261224-dusk') }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='navigation.css', v='20261224-travel') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='suite.css', v='20261230-type') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='navigation.css', v='20261230-type') }}">
   <script defer src="{{ url_for('static', filename='appearance.js', v='20261224-dusk') }}"></script>
   {% block head %}{% endblock %}
 </head>
@@ -65,6 +65,15 @@
   <details class="nav-more" data-nav-menu><summary {% if extra|selectattr('active')|list %}class="active"{% endif %}>More{{ icon('more') }}</summary><div class="nav-more-menu">{% for item in extra %}<a href="{{ item.href }}" {% if item.active %}class="active" aria-current="page"{% endif %}>{{ item.label }}</a>{% endfor %}<button type="button" data-install-aycf hidden>Install AYCF</button></div></details>
 </nav>
 <script>
+if ('ResizeObserver' in window) {
+  const bars = new ResizeObserver(entries => {
+    for (const {target} of entries) {
+      const property = target.classList.contains('topbar') ? '--topbar-height' : '--bottom-nav-height';
+      document.documentElement.style.setProperty(property, target.offsetHeight + 'px');
+    }
+  });
+  document.querySelectorAll('.topbar,.bottom-nav').forEach(bar => bars.observe(bar));
+}
 document.addEventListener('keydown', event => {
   if (event.key !== 'Escape') return;
   document.querySelectorAll('[data-nav-menu][open]').forEach(menu => {
@@ -85,7 +94,7 @@ document.addEventListener('focusin', event => {
 </script>
 <script src="{{ url_for('static', filename='vendor/bootstrap.bundle.min.js', v='5.3.3') }}"></script>
 {% block scripts %}{% endblock %}
-<script src="{{ url_for('static', filename='trip-notebook.js', v='20261128') }}" defer></script>
+<script src="{{ url_for('static', filename='trip-notebook.js', v='20261230-plans') }}" defer></script>
   <script src="{{ url_for('static', filename='pwa.js', v='20261128') }}" defer></script>
 </body>
 </html>

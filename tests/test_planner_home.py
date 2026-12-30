@@ -396,6 +396,11 @@ def test_anywhere_clear_and_native_validation(home_server, browser):
     destination.press('Enter')
     page.get_by_label('Add return search', exact=True).check()
     page.get_by_role('button', name='Anywhere', exact=True).click()
+    expect(page.get_by_label('Add return search', exact=True)).to_be_checked()
+    page.get_by_role('button', name='Keep return').click()
+    expect(page.locator('input[name=destinations]')).to_have_count(1)
+    page.get_by_role('button', name='Anywhere', exact=True).click()
+    page.get_by_role('button', name='Switch to one way').click()
     expect(page.get_by_label('Add return search', exact=True)).not_to_be_checked()
     expect(page.get_by_label('Return from', exact=True)).not_to_be_visible()
     assert page.locator('input[name=destinations]').count() == 0
@@ -428,13 +433,13 @@ def test_scan_states_and_real_actions(home_server, browser, state):
                 page.get_by_role('button', name='Run scan', exact=True).click()
             assert submitted.value.json() == {'csrf_token': 'test-token'}
         else:
-            expect(page.get_by_role('link', name='Set up Wizz', exact=False)).to_have_attribute('href', '/system')
+            expect(page.get_by_role('link', name='Set up Wizz', exact=False)).to_have_attribute('href', '/system#wizz-login')
     else:
         expect(search).to_be_enabled()
         refresh = page.get_by_role('button', name='Refresh scan', exact=False)
         if state == 'disconnected':
             expect(refresh).to_be_disabled()
-            expect(page.get_by_role('link', name='Open Wizz setup', exact=False)).to_have_attribute('href', '/system')
+            expect(page.get_by_role('link', name='Open Wizz setup', exact=False)).to_have_attribute('href', '/system#wizz-login')
         else:
             expect(refresh).to_be_enabled()
         if state == 'partial':

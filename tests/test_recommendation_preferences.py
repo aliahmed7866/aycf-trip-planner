@@ -43,3 +43,40 @@ def test_preferred_destination_matching_keeps_airports_exact_but_includes_london
     assert _destination_preferred("London", preferred)
     assert _destination_preferred("Cairo", preferred)
     assert not _destination_preferred("London Gatwick", preferred)
+
+
+def test_history_preview_never_saves_without_explicit_action(monkeypatch):
+    from pathlib import Path
+    from flask import Flask
+    import stability_blueprint as web
+
+    app = Flask(__name__, template_folder=str(Path(__file__).resolve().parents[1] / "templates"))
+    app.secret_key = "test"
+    app.jinja_env.globals["csrf_token"] = lambda: "valid"
+    app.register_blueprint(web.bp)
+    app.add_url_rule("/", "index", lambda: "")
+    app.add_url_rule("/flights", "all_flights", lambda: "")
+    monkeypatch.setattr(web, "_cache", lambda: {"rows": []})
+    monkeypatch.setattr(web, "snapshot_latest_run", lambda db: None)
+    monkeypatch.setattr(web, "recommendation_destinations", lambda *a: ["Budapest", "Rome"])
+    monkeypatch.setattr(web, "recommend_trips", lambda *a, **kw: [])
+    save_preferred_destinations(["Rome"])
+    client = app.test_client()
+    empty = client.get("/stability").get_data(as_text=True)
+    assert "No route history yet" in empty and 'href="/flights"' in empty
+    assert "Archive days" not in empty and "Historical bootstrap" not in empty
+    with client.session_transaction() as session:
+        session["csrf_token"] = "valid"
+
+    path = "/stability/recommendations"
+    data = {"csrf_token": "valid", "mode": "month", "month": 8, "destination": "Budapest"}
+    for submission in [data, dict(data, action="preview")]:
+        html = client.post(path, data=submission).get_data(as_text=True)
+        assert "Preview · August recommendations" in html
+        assert "Final destinations: Budapest" in html
+        assert load_preferred_destinations() == ["Rome"]
+    client.post(path, data=dict(data, action="save", csrf_token="invalid"))
+    assert load_preferred_destinations() == ["Rome"]
+    saved = client.post(path, data=dict(data, action="save"), follow_redirects=True)
+    assert "Scan priorities · Budapest" in saved.get_data(as_text=True)
+    assert load_preferred_destinations() == ["Budapest"]

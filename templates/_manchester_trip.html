@@ -3,7 +3,7 @@
     <div><p class="eyebrow">{{ trip.country }}</p><h3>{{ trip.destination_name }}</h3></div>
     <div class="manchester-price">
       <strong>£{{ trip.feeder_price_gbp }}</strong>
-      <small>+ €{{ trip.aycf_total_eur }} AYCF</small>
+      <small>+ €{{ trip.aycf_total_eur }} AYCF · {{ trip.wizz_legs }} leg{{ '' if trip.wizz_legs == 1 else 's' }}</small>
     </div>
   </div>
   <div class="manchester-route">
@@ -21,11 +21,23 @@
       <span>{{ leg.next_wait }} at {{ leg.destination }}{% if leg.overnight %} · Overnight{% endif %}</span>
     {% endfor %}
   </div>
+  <p class="fare-caption">First Wizz flight · {{ trip.legs[0].departure_local|manchester_time }} from {{ trip.hub }}</p>
+  {% if trip.comparison %}
+  <section class="fare-comparison" aria-label="Compare journeys to {{ trip.destination_name }}">
+    <strong>{{ trip.comparison.difference }}</strong>{% if trip.comparison.fee_changed %} on the Manchester leg · AYCF fees differ{% endif %}
+    {% for option in trip.comparison.alternatives %}
+    <a href="{{ url_for('feeders.page', **dict(values, flight=option.flight, leave_on=option.date, via=option.hub)) }}#connections">
+      {{ option.label }} · {{ option.time }} {{ option.number }} via {{ option.hub }}<br>
+      {{ option.duration }} · £{{ option.price }} + €{{ option.euros }} · {{ option.legs }} AYCF leg{{ '' if option.legs == 1 else 's' }} →
+    </a>
+    {% endfor %}
+  </section>
+  {% endif %}
   {% for leg in trip.legs if leg.window == 'later' %}
     <p class="manchester-later">{{ leg.flight_number }} · Booking opens {{ leg.opens_at }}</p>
   {% endfor %}
   <details class="manchester-steps" data-journey="{{ trip.id }}|{{ trip.feeder.airline }}|{{ trip.feeder.flight_number }}|{{ trip.feeder.departure }}|{{ trip.feeder.arrival }}">
-    <summary>Flight details and booking links</summary>
+    <summary aria-label="Flight details and booking links for {{ trip.route|join(' to ') }} · {{ trip.feeder.flight_number }} on {{ trip.feeder.departure_local|manchester_time }} · {{ trip.legs|map(attribute='flight_number')|join(', ') }}">Flight details and booking links</summary>
     <p>{{ trip.feeder.airline }} · {{ trip.feeder.flight_number }} · Manchester to {{ trip.hub_name }}<br>
     {{ trip.feeder.departure_local|manchester_time }} → {{ trip.feeder.arrival_local|manchester_time }}</p>
     <p class="journey-source">£{{ trip.feeder_price_gbp }} · {{ trip.feeder.source }} · {{ trip.feeder.observed_at|manchester_time }} UTC</p>
@@ -42,4 +54,8 @@
       <a class="btn btn-outline-light" href="https://multipass.wizzair.com/en/w6/subscriptions/spa/private-page/wallets" rel="noopener noreferrer" target="_blank">Check AYCF seats ↗</a>
     </div>
   </details>
+  {% if trip.snapshot %}
+  {% with snapshot=trip.snapshot, save_label='Save outbound' %}{% include "_save_trip.html" %}{% endwith %}
+  {% endif %}
+  <a class="find-return" href="{{ url_for('index', origin=last.destination, after=last.arrival_local, _anchor='route-search-title') }}">Find a return from {{ last.destination }} →</a>
 </article>

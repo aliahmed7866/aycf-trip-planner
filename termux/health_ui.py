@@ -337,9 +337,23 @@ def _snapshot(include_logs: bool = False) -> dict:
         label = 'Retry due' if retry['due'] else 'Waiting to retry'
     elif supervisor.get('state') == 'health_retry_pending':
         label = 'Waiting to retry'
+    auth_failed = scan.get("state") in {"auth_failed", "wizz_authentication_required"}
+    setup = recovery.get("reason") == "missing" or (
+        not recovery and not auth_failed and not wizz.get("ok")
+        and wizz.get("state") in {None, "missing", "needs_initial_capture"}
+        and not supervisor.get("last_health_success_at")
+    )
+    login_waiting = recovery.get("waiting") and not recovery.get("manual")
+    repair = not setup and not blocked and (
+        auth_failed or recovery.get("manual") or (not recovery and wizz.get("ok") is False)
+    )
     result = {
         "login_recovery": recovery,
-        "login_blocked": blocked or recovery.get("reason") == "checking",
+        "login_setup": setup,
+        "login_repair": bool(repair),
+        "login_blocked": blocked or bool(login_waiting) or recovery.get("reason") == "checking",
+        "first_scan": bool(wizz.get("ok") and not recovery and not blocked
+                           and scan.get("state") in {None, "idle", "not_started"}),
         "directory": directory_status(),
         "ok": health_ok and not needs_attention,
         "status_label": rate_limit['label'] if rate_limit['notice'] and not recovery else label,

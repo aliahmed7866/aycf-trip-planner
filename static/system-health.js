@@ -62,22 +62,37 @@
     byId('overall-pill').className = 'pill ' + (h.ok ? 'success' : 'warning');
     const scanTitle = {running:'Scanning flights', complete:'Scan complete', idle:'Ready to scan'};
     text('scan-heading', notice ? 'Flight scan' : (scanTitle[h.scan.state] || 'Scan · ' + h.scan_card.title));
-    const helpSignIn = h.login_recovery?.manual || (!h.login_blocked && !notice && !h.ok &&
+    const helpSignIn = h.login_repair || (!h.first_scan && !h.login_blocked && !notice && !h.ok &&
       (!h.scan.state || ['auth_failed', 'wizz_authentication_required'].includes(h.scan.state)));
     let note = h.scan_card.message;
-    if (helpSignIn) note = 'Check your Wizz sign-in before starting a scan.';
+    if (h.first_scan) note = 'Flight access verified. You can start your first scan.';
+    else if (helpSignIn) note = 'Check your Wizz sign-in before starting a scan.';
     else if (h.scan.state === 'complete') note = 'The scan finished. See the service details below for any issues.';
     text('scan-status-note', note);
     byId('scan-status-note').hidden = !!notice || h.ok;
 
     const recovery = h.login_recovery || {}, ages = h.ages;
+    const firstScan = h.first_scan;
+    const setup = h.login_setup && !!byId('login-credentials');
+    byId('check-saved').hidden = setup;
+    text('login-hint', setup ? 'Use your Wizz login or a signed-in Chrome session on this phone.' :
+      'AYCF resumes pending checks after verification.');
+    text('login-title', setup ? 'Set up Wizz' : h.login_repair ? 'Restore Wizz sign-in' : 'Wizz sign-in');
+    text('run-scan', firstScan ? 'Run first scan' : 'Run scan');
+    byId('first-scan').hidden = !firstScan;
+    byId('login-hint').hidden = !!firstScan;
+    text('login-guidance', notice);
+    byId('login-guidance').hidden = !(h.login_blocked || recovery.reason) || !notice;
     text('login-summary', recovery.attempts ? 'Last attempt ' + age(ages.login_attempt) +
       ' · ' + recovery.attempts + (recovery.attempts === 1 ? ' attempt' : ' attempts') :
       (ages.health_success == null ? '' : 'Last verified ' + age(ages.health_success)));
     byId('login-link').hidden = !helpSignIn;
     byId('diagnostics-link').hidden = !!helpSignIn;
-    if (recovery.manual && !needsLogin) login.open = true;
-    needsLogin = !!recovery.manual;
+    if ((h.login_repair || setup) && !needsLogin) {
+      login.open = true;
+      if (setup && byId('login-credentials')) byId('login-credentials').open = true;
+    }
+    needsLogin = h.login_repair || setup;
     login.querySelectorAll('[data-login-action]').forEach(button => { button.disabled = !!h.login_blocked; });
     for (const [id, key] of [['wake','wake'],['health','health'],['health-success','health_success'],['scan','scan']]) {
       text('age-' + id, age(ages[key]));
@@ -177,7 +192,7 @@
   byId('fresh-scan-form').addEventListener('submit', event => {
     const button = event.currentTarget.querySelector('button');
     button.disabled = true;
-    button.textContent = 'Preparing resume…';
+    button.textContent = 'Preparing retry…';
   });
   setInterval(refreshHealth, 10000);
   document.addEventListener('visibilitychange', refreshHealth);

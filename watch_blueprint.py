@@ -1,11 +1,12 @@
 import hmac
-import os
 from datetime import date
 
 from flask import Blueprint, flash, redirect, render_template, request, session, url_for
 
+from airport_catalog import PDF_AIRPORT_GROUPS, airport_code
 from cache_db import ScanCacheDB
 from watch_service import (
+    WatchInputError,
     add_watch,
     check_watches,
     delete_watch,
@@ -33,32 +34,37 @@ def create_watch_blueprint(scan_db: ScanCacheDB | None = None):
             return False
         return True
 
+    def render_watches(values, error=None):
+        # Re-display only travel choices, never a token or an arbitrary form key.
+        form = {key: values.get(key, '').strip()[:120] for key in
+                ('origin', 'destination', 'date_from', 'date_to', 'any_date')}
+        cities = [(name, airport_code(name) if name.casefold() not in PDF_AIRPORT_GROUPS else 'All airports')
+                  for name in watch_city_options(scan_db)]
+        return render_template(
+            "watches.html", watches=list_watches(), matches=recent_matches(limit=40),
+            form=form, show_form=bool(error or any(form.values())), error=error,
+            cities=cities, today=date.today().isoformat(), notification_status=notification_status(),
+        )
+
     @bp.get("/watches")
     def watchlist():
-        notify_status = notification_status()
-        return render_template(
-            "watches.html",
-            watches=list_watches(),
-            matches=recent_matches(limit=40),
-            cities=watch_city_options(scan_db),
-            today=date.today().isoformat(),
-            notifications_enabled=os.environ.get("AYCF_NOTIFICATIONS", "true").lower() not in {"0","false","off","no"},
-            notification_status=notify_status,
-        )
+        return render_watches(request.args)
 
     @bp.post("/watches/add")
     def add():
         if not require_csrf():
             return redirect(url_for("watches.watchlist"))
-        origin=(request.form.get("origin") or "").strip(); destination=(request.form.get("destination") or "").strip()
-        any_date=(request.form.get("any_date") or "") == "1"
-        date_from=(request.form.get("date_from") or "").strip(); date_to=(request.form.get("date_to") or "").strip() or date_from
+        origin = request.form.get("origin", "").strip()
+        destination = request.form.get("destination", "").strip()
+        any_date = request.form.get("any_date") == "1"
+        date_from = request.form.get("date_from", "").strip()
+        date_to = request.form.get("date_to", "").strip()
         try:
-            add_watch(origin,destination,date_from,date_to,any_date=any_date)
-            date_label = "any date" if any_date else (date_from if date_from == date_to else f"{date_from} → {date_to}")
-            flash(f"Watch added: {origin} → {destination} · {date_label}.","success")
-        except Exception as exc:
-            flash(str(exc),"danger")
+            add_watch(origin, destination, date_from, date_to, any_date=any_date)
+        except WatchInputError as exc:
+            return render_watches(request.form, exc), 422
+        date_label = "any date" if any_date else (date_from if not date_to or date_from == date_to else f"{date_from} → {date_to}")
+        flash(f"Watch added: {origin} → {destination} · {date_label}.", "success")
         return redirect(url_for("watches.watchlist"))
 
     @bp.post("/watches/<int:watch_id>/toggle")

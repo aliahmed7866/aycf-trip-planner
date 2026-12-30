@@ -1,0 +1,27 @@
+#trip-search { padding:clamp(10px, 3vw, 24px); }
+#short-trip-form { display:grid; gap:8px; grid-template-columns:minmax(0,1fr); }
+#short-trip-form > details > summary {
+  display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between;
+  gap:4px 10px; min-height:44px; padding-block:5px; font-size:.86rem;
+  border-bottom:1px solid var(--line);
+}
+#short-trip-form > details > summary strong { color:var(--accent-2); }
+#short-trip-form > details[open] > summary { margin-bottom:12px; }
+#weekend-presets { display:flex; gap:5px; flex-wrap:wrap; margin:0 !important; }
+#weekend-presets[hidden] { display:none; }
+#weekend-presets .btn { flex:1 1 auto; font-size:.8rem; padding:.35rem; min-height:44px; }
+#trip-date-notice { color:var(--amber); }
+.trip-essentials { display:grid; gap:8px; grid-template-columns:repeat(auto-fit,minmax(min(14rem,100%),1fr)); }
+#short-trip-form :is(input[type=datetime-local],select) { width:100%; min-width:0; min-height:44px; }
+#short-trip-form :is(.trip-choice, fieldset, details) { min-width:0; }
+@media(max-width:767px) {
+  .short-trips .postcard { min-height:74px; margin-bottom:10px; padding-block:10px; }
+  .short-trips .postcard .scene-caption { display:none; }
+  #short-trip-form .form-label { margin-bottom:3px; }
+  #short-trip-form { gap:5px; }
+}
+@media(max-height:690px) and (max-width:767px) {
+  .short-trips .postcard { min-height:50px; padding:9px 12px; margin-bottom:6px; }
+  .short-trips .postcard .eyebrow { display:none; }
+  .short-trips main { padding-top:6px; }
+}

@@ -1,5 +1,6 @@
 """Saved plans survive scan changes; exports retain exact instants without live APIs."""
 from copy import deepcopy
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,12 @@ from notebook_blueprint import create_notebook_blueprint
 from trip_notebook import calendar_text, list_trips, normalize_snapshot, remove_trip, save_trip, snapshot_for_result
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(autouse=True)
+def before_saved_flights(monkeypatch):
+    # The fixtures use the UK clock change on a fixed March weekend.
+    monkeypatch.setattr('flight_eligibility.now_utc', lambda: datetime(2027, 3, 27, 12, tzinfo=timezone.utc))
 
 
 def route(code='W1234', origin='London Luton', destination='Budapest'):
@@ -213,6 +220,9 @@ def test_browser_save_compare_download_and_remove(notebook_app, width, tmp_path)
             choices = page.locator('input[name=compare]')
             for choice in choices.all()[:3]: choice.check()
             playwright.expect(choices.nth(3)).to_be_disabled()
+            nearby = page.get_by_role('button', name='Compare 3 trips')
+            playwright.expect(nearby).to_be_visible()
+            assert nearby.evaluate('el => el.closest("article").querySelector("input[name=compare]").checked')
             page.get_by_role('button', name='Compare selected').click()
             playwright.expect(page.get_by_role('heading', name='Compare your options')).to_be_visible()
             assert page.locator('.compare-trips thead th').count() == 4
@@ -233,3 +243,16 @@ def test_browser_save_compare_download_and_remove(notebook_app, width, tmp_path)
             browser.close()
     finally:
         server.shutdown(); thread.join(timeout=5)
+
+
+def test_previously_saved_evidence_rolls_forward_without_rewriting_the_trip(monkeypatch):
+    value = sample()
+    value['legs'][0].update(checked_utc='2027-03-24T01:00:00Z', check_complete=True)
+    monkeypatch.setattr('flight_eligibility.now_utc', lambda: datetime(2027, 3, 25, 3, tzinfo=timezone.utc))
+    identity, _ = save_trip(value)
+    before = list_trips()[0]
+    assert 'Opens later' in before['status'] and 'Recheck needed' in before['status']
+    monkeypatch.setattr('flight_eligibility.now_utc', lambda: datetime(2027, 3, 28, 8, tzinfo=timezone.utc))
+    after = list_trips()[0]
+    assert after['id'] == identity and 'Departed' in after['status']
+    assert before['updated_at'] == after['updated_at']

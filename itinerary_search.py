@@ -1,12 +1,13 @@
 """Build multi-stop AYCF itineraries entirely from the morning SQLite cache."""
 
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
+from flight_eligibility import elapsed_minutes, journey_minutes
 from scanner import Flight
 from search_cache import SearchCache
 from scan_scope import endpoint_matches as physical_endpoint_matches
-from scan_scope import AIRPORT_GROUPS, normalize_name, endpoint_excluded, journey_hubs
+from scan_scope import AIRPORT_GROUPS, endpoint_key, endpoint_excluded, journey_hubs, normalize_name
 
 
 def _graph_paths(adj, origin: str, destination: Optional[str], max_stops: int, approved_hubs=None):
@@ -43,8 +44,14 @@ def _flight_options(db, pdf_run_id: str, origin: str, destination: str, around: 
                     min_transfer_minutes=120, max_transfer_minutes=48 * 60) -> List[Flight]:
     """Load onward flights across this run's cached dates, including long stopovers."""
     rows: List[Flight] = []
-    earliest = around + timedelta(minutes=min_transfer_minutes)
-    latest = around + timedelta(minutes=max_transfer_minutes) if max_transfer_minutes else None
+    def shifted(minutes):
+        delta = timedelta(minutes=minutes)
+        if around.tzinfo is None:
+            return around + delta
+        return (around.astimezone(timezone.utc) + delta).astimezone(around.tzinfo)
+
+    earliest = shifted(min_transfer_minutes)
+    latest = shifted(max_transfer_minutes) if max_transfer_minutes else None
     window_end = getattr(db, "end", None)
     if window_end:
         # Inspect every eligible date, not just completed checks. This preserves
@@ -64,7 +71,7 @@ def _flight_options(db, pdf_run_id: str, origin: str, destination: str, around: 
         found = db.get_flights(origin, destination, travel_day, pdf_run_id)
         if found:
             rows.extend(found)
-    rows.sort(key=lambda f: f.departure)
+    rows.sort(key=lambda f: f.departure.replace(tzinfo=None))
     return rows
 
 
@@ -82,20 +89,20 @@ def _same_physical_connection(previous: Flight, following: Flight, logical_hub: 
     logical = (logical_hub or "").strip()
     if not previous_airport or not following_airport:
         return True
-    if previous_airport.casefold() == following_airport.casefold():
+    if endpoint_key(previous_airport) == endpoint_key(following_airport):
         return True
     # If either side is still the legacy logical label, there is not enough
     # historical information to prove an airport mismatch. Do not guess.
-    if previous_airport.casefold() == logical.casefold() or following_airport.casefold() == logical.casefold():
-        return True
-    return False
+    return normalize_name(logical) in AIRPORT_GROUPS and any(
+        normalize_name(name) == normalize_name(logical) for name in (previous_airport, following_airport))
 
 
-def _combine_cached_path(db, run_id, path, search_day, min_transfer_minutes, max_transfer_minutes):
+def _combine_cached_path(db, run_id, path, search_day, min_transfer_minutes, max_transfer_minutes,
+                         earliest_departure=None):
     """Yield in flight order so the caller can stop once enough eligible trips exist."""
     def extend(legs):
         if len(legs) == len(path) - 1:
-            waits = [int((nxt.departure - prev.arrival).total_seconds() // 60)
+            waits = [int(elapsed_minutes(prev.arrival, nxt.departure))
                      for prev, nxt in zip(legs, legs[1:])]
             yield {"path": path, "legs": [flight.to_dict() for flight in legs],
                    "connection_minutes": min(waits) if waits else None,
@@ -105,13 +112,16 @@ def _combine_cached_path(db, run_id, path, search_day, min_transfer_minutes, max
         origin, dest = path[len(legs):len(legs) + 2]
         for flight in _flight_options(db, run_id, origin, dest, previous.arrival,
                                       min_transfer_minutes, max_transfer_minutes):
-            wait = (flight.departure - previous.arrival).total_seconds() / 60
+            wait = elapsed_minutes(previous.arrival, flight.departure)
             if wait < min_transfer_minutes or (max_transfer_minutes and wait > max_transfer_minutes):
                 continue
             if _same_physical_connection(previous, flight, origin):
                 yield from extend(legs + [flight])
 
     for first in db.get_flights(path[0], path[1], search_day, run_id) or ():
+        if earliest_departure is not None and (
+                not first.evidence['departure_iso'] or first.departure.astimezone(timezone.utc) < earliest_departure):
+            continue
         yield from extend([first])
 
 
@@ -133,6 +143,7 @@ def cached_scan_itineraries(
     requested_origins=None,
     requested_destinations=None,
     scope=None,
+    earliest_departure=None,
 ) -> Tuple[List[Dict[str, Any]], int]:
     """Search cached 1-3 leg journeys, applying eligibility before truncation.
 
@@ -174,6 +185,7 @@ def cached_scan_itineraries(
                 day,
                 max(120, int(min_transfer_minutes)),
                 max(120, int(max_transfer_minutes)) if max_transfer_minutes else 0,
+                earliest_departure,
             )
             path_eligible = False
             for combo in combos:
@@ -184,11 +196,12 @@ def cached_scan_itineraries(
                     continue
                 if not endpoint_matches(legs[-1]["destination"], requested_destinations):
                     continue
-                duration = (datetime.fromisoformat(legs[-1]["arrival"]) - datetime.fromisoformat(legs[0]["departure"])).total_seconds() / 60
+                duration = journey_minutes(legs)
                 if max_journey_minutes and duration > max_journey_minutes:
                     continue
                 path_eligible = True
-                signature = tuple((leg["flight_code"], leg["departure"], leg["arrival"]) for leg in combo["legs"])
+                signature = tuple((endpoint_key(leg['origin']), endpoint_key(leg['destination']),
+                                   leg['flight_code'], leg['departure_iso'] or leg['departure']) for leg in legs)
                 if signature in seen:
                     continue
                 seen.add(signature)
@@ -209,4 +222,6 @@ def endpoint_matches(actual, requested):
     """A concrete airport selection must have concrete cached evidence."""
     if not requested:
         return True
+    if normalize_name(actual) in AIRPORT_GROUPS:
+        return any(normalize_name(actual) == normalize_name(wanted) for wanted in requested)
     return any(physical_endpoint_matches(actual, wanted) for wanted in requested)

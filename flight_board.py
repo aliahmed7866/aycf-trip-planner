@@ -6,14 +6,15 @@ from airport_catalog import CURRENT_WIZZ_IATA, airport_code, airport_labels
 from scan_scope import (AIRPORT_GROUPS, concrete_route_allowed, endpoint_key,
                         endpoint_matches, normalize_name)
 from search_support import planner_url
-from short_trips import flight_local_times, leg_evidence
+import flight_eligibility
+from short_trips import leg_evidence
 
 
 PAGE_SIZE = 24
 
 
 def _utc_now():
-    return datetime.now(timezone.utc)
+    return flight_eligibility.now_utc()
 
 
 def _code(name):
@@ -44,19 +45,9 @@ def _checked(value):
 
 def _status(row, now):
     """Return no card for a closed window, including flights already gone."""
-    if not row['local']:
-        return 'Verify times', None
-    departure = row['dep'].astimezone(timezone.utc)
+    departure = row['dep'].astimezone(timezone.utc) if row['local'] else None
     evidence = leg_evidence(departure, row['fetched_at'], now)
-    if evidence['window'] == 'closed':
-        return None, None
-    if not row['check_complete']:
-        return 'Awaiting refresh', evidence['opens_at']
-    if evidence['freshness'] != 'recent':
-        return 'Recheck needed', evidence['opens_at']
-    if evidence['window'] == 'later':
-        return 'Opens later', evidence['opens_at']
-    return 'Available when checked', None
+    return flight_eligibility.flight_status(evidence, row['check_complete']), evidence['opens_at']
 
 
 def _day_label(day, today):
@@ -81,25 +72,12 @@ def _inventory(db, ctx, today, now):
             destination = row['physical_destination'] or row['destination']
             if not concrete_route_allowed(origin, destination, ctx['scope']):
                 continue
-            try:
-                dep = datetime.fromisoformat(row['departure'])
-                arr = datetime.fromisoformat(row['arrival'])
-                day = date.fromisoformat(row['travel_date'])
-            except (ValueError, TypeError):
-                continue
             flight = dict(row)
-            try:
-                dep, arr = flight_local_times(flight, origin, destination)
-                flight['local'] = True
-            except (ValueError, TypeError, OverflowError):
-                # Legacy checks can have only a city label and scan clocks.
-                if dep.date() != day or (dep.tzinfo is None) != (arr.tzinfo is None) or arr <= dep:
-                    continue
-                flight['local'] = False
-            flight['dep'] = dep
-            flight['status'], flight['opens_at'] = _status(flight, now)
-            if flight['status'] is None:
+            resolved = flight_eligibility.assess_flight(flight, now)
+            if resolved is None:
                 continue
+            flight.update(resolved)
+            arr, day = flight['arr'], flight['day']
             signature = (origin, destination, row['flight_code'], row['departure'], row['arrival'])
             if signature in seen:
                 continue
@@ -134,7 +112,7 @@ def flight_board(db, ctx, today, args):
     page = max(1, min(args.get('page', 1, type=int), page_count))
     visible = shown[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]
     for row in visible:
-        row['checked'] = _checked(row['fetched_at'])
+        row['checked'] = _checked(row['checked_utc'])
         row['plan'] = planner_url([row['origin']], [row['destination']], row['travel_date'])
     active = {key: value for key, value in filters.items() if value}
     return dict(flights=visible, filters=filters, active=active, airports=options,

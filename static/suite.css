@@ -160,3 +160,23 @@ pre { color: var(--text); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
 }
+
+/* Keep long place names and native controls inside narrow columns. */
+main { overflow-wrap:anywhere; }
+main :where(.btn, input, select, textarea) { max-width:100%; }
+main :where(.d-grid, .d-flex) > * { min-width:0; }
+main .form-check-input { flex-shrink:0; }
+@media (max-width: 767px) {
+  main .row { --bs-gutter-x:min(1rem, 22px); }
+  main :is(.p-3, .p-4, .px-3, .px-4) { padding-inline:min(1rem,16px) !important; }
+  main input:is([type=date],[type=datetime-local]) { padding-inline:6px; }
+  main .postcard > div { min-width:0; }
+  main .postcard { gap:8px; flex-wrap:wrap; container-type:inline-size; }
+  @container (width < 16rem) {
+    .postcard > div { width:100%; }
+    main .postcard .scene-caption, main .postcard .scene-picker {
+      position:relative; inset:auto; margin-left:auto; max-width:100%;
+    }
+    main .postcard::before { background:linear-gradient(90deg, var(--sky-wash) 45%, transparent); }
+  }
+}

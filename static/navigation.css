@@ -1,3 +1,10 @@
+/* The bars grow with system text size. Reserve their actual height so page
+   anchors, focused controls and temporary actions stay in the usable area. */
+:root { --bottom-nav-height: 0px; --topbar-height: 75px; }
+html { scroll-padding-block: calc(var(--topbar-height) + 12px) calc(var(--bottom-nav-height) + var(--action-bar-height, 0px) + 12px); }
+main { padding-bottom: calc(var(--bottom-nav-height) + var(--action-bar-height, 0px) + 34px); }
+.brand, .nav-pillbar { min-width: 0; flex-wrap: wrap; }
+.brand span { overflow-wrap:anywhere; }
 .topbar { position: sticky; top: 0; z-index: 1030; background: var(--panel); border-bottom: 1px solid var(--line); }
 .topbar-inner, .brand, .topbar-tools, .nav-pillbar { display: flex; align-items: center; }
 .topbar-inner { min-height: 74px; justify-content: space-between; gap: 10px; padding-block: env(safe-area-inset-top) 0; }
@@ -24,6 +31,7 @@
 [data-install-aycf] { width: 100%; border: 0; border-top: 1px solid var(--line); margin-top: 5px; background: transparent; color: var(--accent); cursor: pointer; border-radius: 0 0 8px 8px; }
 .bottom-nav { display: none; }
 @media (max-width: 1023.98px) {
+  :root { --bottom-nav-height: calc(68px + env(safe-area-inset-bottom)); --topbar-height: 63px; }
   .desktop-nav { display: none; }
   .topbar-inner { min-height: 62px; }
   .topbar-tools { gap: 6px; }
@@ -31,7 +39,7 @@
   .brand img { width: 34px; height: 34px; }
   .mobile-bookmark { display: grid; border: 0; background: transparent; }
   .bottom-nav {
-    display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0,1fr); gap: 2px;
+    display: flex; flex-wrap: wrap; gap: 2px;
     position: fixed; z-index: 1040; left: 0; right: 0; bottom: 0;
     padding: 7px max(6px,env(safe-area-inset-right)) calc(7px + env(safe-area-inset-bottom)) max(6px,env(safe-area-inset-left));
     background: var(--panel); border-top: 1px solid var(--line); box-shadow: 0 -4px 16px #20190709;
@@ -41,8 +49,14 @@
     min-height: 53px; height: 100%; border-radius: 13px; text-align: center; line-height: 1.15;
     font-size: clamp(.64rem,2.9vw,.82rem); font-weight: 700; color: var(--muted);
   }
-  .nav-more-menu { position: fixed; right: 10px; bottom: calc(76px + env(safe-area-inset-bottom)); }
-  main { padding-bottom: calc(102px + env(safe-area-inset-bottom)); }
+  .bottom-nav > * { flex: 1 1 3rem; min-width: 0; overflow-wrap: anywhere; }
+  .bottom-nav > a { height: auto; }
+  .nav-more-menu { position:fixed; right:10px; bottom: calc(var(--bottom-nav-height) + 6px); max-height: calc(100dvh - var(--bottom-nav-height) - 16px); }
+  .topbar { container-type: inline-size; }
+  @container (width < 17rem) {
+    .brand { flex-wrap:nowrap; }
+    .brand span { font-size:.88rem; }
+  }
 }
 @media (max-width: 355px) {
   .brand { font-size: 1.1rem; }

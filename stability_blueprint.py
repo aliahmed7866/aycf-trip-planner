@@ -153,7 +153,7 @@ def page():
 
     return render_template(
         "stability.html",
-        rows=rows[:500], stats=cache.get("stats", {}), external=cache.get("external", {}),
+        has_history=bool(all_rows), rows=rows[:500], stats=cache.get("stats", {}), external=cache.get("external", {}),
         origins=sorted({r["origin"] for r in all_rows} | set(scope.get("origins") or []) | {"London"}),
         destinations=sorted({r["destination"] for r in all_rows} | {"London Gatwick", "London Luton", "London"}),
         filters={"origin": origin, "destination": destination, "sort": sort, "q": query, "show_excluded": show_excluded},
@@ -173,6 +173,8 @@ def recommendations_page():
     ]
     values = request.form if request.method == "POST" else request.args
     mode = (values.get("mode") or "season").strip().lower()
+    if mode not in {"season", "month"}:
+        mode = "season"
     season = (values.get("season") or "summer").strip().lower()
     if season not in SEASONS:
         season = "summer"
@@ -190,8 +192,10 @@ def recommendations_page():
     destination_options = recommendation_destinations(
         cache["rows"], uk_origins, scope.get("connection_hubs") or []
     )
-    destination_options = sorted(set(destination_options) | set(load_preferred_destinations()))
+    saved = load_preferred_destinations()
+    destination_options = sorted(set(destination_options) | set(saved))
     allowed_destinations = set(destination_options)
+    selected_destinations = saved
     if request.method == "POST":
         if not _csrf_ok():
             flash("Your preferences form expired. Please try again.", "warning")
@@ -201,16 +205,15 @@ def recommendations_page():
             destination = str(value or "").strip()
             if destination in allowed_destinations and destination not in selected_destinations:
                 selected_destinations.append(destination)
-        save_preferred_destinations(selected_destinations)
-        flash("Preferred destinations saved. The next scan prioritises their UK and approved-hub legs; scan exclusions take precedence.", "success")
-        return redirect(url_for(
-            "stability.recommendations_page", mode=mode, season=season,
-            month=month or 7, origin=origin, trip_type=trip_type,
-        ))
-    selected_destinations = [
-        destination for destination in load_preferred_destinations()
-        if destination in allowed_destinations
-    ]
+        # Preview (including an implicit Enter submit) never updates scan scope.
+        if request.form.get("action") == "save":
+            save_preferred_destinations(selected_destinations)
+            flash("Scan priorities saved." if selected_destinations else "Destination priorities cleared.", "success")
+            return redirect(url_for(
+                "stability.recommendations_page", mode=mode, season=season,
+                month=month or 7, origin=origin, trip_type=trip_type,
+            ))
+
     trips = recommend_trips(
         cache["rows"], uk_origins, scope.get("connection_hubs") or [],
         month=month, season=season,
@@ -224,7 +227,8 @@ def recommendations_page():
         season=season, seasons=SEASONS, months=[(i, month_name[i]) for i in range(1, 13)],
         selected_months=months, period_label=period_label, scope=scope, uk_origins=uk_origins,
         origin=origin, trip_type=trip_type, destination_options=destination_options,
-        selected_destinations=selected_destinations,
+        selected_destinations=selected_destinations, saved_destinations=saved,
+        preview=request.method == "POST",
         paused_destinations=[name for name in selected_destinations if endpoint_excluded(name, scope)],
         direct_count=sum(1 for trip in trips if trip["is_direct"]),
         connected_count=sum(1 for trip in trips if not trip["is_direct"]),

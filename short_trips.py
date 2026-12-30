@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 from dateutil import parser, tz
 from airport_catalog import airport_code, country_for
-from scan_scope import concrete_route_allowed, endpoint_key, endpoint_matches, endpoint_excluded, transit_scope, journey_hubs
+from scan_scope import AIRPORT_GROUPS, normalize_name, concrete_route_allowed, endpoint_key, endpoint_matches, endpoint_excluded, transit_scope, journey_hubs
 
 UTC = timezone.utc
 UK_ZONE = ZoneInfo('Europe/London')
@@ -111,8 +111,10 @@ def flight_local_times(row, origin, destination):
 
 
 def leg_evidence(departure, fetched_at, now):
-    remaining = departure - now
-    if remaining < BOOKING_CLOSES:
+    remaining = departure - now if departure is not None else None
+    if remaining is None:
+        window = 'unknown'
+    elif remaining < BOOKING_CLOSES:
         window = 'closed'
     elif remaining > BOOKING_OPENS:
         window = 'later'
@@ -177,7 +179,7 @@ def released_short_trips(db, run_id, scope, origins, returns, *, leave_after=Non
     # Each stored flight came from a successful concrete check in this run.
     with db.connect() as conn:
         rows = [dict(r) for r in conn.execute('''
-            SELECT f.* FROM route_flights f JOIN route_checks c
+            SELECT f.*, c.complete AS check_complete FROM route_flights f JOIN route_checks c
               ON f.pdf_run_id=c.pdf_run_id AND f.origin=c.origin
              AND f.destination=c.destination AND f.travel_date=c.travel_date
             WHERE f.pdf_run_id=? ORDER BY f.departure, f.flight_code
@@ -189,7 +191,9 @@ def released_short_trips(db, run_id, scope, origins, returns, *, leave_after=Non
         origin = row.get('physical_origin') or row['origin']
         destination = row.get('physical_destination') or row['destination']
         # A grouped airport cannot prove a physical return or connection.
-        if not airport_code(origin) or not airport_code(destination):
+        if (not airport_code(origin) or not airport_code(destination)
+                or (not row.get('physical_origin') and normalize_name(origin) in AIRPORT_GROUPS)
+                or (not row.get('physical_destination') and normalize_name(destination) in AIRPORT_GROUPS)):
             report['omitted_times'] += 1
             continue
         if not concrete_route_allowed(origin, destination, transit):
@@ -285,6 +289,7 @@ def released_short_trips(db, run_id, scope, origins, returns, *, leave_after=Non
 
     def public_leg(leg):
         return {key: leg[key] for key in ('origin', 'destination', 'flight_code', 'fetched_at', 'window', 'opens_at', 'freshness', 'checked_utc')} | {
+            'check_complete': bool(leg['check_complete']),
             'departure': leg['dep_local'].strftime('%a %d %b %H:%M'),
             'arrival': leg['arr_local'].strftime('%a %d %b %H:%M'),
             'departure_iso': leg['dep_local'].isoformat(),
@@ -318,7 +323,7 @@ def released_short_trips(db, run_id, scope, origins, returns, *, leave_after=Non
                 travel = ((out[-1]['arr'] - out[0]['dep']) + (ret[-1]['arr'] - ret[0]['dep'])).total_seconds() / 60
                 legs = out + ret
                 opens_later = any(leg['window'] == 'later' for leg in legs)
-                needs_recheck = any(leg['freshness'] != 'recent' for leg in legs)
+                needs_recheck = any(leg['freshness'] != 'recent' or not leg['check_complete'] for leg in legs)
                 priority = (travel, -daylight, len(legs)) if sort_by == 'travel' else (-daylight, len(legs), travel)
                 report['total'] += 1
                 yield {'destination': destination, 'origin': out[0]['origin'], 'return_airport': ret[-1]['destination'],

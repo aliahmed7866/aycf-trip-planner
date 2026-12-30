@@ -1,4 +1,5 @@
 import tempfile
+import time
 import unittest
 from datetime import date, timedelta
 from pathlib import Path
@@ -25,7 +26,7 @@ class WatchNotificationTests(unittest.TestCase):
             class DummyScanDB:
                 pass
 
-            with patch("watch_service.available_dates_for_watch", return_value={travel_day}), patch(
+            with patch("watch_service._watch_evidence", return_value=({travel_day: time.time() + 3600}, {travel_day})), patch(
                 "watch_service.send_termux_notification",
                 side_effect=[(False, "Termux API permission denied"), (True, "Notification submitted to Android.")],
             ):
@@ -71,12 +72,22 @@ class WatchNotificationTests(unittest.TestCase):
                     notified_at TEXT,
                     UNIQUE(watch_id, flight_date)
                 );
+                INSERT INTO flight_watches(id, origin, destination, date_from, date_to, created_at)
+                    VALUES(1, 'LPL', 'BUD', '2026-12-31', '2026-12-31', '2026-12-30');
+                INSERT INTO flight_watch_matches(watch_id, flight_date, first_seen_at, last_seen_at, notified_at)
+                    VALUES(1, '2026-12-31', '2026-12-30', '2026-12-30', '2026-12-30');
                 """)
             watch_service.init_watch_db(db_path)
             with watch_service._connect(db_path) as conn:
                 columns = {row["name"] for row in conn.execute("PRAGMA table_info(flight_watch_matches)")}
+                match = conn.execute("SELECT * FROM flight_watch_matches WHERE watch_id=1").fetchone()
             self.assertIn("notification_attempted_at", columns)
             self.assertIn("notification_error", columns)
+            self.assertIn("valid_until", columns)
+            self.assertIsNone(match["valid_until"])
+            self.assertEqual(match["notified_at"], "2026-12-30")
+            self.assertEqual(watch_service.list_watches(db_path)[0]["previous_matches"], 1)
+            self.assertEqual(watch_service.recent_matches(db_path), [])
 
     def test_run_notification_uses_named_channel_when_supported(self):
         notification = "/usr/bin/termux-notification"

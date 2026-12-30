@@ -298,13 +298,13 @@ class ScanCacheDB:
             return None
         return self._flights_from_rows(rows)
 
-    def search_snapshot(self, pdf_run_id):
+    def search_snapshot(self, pdf_run_id, *, include_evidence=False):
         """Read one run consistently for a search, without holding SQLite open."""
         routes, groups = set(), {}
         with self.connect() as db:
             for row in db.execute("""
-                SELECT c.origin, c.destination, c.travel_date, c.complete, c.flight_count,
-                       f.flight_code, f.departure, f.arrival, f.departure_text, f.arrival_text,
+                SELECT c.origin, c.destination, c.travel_date, c.complete AS check_complete, c.flight_count,
+                       f.fetched_at, f.flight_code, f.departure, f.arrival, f.departure_text, f.arrival_text,
                        f.duration, f.physical_origin, f.physical_destination
                 FROM route_checks c LEFT JOIN route_flights f
                   ON f.pdf_run_id=c.pdf_run_id AND f.origin=c.origin
@@ -312,19 +312,22 @@ class ScanCacheDB:
                 WHERE c.pdf_run_id=? ORDER BY f.departure
             """, (pdf_run_id,)):
                 pair = row["origin"], row["destination"]
-                if row["complete"] or row["flight_count"] > 0:
+                if row["check_complete"] or row["flight_count"] > 0:
                     routes.add(pair)
                 key = (*pair, row["travel_date"])
                 if row["flight_code"] is not None:
                     groups.setdefault(key, []).append(row)
-                elif row["complete"]:
-                    groups[key] = []  # An incomplete empty check remains unknown.
+                elif row["check_complete"] and not row["flight_count"]:
+                    # A positive count without its physical flights is not a verified zero.
+                    groups[key] = []
 
         def lookup(origin, destination, travel_day):
             # Parse only requested rows. A bad timestamp elsewhere in the run
             # must not prevent unrelated routes being searched.
             rows = groups.get((origin, destination, travel_day.isoformat()))
-            return self._flights_from_rows(rows) if rows is not None else None
+            if include_evidence or rows is None:
+                return rows
+            return self._flights_from_rows(rows)
 
         return routes, lookup
 

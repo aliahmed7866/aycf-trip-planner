@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}{{ origin }} → {{ destination }} · Stability{% endblock %}
+{% block title %}{{ origin }} → {{ destination }} · Route history{% endblock %}
 {% block content %}
 {% if current.excluded|default(false) %}<div class="alert alert-warning">This route is excluded from scanning. The evidence below is retained history.</div>{% endif %}
 {% if current.pending_scope|default(false) %}<div class="alert alert-warning">Scan exclusions changed. Current coverage will update after the next completed scan.</div>{% endif %}
@@ -7,7 +7,7 @@
 <style>
   .heatmap-grid{display:grid;grid-template-columns:repeat(31,minmax(8px,1fr));gap:3px}.heat-cell{aspect-ratio:1;border-radius:3px;background:var(--line)}.heat-cell.on{background:var(--accent)}.heat-cell.peak{outline:1px solid var(--clay)}.month-bar{height:8px;border-radius:999px;background:var(--line);overflow:hidden}.month-fill{height:100%;background:currentColor}.weekday-grid{display:grid;grid-template-columns:repeat(7,1fr);gap:8px}@media(max-width:700px){.heatmap-grid{grid-template-columns:repeat(21,minmax(7px,1fr))}.weekday-grid{grid-template-columns:repeat(4,1fr)}}
 </style>
-<section class="page-header"><div><a href="{{ url_for('stability.page') }}" class="muted small text-decoration-none">← All route stability</a><div class="eyebrow mt-3 mb-2">Route intelligence</div><h1 class="hero-title mb-3">{{ origin }} → {{ destination }}</h1><p class="hero-subtitle mb-0">Historical behaviour is advisory. The latest local scan remains the source of truth for current AYCF availability.</p></div></section>
+<section class="page-header"><div><a href="{{ url_for('stability.page') }}" class="muted small text-decoration-none">← Route history</a><div class="eyebrow mt-3 mb-2">Route intelligence</div><h1 class="hero-title mb-3">{{ origin }} → {{ destination }}</h1><p class="hero-subtitle mb-0">Historical behaviour is advisory. The latest local scan remains the source of truth for current AYCF availability.</p></div></section>
 <div class="row g-3 mb-4">
   <div class="col-6 col-lg-3"><div class="surface-flat metric"><div class="metric-kicker">Recent 30d</div><div class="metric-value">{{ route.recent_30d if route.recent_30d is not none else '—' }}{% if route.recent_30d is not none %}%{% endif %}</div><div class="metric-label">archive appearance rate</div></div></div>
   <div class="col-6 col-lg-3"><div class="surface-flat metric"><div class="metric-kicker">Weighted baseline</div><div class="metric-value">{{ route.archive_score }}%</div><div class="metric-label">recent observations weighted more</div></div></div>

@@ -241,3 +241,23 @@ def test_hub_shows_scan_pause_without_marking_running_planner_offline(state, mon
     response = client.post('/apps/aycf/action/morning_scan', data={'csrf_token': token})
     assert response.status_code == 302
     start.assert_not_called()
+
+
+def test_sign_in_recovery_deadline_applies_to_each_local_action(monkeypatch):
+    monkeypatch.setattr(health_ui, "recovery_status", lambda: {
+        "reason": "temporary", "waiting": True, "manual": False, "retry_at": NOW + 1800,
+        "message": "Try again at 12:30 UTC."
+    })
+    launch = Mock()
+    monkeypatch.setattr(health_ui.subprocess, "Popen", launch)
+    client = health_app().test_client()
+    with client.session_transaction() as session:
+        session["csrf_token"] = "token"
+    for action in ("repair", "browser", "verify-login"):
+        response = client.post("/system/repair-auth", data={
+            "action": action, "csrf_token": "token", "username": "test", "password": "test"
+        })
+        assert response.status_code == 302
+    launch.assert_not_called()
+    assert client.get("/system/status.json").json["login_blocked"]
+    assert b"Try again at 12:30 UTC." in client.get("/system").data

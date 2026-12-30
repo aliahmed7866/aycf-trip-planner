@@ -8,6 +8,7 @@ from airport_catalog import airport_code, airport_labels
 from scan_scope import (AIRPORT_GROUPS, normalize_name, journey_hubs, endpoint_matches,
                         endpoint_excluded, endpoint_key, concrete_route_allowed)
 from scanner import CurrentRouteGraph
+from flight_eligibility import journey_minutes
 
 DEFAULT_MAX_STOPS = 2
 DEFAULT_MIN_TRANSFER = 120
@@ -87,13 +88,13 @@ def scanned_departures(db, run_id, scope, today):
     return scanned_airports(db, run_id, scope, today)[0]
 
 
-def planner_url(origins, destinations, start_date, days=1, stops=0, transfer=120, return_date=None):
+def planner_url(origins, destinations, start_date, days=1, stops=0, transfer=120, return_date=None, *, after=None):
     """Link to an editable search without copying the POST or a session token."""
     if 'index' not in current_app.view_functions:
         return None
     return url_for('index', edit='route', origins=origins, destinations=destinations,
                    start_date=start_date, days=days, max_stops=stops, min_transfer_minutes=transfer,
-                   return_start_date=return_date, _anchor='scan-form')
+                   return_start_date=return_date, after=after or None, _anchor='scan-form')
 
 
 def discovery_origins(departures):
@@ -144,9 +145,7 @@ def decorate_itineraries(items, max_journey_minutes=0):
             continue
         first, last = legs[0], legs[-1]
         try:
-            dep = datetime.fromisoformat(first["departure"])
-            arr = datetime.fromisoformat(last["arrival"])
-            total_minutes = max(0, int((arr - dep).total_seconds() // 60))
+            total_minutes = max(0, int(journey_minutes(legs)))
         except Exception:
             total_minutes = 0
         if max_journey_minutes and total_minutes > max_journey_minutes:
@@ -173,8 +172,8 @@ def decorate_itineraries(items, max_journey_minutes=0):
             "connection_minutes_list": waits,
             "connection_minutes": min(waits) if waits else None,
             "risky_connection": any(c["risky"] for c in connections),
-            "departure_time": first.get("departure", "")[11:16],
-            "arrival_time": last.get("arrival", "")[11:16],
+            "departure_time": (first.get("departure_iso") or first.get("departure", ""))[11:16],
+            "arrival_time": (last.get("arrival_iso") or last.get("arrival", ""))[11:16],
         })
         out.append(row)
     out.sort(key=lambda r: (r["stop_count"], r["risky_connection"], r.get("total_minutes", 0), r["legs"][0].get("departure", "")))
@@ -183,7 +182,9 @@ def decorate_itineraries(items, max_journey_minutes=0):
 
 def append_unique(target, seen, items):
     for item in items:
-        sig = tuple((leg.get("flight_code"), leg.get("departure"), leg.get("arrival")) for leg in item.get("legs") or [])
+        sig = tuple((endpoint_key(leg.get('origin')), endpoint_key(leg.get('destination')),
+                     leg.get('flight_code'), leg.get('departure_iso') or leg.get('departure'))
+                    for leg in item.get('legs') or [])
         if sig and sig not in seen:
             seen.add(sig)
             target.append(item)

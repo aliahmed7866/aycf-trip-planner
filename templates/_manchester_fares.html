@@ -3,16 +3,20 @@
     <summary>{% if via %}{{ fare_count }} priced departure{{ '' if fare_count == 1 else 's' }}{% else %}Airport prices from MAN{% endif %}{% if values.leave_on %} · {{ (values.leave_on|manchester_time)[:10] }}{% endif %}</summary>
     <p class="fare-caption">{% if via %}Local times · one adult · all prices. Confirm seats and bags before booking.{% else %}Direct flights at all prices. Local times. Prices can change.{% endif %} Onward matches use the current scan and filters.</p>
     {% if fare_count %}
-    <div class="fare-tools" hidden>
-      <label class="visually-hidden" for="fare-filter">Filter Manchester flights</label>
-      <input class="form-control" type="search" id="fare-filter" placeholder="{{ 'Airline or flight number' if via else 'Airport, code or airline' }}" autocomplete="off">
-      <p role="status" class="fare-caption" data-filter-count></p>
-    </div>
+    <form class="fare-tools" method="get" action="#fare-results">
+      {% for key,value in values.items() if value %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+      <label for="fare-filter">Filter direct fares only</label>
+      <div class="d-flex gap-2">
+        <input class="form-control" type="search" name="fare_q" value="{{ fare_query }}" maxlength="60" id="fare-filter" placeholder="{{ 'Airline or flight number' if via else 'Airport, code or airline' }}" autocomplete="off">
+        <button class="btn btn-outline-light btn-sm" type="submit">Filter</button>
+      </div>
+      <p role="status" class="fare-caption" data-filter-count>{% if fare_query %}{{ filtered_count if filtered_count else 'No' }} matching flight{{ '' if filtered_count == 1 else 's' }} · {% endif %}Journey counts stay the same. Choose a flight to see its connections.</p>
+    </form>
     {% endif %}
     <div class="daily-fares">
-    {% for day in visible_days %}
-    <section class="fare-day" data-date="{{ day.date }}">
-      <h3>{{ day.label }} <span>{% if via %}{{ day.rows|length }} fare{{ '' if day.rows|length == 1 else 's' }}{% else %}Ryanair · {{ day.state|lower }}{% endif %}</span></h3>
+    {% for day in visible_days if day.count or not fare_query %}
+    <section class="fare-day" data-date="{{ day.date }}" id="fares-{{ day.date }}" tabindex="-1">
+      <h3>{{ day.label }} <span>{{ day.count }} fare{{ '' if day.count == 1 else 's' }}{% if not via %} · Ryanair {{ day.state|lower }}{% endif %}</span></h3>
       {% if day.wanted and not via %}<p>{{ day.priced }} of {{ day.wanted }} transfer airports priced</p>{% endif %}
       {% for row in day.rows %}
       <div class="fare-line" data-hub="{{ row.hub }}" data-flight="{{ row.hub }} {{ row.name }} {{ row.airline }} {{ row.number }}">
@@ -25,8 +29,14 @@
         </div>
         <div><strong>£{{ row.price }}</strong>
           <small class="{{ 'fare-fit' if row.fits }}">{{ row.reason }}</small>
-          <a href="{{ row.link }}" rel="noopener noreferrer" target="_blank" aria-label="Recheck {{ row.hub }} for £{{ row.price }}">Recheck ↗</a>
+          <a href="{{ row.link }}" rel="noopener noreferrer" target="_blank" aria-label="Recheck {{ row.number }} MAN to {{ row.hub }} on {{ day.date }} at {{ row.dep }} for £{{ row.price }}">Recheck ↗</a>
         </div>
+      {% if row.fits or row.over %}
+      <div class="fare-link">
+        {% if row.over %}The Manchester leg must cost less than £40. {% endif %}
+        <a href="{{ url_for('feeders.page', **dict(values, flight=row.flight, leave_on=day.date, via=row.hub, budget='all' if row.over else values.budget)) }}#connections" aria-label="See journeys for {{ row.number }} to {{ row.hub }} on {{ day.date }} at {{ row.dep }}{% if row.over %} with All prices{% endif %}">See journeys{% if row.over %} · All prices{% endif %} →</a>
+      </div>
+      {% endif %}
       {% if row.detail %}<p class="fare-other" data-connection-timing>{{ row.detail }}</p>{% endif %}
       {% if row.alternative %}{% set alt = row.alternative %}
       <p class="fare-other" data-alternative>
@@ -39,10 +49,21 @@
       {% if via %}<p>No current quote. Other flights may be available.</p>
       {% else %}<p>{{ 'No current prices returned. Other flights may be available.' if day.state in ('Checked', 'Partial') else free_plan.message }}</p>{% endif %}
       {% endfor %}
-      {% if day.rows|length > 3 %}<button type="button" class="btn btn-outline-light btn-sm" data-show-fares hidden></button>{% endif %}
+      {% if day.count > 3 and not fare_query and not day.expanded %}
+        <a class="btn btn-outline-light btn-sm" data-show-fares href="{{ url_for('feeders.page', fare_day=day.date, **values) }}#fares-{{ day.date }}">Show more · {{ day.count }} flights</a>
+      {% elif day.expanded or day.pages > 1 %}
+        <nav class="manchester-actions" aria-label="Flights on {{ day.date }}">
+        {% if day.pages > 1 %}
+          {% if day.page > 1 %}<a data-fare-page href="{{ url_for('feeders.page', fare_day=day.date, fare_q=fare_query, fare_page=day.page-1, **values) }}#fares-{{ day.date }}">Previous</a>{% endif %}
+          <span>{{ day.page }} of {{ day.pages }}</span>
+          {% if day.page < day.pages %}<a data-fare-page href="{{ url_for('feeders.page', fare_day=day.date, fare_q=fare_query, fare_page=day.page+1, **values) }}#fares-{{ day.date }}">Next flights</a>{% endif %}
+        {% endif %}
+        {% if not fare_query %}<a data-fare-page href="{{ url_for('feeders.page', **values) }}#fares-{{ day.date }}">Show fewer</a>{% endif %}
+        </nav>
+      {% endif %}
     </section>
     {% else %}
-      <p class="manchester-small">No active Manchester dates. Select a date in the current scan.</p>
+      {% if not fare_query %}<p class="manchester-small">No active Manchester dates. Select a date in the current scan.</p>{% endif %}
     {% endfor %}
     </div>
   </details>

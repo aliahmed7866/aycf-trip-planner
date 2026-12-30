@@ -2,7 +2,7 @@
 import os
 import subprocess
 import sys
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from unittest.mock import patch
 
 import pytest
@@ -31,7 +31,10 @@ class Graph:
 
 
 @pytest.fixture
-def db(tmp_path):
+def db(tmp_path, monkeypatch):
+    # All synthetic departures must still be open, including 06:00 in Baku.
+    before = datetime.combine(DAY, datetime.min.time(), timezone.utc) - timedelta(hours=2)
+    monkeypatch.setattr('flight_eligibility.now_utc', lambda: before)
     return ScanCacheDB(str(tmp_path / 'cache.sqlite3'))
 
 
@@ -299,7 +302,11 @@ def test_multi_search_broad_defaults_ignore_old_duration_fields(db):
     assert response.json['max_layover_minutes'] == 2880
     assert response.json['max_journey_minutes'] == 0
     assert response.json['outbound'][0]['stop_count'] == 2
-    assert response.json['outbound'][0]['total_minutes'] == 60 * 60
+    # Terminal clocks in London and Kutaisi use different offsets.
+    from short_trips import airport_zone
+    start = datetime.combine(DAY, datetime.min.time(), airport_zone('London Gatwick'))
+    arrival = datetime.combine(DAY, datetime.min.time(), airport_zone('Kutaisi')) + timedelta(hours=66)
+    assert response.json['outbound'][0]['total_minutes'] == (arrival - (start + timedelta(hours=6))).total_seconds() // 60
 
 
 def test_results_filters_use_longest_layover_and_reset_restores_cards():
