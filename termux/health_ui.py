@@ -5,6 +5,7 @@ from __future__ import annotations
 import hmac
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -99,6 +100,64 @@ def _retry_timestamp(value) -> float:
         return 0
 
 
+def _utc_label(timestamp: float) -> str:
+    try:
+        return datetime.fromtimestamp(timestamp, timezone.utc).strftime('%d %b %Y, %H:%M:%S UTC') if timestamp else ''
+    except (ValueError, OverflowError, OSError):
+        return ''
+
+
+def _limit_history(shared: dict, blocked: bool, notice: bool) -> dict:
+    """Use the recorded response time, never a later supervisor wake or retry deadline."""
+    event = shared.get('last_limit')
+    if not isinstance(event, dict):
+        event = {}
+    observed = _utc_label(_retry_timestamp(event.get('observed_at'))) or _utc_label(
+        _retry_timestamp(shared.get('last_rate_limit_at')))
+    if not (observed or event or notice):
+        return {}
+    operation = {'availability': 'Flight search', 'session': 'Session check', 'stations': 'Airport lookup',
+                 'catalogue': 'Route catalogue', 'authentication': 'Sign-in'}.get(event.get('operation'))
+    facts = []
+    if operation:
+        facts.append(operation)
+    count = event.get('requests_60s')
+    if isinstance(count, int) and count >= 0:
+        facts.append(f"{count} request{'s' if count != 1 else ''} in the preceding minute")
+    if event.get('retry_after_kind') == 'missing':
+        facts.append('Wizz gave no retry time')
+    wait = _retry_timestamp(event.get('effective_wait_seconds'))
+    if wait:
+        duration = f'{wait / 60:g} min' if wait % 60 == 0 else f'{math.ceil(wait)}s'
+        source = {'policy': 'set by AYCF', 'server': 'requested by Wizz'}.get(event.get('deadline_source'), '')
+        facts.append(f'{duration} cooldown {source}'.strip())
+    return {'observed': observed or 'Time unavailable', 'facts': ' · '.join(facts),
+            'status': 'Active cooldown' if blocked else 'History · no active cooldown'}
+
+
+def service_retry_summary(scan: dict, supervisor: dict) -> dict:
+    """A retry timestamp is an earliest start, not a scheduled alarm."""
+    if scan.get('state') != 'service_unavailable':
+        return {}
+    # Older workers only saved the HTTP status in the scan message.
+    error = re.search(r'\bHTTP (5\d\d)\b', str(scan.get('message', '')))
+    code = str(scan.get('http_status') or (error.group(1) if error else ''))
+    reason = (f'Wizz returned a server error (HTTP {code}) during the scan.'
+              if re.fullmatch(r'5\d\d', code) else 'Wizz could not verify some searches.')
+    deadline = _retry_timestamp(scan.get('retry_at_epoch')) or _retry_timestamp(scan.get('retry_at'))
+    if not deadline and supervisor.get('state') == 'scan_retry_pending':
+        deadline = _retry_timestamp(supervisor.get('retry_at'))
+    when = _utc_label(deadline)
+    due = bool(when and deadline <= time.time())
+    if due:
+        schedule = f'Ready to retry since {when}. Waiting for the next scheduled wake.'
+    elif when:
+        schedule = f'AYCF can retry on the first scheduled wake at or after {when}.'
+    else:
+        schedule = 'AYCF will check again on the next scheduled wake.'
+    return {'reason': reason, 'schedule': schedule, 'due': due}
+
+
 def rate_limit_summary(scan=None, supervisor=None, now=None) -> dict:
     """Describe saved 429 state without changing the session or request budget."""
     if scan is None:
@@ -117,7 +176,7 @@ def rate_limit_summary(scan=None, supervisor=None, now=None) -> dict:
                  for key in ('cooldown_until', 'retry_at')]
     deadline = max(deadlines, default=0)
     blocked = deadline > current or bool(shared.get('blocked') and not deadline)
-    notice = blocked or bool(records)
+    notice = blocked or (bool(records) and scan.get('state') != 'service_unavailable')
     intervals = []
     for row in records + [shared]:
         try:
@@ -135,7 +194,7 @@ def rate_limit_summary(scan=None, supervisor=None, now=None) -> dict:
         pass
     try:
         retry_at = datetime.fromtimestamp(deadline, timezone.utc).isoformat() if deadline else None
-        retry_label = datetime.fromtimestamp(deadline, timezone.utc).strftime('%d %b %Y, %H:%M:%S UTC') if deadline else None
+        retry_label = _utc_label(deadline) or None
     except (ValueError, OverflowError, OSError):
         retry_at = retry_label = None
     pacing = f'Resumes more slowly, with at least {interval:g}s between requests.' if interval else 'Resumes with slower request pacing.'
@@ -145,25 +204,23 @@ def rate_limit_summary(scan=None, supervisor=None, now=None) -> dict:
         guidance = f'Wizz returned HTTP 429. AYCF pauses requests {when}. {pacing} Saved flights remain searchable and the encrypted session is retained. Authentication repair does not clear this cooldown.'
     elif notice:
         label = 'Cooldown finished' if deadline else 'Wizz retry pending'
-        guidance = ('The Wizz cooldown has finished; pending checks can resume on the next supervisor wake. ' if deadline else
-                    'Wizz reported HTTP 429; the next retry time is not available in the saved status. ')
-        guidance += f'{pacing} Saved flights and the encrypted session are retained; authentication repair is not needed for a rate limit.'
+        guidance = ('The Wizz cooldown has finished. Pending checks can resume on the next supervisor wake. ' if deadline else
+                    'Wizz reported HTTP 429. The next retry time is not available in the saved status. ')
+        guidance += f'{pacing} Saved flights and the encrypted session are retained.'
     else:
         label = guidance = ''
-    from wizz_rate_limit import diagnostic_message
+    from wizz_rate_limit import NORMAL_REQUESTS_PER_MINUTE, diagnostic_message
     diagnostic = diagnostic_message(shared.get('last_limit'))
-    if guidance and diagnostic:
-        guidance += ' ' + diagnostic
     budget = shared.get('request_budget') or {}
-    budget_text = (f"{int(budget.get('requests_60s', 0))} / {int(budget.get('limit_per_minute', 40))} managed attempts in the last minute; "
-                   f"{int(budget.get('requests_15m', 0))} in 15 minutes; {int(budget.get('requests_24h', 0))} in 24 hours.")
+    budget_text = (f"{int(budget.get('requests_60s', 0))} / {int(budget.get('limit_per_minute', NORMAL_REQUESTS_PER_MINUTE))} managed attempts in the last minute · "
+                   f"{int(budget.get('requests_15m', 0))} in 15 minutes · {int(budget.get('requests_24h', 0))} in 24 hours.")
     if not budget:
         budget_text = 'Request history is unavailable.'
     if budget.get('wait_seconds', 0) > 0 and not blocked:
-        budget_text += f" Local budget pause: up to {math.ceil(budget['wait_seconds'])}s."
+        budget_text += f" AYCF will wait up to {math.ceil(budget['wait_seconds'])}s before the next request."
     return {'blocked': blocked, 'notice': notice, 'label': label, 'guidance': guidance,
             'request_budget': budget, 'budget_text': budget_text, 'diagnostic': diagnostic,
-            'last_limit': shared.get('last_limit'),
+            'last_limit': shared.get('last_limit'), 'history': _limit_history(shared, blocked, notice),
             'retry_at': retry_at, 'retry_label': retry_label, 'cooldown_until': deadline or None,
             'effective_request_interval': interval or None,
             'remaining_seconds': max(0, int(deadline - current)) if deadline else None}
@@ -224,6 +281,20 @@ def _browser_bridge(supervisor: dict, wizz: dict) -> dict:
     }
 
 
+def _status_card(record: dict, rate_limit: dict, retry: dict, *, supervisor=False) -> dict:
+    """Keep original messages for diagnostics without displaying stale instructions."""
+    state = record.get('state')
+    if retry and supervisor and state in {'scan_retry_pending', 'rate_limited'}:
+        return {'title': 'Scan retry pending', 'message': retry['schedule']}
+    if retry and not supervisor:
+        return {'title': 'Service unavailable', 'message': retry['reason']}
+    if state == 'rate_limited' and not rate_limit['blocked']:
+        return {'title': 'Previous rate limit', 'message': 'There is no active Wizz cooldown.'}
+    title = state or ('not started' if supervisor else 'idle')
+    fallback = 'No supervisor status yet.' if supervisor else 'No scan status yet.'
+    return {'title': title.replace('_', ' ').title(), 'message': record.get('message') or fallback}
+
+
 def _snapshot(include_logs: bool = False) -> dict:
     from termux.run_state import read_status
 
@@ -236,6 +307,9 @@ def _snapshot(include_logs: bool = False) -> dict:
     blocked = rate_limit['blocked'] or scan.get('state') in {'request_rejected', 'request_repair_required'}
     if blocked:
         recovery = {}
+    retry = {}
+    if not blocked and not recovery and supervisor.get('state') not in {'launching_scan', 'scan_busy', 'health_retry_pending'}:
+        retry = service_retry_summary(scan, supervisor)
     bridge = _browser_bridge(supervisor, wizz)
     if recovery:
         wizz = dict(wizz, ok=False, state=recovery['reason'], detail=recovery['message'])
@@ -259,7 +333,9 @@ def _snapshot(include_logs: bool = False) -> dict:
     if recovery:
         label = ('Sign-in paused' if recovery['manual'] else
                  'Checking Wizz' if recovery['reason'] == 'checking' else 'Waiting to retry')
-    elif supervisor.get('state') == 'health_retry_pending' or scan.get('state') == 'service_unavailable':
+    elif retry:
+        label = 'Retry due' if retry['due'] else 'Waiting to retry'
+    elif supervisor.get('state') == 'health_retry_pending':
         label = 'Waiting to retry'
     result = {
         "login_recovery": recovery,
@@ -268,13 +344,16 @@ def _snapshot(include_logs: bool = False) -> dict:
         "ok": health_ok and not needs_attention,
         "status_label": rate_limit['label'] if rate_limit['notice'] and not recovery else label,
         "rate_limit": rate_limit,
+        "scan_card": _status_card(scan, rate_limit, retry),
+        "supervisor_card": _status_card(supervisor, rate_limit, retry, supervisor=True),
         "guidance": recovery.get('message') or rate_limit['guidance'] or (
             supervisor.get('message') if supervisor.get('state') == 'health_retry_pending' else '') or {
             "request_rejected": "Automatic requests are paused after Wizz rejected a request. Check availability in your normal Wizz browser, then deliberately retry the scan when ready.",
             "request_repair_required": "Automatic requests are paused because the captured request did not verify availability. Recapture a successful availability request in Chrome, then run the scan again.",
             "partial": (scan.get("message") if deferred else
                         "Saved verified flights remain searchable. Some airport checks are still unknown. See the scan details for the next retry."),
-            "service_unavailable": "Wizz could not verify some searches. AYCF will resume automatically. Saved flights are still searchable.",
+            "service_unavailable": (f"{retry['reason']} {retry['schedule']} Saved flights remain searchable."
+                                    if retry else "Wizz could not verify some searches. Saved flights are still searchable."),
             "interrupted": "The scan was interrupted. Completed checks are preserved; the supervisor can resume pending work.",
         }.get(scan.get("state"), ""),
         "scan": scan,

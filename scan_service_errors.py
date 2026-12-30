@@ -53,11 +53,15 @@ def route_service_error(exc, origin, destination, day):
     # Deliberately omit captured URLs, request headers and response bodies.
     return requests.HTTPError(
         f'HTTP {exc.response.status_code} for {origin} -> {destination} on {day}; '
-        'availability remains pending after request retries.', response=exc.response)
+        'availability remains pending for a later scan.', response=exc.response)
 
 
 class ServicePause(requests.HTTPError):
     """The shared failure threshold stopped dispatching airport checks."""
+
+    def __init__(self, message, *, response, consecutive_500=False):
+        super().__init__(message, response=response)
+        self.consecutive_500 = consecutive_500
 
 
 class ServiceFailureTracker:
@@ -68,11 +72,13 @@ class ServiceFailureTracker:
         self._recent = deque(maxlen=10)
         self._consecutive = 0
         self._outage = None
+        self._consecutive_500 = 0
 
     def _raise_if_paused(self):
         if self._outage is not None:
             # Each worker needs its own exception/partial-result attributes.
-            raise ServicePause(str(self._outage), response=self._outage.response)
+            raise ServicePause(str(self._outage), response=self._outage.response,
+                               consecutive_500=self._outage.consecutive_500)
 
     def check(self):
         with self._lock:
@@ -82,14 +88,18 @@ class ServiceFailureTracker:
         with self._lock:
             self._recent.append(False)
             self._consecutive = 0
+            self._consecutive_500 = 0
 
     def failure(self, exc):
         with self._lock:
+            self._raise_if_paused()
+            self._consecutive_500 = self._consecutive_500 + 1 if exc.response.status_code == 500 else 0
             self._recent.append(True)
             self._consecutive += 1
             if self._consecutive >= 3 or sum(self._recent) >= 5:
-                self._outage = requests.HTTPError(
-                    f'Pausing scan after {self._consecutive} consecutive server failures '
-                    f'or {sum(self._recent)} in the last {len(self._recent)} checks. {exc}',
-                    response=exc.response)
+                reason = (f'{self._consecutive} consecutive server failures' if self._consecutive >= 3
+                          else f'server failures on {sum(self._recent)} in the last {len(self._recent)} checks')
+                self._outage = ServicePause(
+                    f'Pausing scan after {reason}. {exc}', response=exc.response,
+                    consecutive_500=self._consecutive_500 >= 3)
             self._raise_if_paused()

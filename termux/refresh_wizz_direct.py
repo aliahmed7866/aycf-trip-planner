@@ -38,7 +38,7 @@ from termux.refresh_wizz_from_chrome import (  # noqa: E402
     _rate_limited,
 )
 from wizz_rate_limit import WizzRateLimited, check_cooldown
-from scanner import WizzRequestRejected
+from scanner import WizzAYCFClient, WizzRequestRejected
 
 CHALLENGE_RE = re.compile(
     r"captcha|verify you are human|security check|verification code|one[- ]time|"
@@ -201,8 +201,55 @@ def _trusted_page(url):
         return False
 
 
+def _wallet_check():
+    """Return a stop code, or None only if the saved wallet rejects access.
+
+    After a group of failed airport requests, avoid testing the same flight
+    endpoint again. This one paced GET never follows a login redirect.
+    """
+    try:
+        saved = SessionVault().load()
+        if not saved or not saved.get("cookies"):
+            return 19
+        client = WizzAYCFClient(saved)
+    except (OSError, RuntimeError, ValueError, TypeError, AttributeError, KeyError):
+        return 19
+    try:
+        response = _auth_request(client.http.get, PRIVATE_PAGE, timeout=25, allow_redirects=False)
+    except requests.RequestException:
+        return 19
+    finally:
+        client.http.close()
+
+    code = response.status_code
+    if code >= 500 or code == 408:
+        return 19
+    if CHALLENGE_RE.search(_visible_text(response.text)):
+        print('[AYCF] Wallet requires verification. No automatic sign-in attempted.')
+        return 12
+    if code in (401, 403):
+        return None
+    if 300 <= code < 400:
+        target = urljoin(PRIVATE_PAGE, response.headers.get('Location') or '')
+        if _trusted_page(target):
+            path = urlsplit(target).path.casefold()
+            if any(marker in path for marker in ('/login', '/openid-connect/auth', '/keycloak/')):
+                return None
+        return 19
+    if code == 200 and _login_form(response):
+        return None
+    return 18 if _looks_authenticated(response) else 19
+
+
 def _main() -> int:
     saved_first = os.environ.get('AYCF_CHECK_SAVED_FIRST')
+    if saved_first == 'wallet':
+        if os.environ.get('AYCF_VERIFY_LOGIN') or not RUNTIME_FILE.exists():
+            return 19
+        stop = _wallet_check()
+        if stop is not None:
+            return stop
+        print('[AYCF] Wizz rejected the saved wallet session. Checking for a saved login.')
     if not os.environ.get('AYCF_VERIFY_LOGIN') and saved_first in {'manual', 'outage'} and RUNTIME_FILE.exists():
         try:
             saved_runtime = json.loads(RUNTIME_FILE.read_text(encoding='utf-8'))

@@ -11,6 +11,7 @@ import requests
 
 from cache_db import ScanCacheDB
 from route_history import snapshot_latest_run, snapshot_partial_run
+from scan_service_errors import ServicePause
 from scanner import WizzIntegrationChanged, WizzSessionExpired, WizzRequestRejected
 from wizz_rate_limit import WizzRateLimited, check_cooldown, rate_limit_status, record_rate_limit, rate_limit_message
 from stability_cache import refresh_stability_cache
@@ -50,22 +51,23 @@ def _is_server_error(exc: requests.HTTPError) -> bool:
     return is_service_error(exc)
 
 
-def _refresh_after_server_failures() -> bool:
+def _refresh_after_server_failures(*, consecutive_500=False) -> bool:
     """Try only validated direct renewal; ambiguous 500s never launch Chrome."""
     check_cooldown()
-    if recovery_status().get("waiting") or not server_session_recovery_due():
+    if recovery_status().get("waiting") or not server_session_recovery_due(consecutive_500=consecutive_500):
         return False
     print('[AYCF] Repeated HTTP 500 errors. Checking saved access before any sign-in.', flush=True)
     write_status('renewing_auth', 'Checking saved access after repeated server errors.')
     rc = guarded_repair(lambda: subprocess.run(
         [sys.executable, str(ROOT / 'termux' / 'refresh_wizz_direct.py')],
-        cwd=str(ROOT), env={**os.environ, 'AYCF_CHECK_SAVED_FIRST': 'outage'},
+        cwd=str(ROOT), env={**os.environ, 'AYCF_CHECK_SAVED_FIRST': 'wallet' if consecutive_500 else 'outage'},
         timeout=refresh_timeout(), check=False,
     ).returncode)
-    if rc == 18:
-        print('[AYCF] Existing session verified. Keeping server backoff without a new login.', flush=True)
-        return False
     check_cooldown()
+    if rc in (18, 19):
+        label = 'Wizz accepted the saved session' if rc == 18 else 'Wallet check inconclusive'
+        print(f'[AYCF] {label}. Keeping the server pause without signing in.', flush=True)
+        return False
     if rc == 6:
         raise WizzRateLimited(status=rate_limit_status())
     if rc == 5:
@@ -131,7 +133,7 @@ def _partial_retry(result, repeated):
     return retry
 
 
-def _service_unavailable(reason: str, *, retry_epoch=None) -> dict:
+def _service_unavailable(reason: str, *, retry_epoch=None, http_status=None) -> dict:
     retry = _retry_details()
     if retry_epoch:
         retry = {'retry_at_epoch': retry_epoch,
@@ -141,6 +143,8 @@ def _service_unavailable(reason: str, *, retry_epoch=None) -> dict:
     print(f"[AYCF] {message}", flush=True)
     performed = bool(read_status().get('progress', {}).get('live_requests'))
     details = {'scan_performed': performed, **retry}
+    if http_status is not None:
+        details['http_status'] = http_status
     write_status("service_unavailable", message, **details)
     return {"ok": False, "state": "wizz_service_unavailable", "message": message, **details}
 
@@ -214,14 +218,14 @@ def _run_once(force: bool, *, locked_db=None, before_scan=None):
         except requests.HTTPError as exc:
             if not _is_server_error(exc):
                 raise
-            # A 500 can also persist until Wizz's session is renewed. After two
-            # failed scan attempts, try direct login once, without classifying
-            # arbitrary server errors as expired credentials or launching Chrome.
+            # Only a streak of three distinct HTTP 500 checks qualifies for
+            # an early wallet probe. A 500 alone cannot establish expiry.
             if (exc.response.status_code == 500 and not server_recovery_attempted
                     and recoveries < max_recoveries):
                 server_recovery_attempted = True
                 try:
-                    renewed = _refresh_after_server_failures()
+                    renewed = _refresh_after_server_failures(
+                        consecutive_500=isinstance(exc, ServicePause) and exc.consecutive_500)
                 except WizzRateLimited as limited:
                     return _rate_limited(limited, scan_performed=True)
                 except WizzRequestRejected as rejected:
@@ -233,7 +237,7 @@ def _run_once(force: bool, *, locked_db=None, before_scan=None):
                     force = False
                     print('[AYCF] Direct session recovery validated; automatically resuming preserved scan progress.', flush=True)
                     continue
-            return _service_unavailable(str(exc))
+            return _service_unavailable(str(exc), http_status=exc.response.status_code)
 
 
 def _snapshot_history_after_scan(partial_run_id=None):
