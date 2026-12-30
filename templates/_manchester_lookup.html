@@ -20,6 +20,10 @@
     <button class="btn btn-primary">Find fares · free</button>
   </form>
   <p class="fare-caption">Direct flights with Ryanair, easyJet, Vueling and more via Kiwi.com.</p>
+  <div id="lookup-progress" hidden>
+    <p class="fare-caption" role="status"></p>
+    <div data-saved-prices></div>
+  </div>
 </section>
 {% if via %}
 <section id="lookup-results" aria-label="Fare search results">

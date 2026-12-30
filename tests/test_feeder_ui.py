@@ -573,7 +573,13 @@ def test_phone_shows_fares_as_they_arrive_and_keeps_filter_and_matching_times(pa
     playwright = pytest.importorskip('playwright.sync_api')
     day = page_app.config['FEEDER_TEST_DAY']
     arrived, release = threading.Event(), threading.Event()
-    sources = []
+    sources, steps = [], []
+
+    @page_app.before_request
+    def record_steps():
+        from flask import request
+        if request.path == "/feeder-trips/ryanair":
+            steps.append((request.method, request.form.get("step")))
 
     def quote(now, number, price, hour):
         return dict(origin='MAN', destination='BUD', airline='easyJet' if number.startswith('U2') else 'Ryanair',
@@ -607,6 +613,7 @@ def test_phone_shows_fares_as_they_arrive_and_keeps_filter_and_matching_times(pa
             page.goto(f'http://127.0.0.1:{server.server_port}/feeder-trips?leave_on={day}&sort=duration')
             page.evaluate('window.samePage = true')
             assert arrived.wait(7)
+            assert steps == [("POST", "next"), ("POST", "fallback")]
             expect = playwright.expect
             expect(page.locator('#matches-title')).to_have_text('0 priced connections')
             expect(page.locator('.fare-line:visible')).to_have_count(3)
@@ -703,8 +710,11 @@ def test_airline_lookup_on_phone_connects_and_filters_without_extra_search(page_
     store = page_app.config['FEEDER_TEST_STORE']
     FreeFareFeed(store).set_enabled(False)
     calls = []
+    started, release = threading.Event(), threading.Event()
     def lookup(hub, days, now):
         calls.append((hub,days))
+        started.set()
+        assert release.wait(15)
         def flight(name,number,price,hour):
             return dict(origin='MAN',destination='BUD',airline=name,flight_number=number,
                         price_gbp=price,departure=f'{day}T{hour:02d}:00Z',arrival=f'{day}T{hour+2:02d}:00Z',
@@ -729,6 +739,16 @@ def test_airline_lookup_on_phone_connects_and_filters_without_extra_search(page_
             assert not calls
             page.get_by_role('button',name='Compare airlines · free').click()
             expect=playwright.expect
+            assert started.wait(5)
+            preview = page.locator('#lookup-progress')
+            expect(preview).to_be_visible()
+            expect(preview).to_contain_text('Checking MAN → BUD')
+            expect(preview).to_contain_text('Saved · ' + day)
+            expect(preview).to_contain_text('£30.00')
+            expect(page.get_by_role('button', name='Find fares · free')).to_be_disabled()
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            assert calls == [('BUD', [day])]
+            release.set()
             expect(page.locator('#lookup-airport')).to_have_value('BUD')
             expect(page.locator('#lookup-date')).to_have_value(day)
             expect(page.locator('#matches-title')).to_have_text('1 priced connection')
@@ -758,6 +778,7 @@ def test_airline_lookup_on_phone_connects_and_filters_without_extra_search(page_
             assert calls == [('BUD',[day])] and not errors and not store.usage()['usage_24h']
             browser.close()
     finally:
+        release.set()
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
@@ -773,3 +794,107 @@ def test_manual_all_prices_opt_in_and_airline_number_validation(page_app):
     response = client.post('/feeder-trips?budget=all',data=form,follow_redirects=True)
     assert '1 priced connection' in response.text and 'VY123' in response.text
     assert '0 priced connections' in client.get('/feeder-trips').text
+
+
+def test_inline_lookup_validates_before_search_and_does_not_replay_planner(page_app, monkeypatch):
+    from unittest.mock import Mock
+    from urllib.parse import parse_qs, urlsplit
+    from feeder_kiwi import lookup_days
+
+    client = page_app.test_client()
+    client.get('/feeder-trips')
+    provider = Mock(return_value=([], False))
+    monkeypatch.setattr('feeder_kiwi.fetch_kiwi', provider)
+    monkeypatch.setattr(web, 'feeder_opportunities', lambda *a, **kw: pytest.fail('Unexpected scan read'))
+    day = lookup_days()[1]
+    form = dict(action='lookup', inline='1', hub='Barcelona', date=day, csrf_token='valid')
+    for change in [dict(csrf_token=''), dict(hub='MIL'), dict(date='2030-01-01')]:
+        result = client.post('/feeder-trips', data=dict(form, **change))
+        assert result.status_code == 400 and result.json['message']
+    provider.assert_not_called()
+    result = client.post('/feeder-trips?budget=all', data=form)
+    assert result.status_code == 200 and 'no matching direct fares' in result.json['message']
+    url = urlsplit(result.json['url'])
+    assert not url.netloc and url.path == '/feeder-trips' and url.fragment == 'lookup-results'
+    query = parse_qs(url.query)
+    assert query['via'] == ['BCN'] and query['leave_on'] == [day] and query['budget'] == ['all']
+    assert client.post('/feeder-trips?budget=all', data=form).json == result.json
+    assert provider.call_count == 1 and provider.call_args.args == ('BCN', [day])
+    for action in ('free_pause', 'google_resume', 'auto_pause'):
+        assert client.post('/feeder-trips', data=dict(action=action, csrf_token='valid')).status_code == 302
+
+
+@pytest.mark.parametrize('price,covered', [('29.99', True), ('40.00', False)])
+def test_status_uses_one_fare_snapshot_for_all_hubs_and_strict_fallback(page_app, monkeypatch, price, covered):
+    from unittest.mock import Mock
+    import feeder_trips
+
+    client = page_app.test_client()
+    client.get('/feeder-trips')
+    day = page_app.config['FEEDER_TEST_DAY']
+    form = dict(manual_form(day), price_gbp=price)
+    assert client.post('/feeder-trips?budget=all', data=form).status_code == 302
+    store = page_app.config['FEEDER_TEST_STORE']
+    with store._connection() as db:
+        db.execute('''INSERT INTO free_fare_searches(day, state, checked, message)
+                      VALUES(?, 'complete', ?, 'Checked')''', (day, datetime.now(timezone.utc).timestamp()))
+    get_offers = Mock(wraps=store.list_offers)
+    normalize = Mock(wraps=feeder_trips.normalize_offer)
+    monkeypatch.setattr(store, 'list_offers', get_offers)
+    monkeypatch.setattr(feeder_trips, 'normalize_offer', normalize)
+    # The selected airport must not hide an existing BUD connection from
+    # automatic checks. £40 never counts as under-budget coverage.
+    result = client.get('/feeder-trips/ryanair?via=BCN&budget=all')
+    assert result.json['plan']['fallback_dates'] == ([] if covered else [day])
+    assert get_offers.call_count == normalize.call_count == 1
+
+
+def test_saved_observations_page_newest_first_without_limiting_matches(page_app):
+    from copy import deepcopy
+    import html
+    import re
+    from urllib.parse import parse_qs, urlsplit
+
+    day = page_app.config['FEEDER_TEST_DAY']
+    options = page_app.config['FEEDER_TEST_REPORT']['opportunities']
+    for hub in ('WAW', 'SOF', 'OTP', 'BLQ', 'TIA', 'CLJ'):
+        item = deepcopy(options[0])
+        item.update(id=hub, hub=hub, hub_name=hub)
+        item['legs'][0]['origin'] = hub
+        options.append(item)
+    store = page_app.config['FEEDER_TEST_STORE']
+    now = datetime.now(timezone.utc)
+    base = dict(origin='MAN', destination='BCN', airline='Ryanair', price_gbp='24.99',
+                departure=day+'T07:00Z', arrival=day+'T09:00Z', observed_at=now.isoformat())
+    saved = []
+    for i in range(26):
+        saved.append(store.save_offer(dict(base, destination='BUD' if i == 25 else 'BCN',
+                                           flight_number=f'FR{100+i}',
+                                           observed_at=(now - timedelta(minutes=i)).isoformat())))
+    previous = (now - timedelta(days=3)).date().isoformat()
+    past = store.save_offer(dict(base, flight_number='FR999', departure=previous+'T07:00Z',
+                                 arrival=previous+'T09:00Z', observed_at=previous+'T06:00Z'))
+    client = page_app.test_client()
+    first = client.get('/feeder-trips', query_string=dict(page=2, sort='duration', country='Georgia',
+                                                        budget='all', leave_on=day))
+    assert '1 priced connection' in first.text
+    section = first.text.split('id="fare-observations"')[1]
+    assert '27 saved fare observations' in section and 'Page 1 of 2' in section
+    assert re.findall('name="offer_id" value="([^"]+)"', section) == [item['id'] for item in saved[:25]]
+    href = html.unescape(re.search('href="([^"]+)">Older fares', section)[1])
+    url = urlsplit(href)
+    assert url.fragment == 'fare-observations'
+    params = parse_qs(url.query)
+    assert params['page'] == params['observations'] == ['2']
+    assert params['country'] == ['Georgia'] and params['sort'] == ['duration']
+    assert params['budget'] == ['all'] and params['leave_on'] == [day]
+    second = client.get(href)
+    assert '1 priced connection' in second.text
+    section = second.text.split('id="fare-observations"')[1]
+    assert ' open>' in section and 'Newer fares' in section and 'Older fares' not in section
+    assert re.findall('name="offer_id" value="([^"]+)"', section) == [saved[-1]['id'], past['id']]
+    removed = client.post(href, data=dict(action='delete', csrf_token='valid', offer_id=past['id']))
+    assert removed.status_code == 302 and removed.location.endswith('#fare-observations')
+    assert parse_qs(urlsplit(removed.location).query) == params
+    after = client.get(removed.location)
+    assert '26 saved fare observations' in after.text and past['id'] not in after.text

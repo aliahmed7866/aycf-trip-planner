@@ -269,7 +269,8 @@ def create_app(*, local_catalogue=False):
         frame, pairs, origins, destinations, generated = route_catalog()
         scope = scan_scope_with_preferences(load_scope())
         seconds_per_check = _env_float("AYCF_SCAN_SECONDS_PER_CHECK", 1.25, 0.2, 10.0)
-        plan = scan_plan(pairs, scope, days=scan_window(frame)["days"], seconds_per_request=seconds_per_check)
+        plan = scan_plan(pairs, scope, days=scan_window(frame)["days"],
+                         seconds_per_request=seconds_per_check, reuse_routes=True)
         selected_pairs = plan["routes"]
         scope_id = scope_fingerprint(scope)
         run_id = scan_run_id(generated, scope, selected_pairs)

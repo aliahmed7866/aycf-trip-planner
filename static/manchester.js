@@ -1,12 +1,14 @@
 (() => {
   const panel = document.getElementById('ryanair-status');
   const initial = document.getElementById('ryanair-initial');
-  let busy = false, navigating = false, stopped = false, timer;
+  let busy = false, lookingUp = false, navigating = false, stopped = false, timer;
   const signature = plan => JSON.stringify([plan.revision, plan.enabled, plan.checked_at, plan.checked_count, plan.total_count, plan.pending_dates]);
   let lastPlan = initial ? JSON.parse(initial.textContent) : null;
   let lastSignature = lastPlan ? signature(lastPlan) : '';
 
   // Search the returned flights locally, including later departures at the same airport.
+  const normalized = value => value.normalize('NFD').replace(/[\u0300-\u036f\s]/g, '').toLowerCase();
+  const flightText = new WeakMap();
   let filterText = '';
   const expandedDays = new Set();
   function filterFares() {
@@ -16,7 +18,6 @@
     tools.hidden = false;
     const input = tools.querySelector('input');
     if (input.value !== filterText) input.value = filterText;
-    const normalized = value => value.normalize('NFD').replace(/[\u0300-\u036f\s]/g, '').toLowerCase();
     const query = normalized(filterText);
     let total = 0;
     for (const day of list.querySelectorAll('.fare-day')) {
@@ -24,9 +25,11 @@
       const expanded = expandedDays.has(day.dataset.date);
       let count = 0;
       for (const row of day.querySelectorAll('[data-flight]')) {
-        const match = normalized(row.dataset.flight).includes(query);
+        if (query && !flightText.has(row)) flightText.set(row, normalized(row.dataset.flight));
+        const match = !query || flightText.get(row).includes(query);
         if (match) count++;
-        row.hidden = !match || (!query && !expanded && count > 3);
+        const hide = !match || (!query && !expanded && count > 3);
+        if (row.hidden !== hide) row.hidden = hide;
       }
       day.hidden = Boolean(query && count === 0);
       total += count;
@@ -59,6 +62,11 @@
   document.addEventListener('submit', event => {
     const form = event.target;
     if (!(form instanceof HTMLFormElement)) return;
+    if (form.elements.namedItem('action')?.value === 'lookup' && window.fetch && window.AbortController) {
+      event.preventDefault();
+      if (!lookingUp && !navigating) lookup(form);
+      return;
+    }
     if (form.dataset.busy) { event.preventDefault(); return; }
     navigating = true;
     clearTimeout(timer);
@@ -81,6 +89,66 @@
   const when = value => new Intl.DateTimeFormat(undefined, {
     day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'
   }).format(new Date(value));
+
+  // Show the first saved price for each requested day while the single
+  // user-initiated check runs. Never trigger a lookup on load, retry or back.
+  async function lookup(form) {
+    lookingUp = true;
+    clearTimeout(timer);
+    const data = new URLSearchParams(new FormData(form));
+    data.set('inline', '1');
+    const progress = document.getElementById('lookup-progress');
+    const status = progress.querySelector('[role=status]');
+    const prices = progress.querySelector('[data-saved-prices]');
+    const query = data.get('hub').trim().toUpperCase();
+    const airport = Array.from(document.getElementById('cash-airports').options)
+      .find(item => item.value === query || item.label.toUpperCase() === query);
+    const buttons = Array.from(document.querySelectorAll('form [name=action][value=lookup]'),
+      input => input.form.querySelector('button'));
+    for (const button of buttons) button.disabled = true;
+    prices.replaceChildren();
+    progress.hidden = false;
+    status.textContent = airport ? `Checking MAN → ${airport.value}…` : 'Checking airport…';
+    if (airport) {
+      for (const day of document.querySelectorAll('#fare-results .fare-day')) {
+        if (data.get('date') !== 'all' && data.get('date') !== day.dataset.date) continue;
+        const row = day.querySelector(`[data-hub="${airport.value}"]`);
+        if (!row) continue;
+        const label = document.createElement('p');
+        label.className = 'fare-caption';
+        label.textContent = 'Saved · ' + day.dataset.date;
+        const quote = row.cloneNode(true);
+        quote.hidden = false;
+        prices.append(label, quote);
+      }
+    }
+    if (!form.closest('#cash-lookup')) progress.scrollIntoView({block:'start', behavior:'instant'});
+    try {
+      const response = await request(location.href, {method: 'POST', body: data,
+        headers: {Accept: 'application/json'}}, true);
+      const result = await response.json();
+      if (navigating) return;
+      if (!response.ok || !result.url) {
+        status.textContent = result.message || 'Check the airport and date, then try again.';
+        return;
+      }
+      const next = new URL(result.url, location.href);
+      if (next.origin !== location.origin || next.pathname !== location.pathname) throw new Error();
+      navigating = true;
+      if (location.search === next.search) {
+        history.replaceState(null, '', next);
+        location.reload();
+      } else location.assign(next);
+    } catch (_) {
+      status.textContent = 'Could not finish checking. Saved fares are available below. Refresh the page to check for updates.';
+    } finally {
+      if (!navigating) {
+        lookingUp = false;
+        for (const button of buttons) button.disabled = false;
+        schedule();
+      }
+    }
+  }
 
   function reportStatus(text, hideAtTop = false) {
     message.textContent = text;
@@ -109,12 +177,13 @@
     panel.querySelector('[data-auto-timing]').textContent = timing.join(' ');
   }
 
-  async function request(url, options = {}) {
+  async function request(url, options = {}, allowValidation = false) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 70000);
     try {
       const response = await fetch(url, { credentials: 'same-origin', cache: 'no-store',
         signal: controller.signal, ...options });
+      if (allowValidation && response.status === 400 && !response.redirected) return response;
       if (!response.ok || response.redirected) {
         if ([400, 401, 403].includes(response.status) || response.redirected) stopped = true;
         throw new Error('Request unavailable');
@@ -125,7 +194,9 @@
 
   async function refreshResults() {
     const response = await request(location.href, { headers: { Accept: 'text/html' } });
-    const next = new DOMParser().parseFromString(await response.text(), 'text/html');
+    const html = await response.text();
+    if (navigating || lookingUp) return false;
+    const next = new DOMParser().parseFromString(html, 'text/html');
     if (!next.getElementById('connections')) throw new Error('Results unavailable');
     // Preserve forms, keyboard focus and expanded evidence. No full-page reload.
     let complete = true;
@@ -155,33 +226,38 @@
     return complete;
   }
 
-  function schedule(delay = 60000) {
+  function schedule(delay = 60000, current = null) {
     clearTimeout(timer);
-    if (!stopped && !navigating && !document.hidden) timer = setTimeout(tick, delay);
+    if (!stopped && !navigating && !lookingUp && !document.hidden) timer = setTimeout(() => tick(current), delay);
   }
 
-  async function tick() {
-    if (busy || stopped || navigating || document.hidden) return;
+  async function tick(current) {
+    if (busy || stopped || navigating || lookingUp || document.hidden) return;
     busy = true;
     panel.querySelector('[data-free-check]').disabled = true;
-    let plan = lastPlan, changed = false, delay = 60000;
+    let plan = current || lastPlan, changed = false, delay = 60000, following = null;
     try {
-      const status = await request(endpoint, { headers: { Accept: 'application/json' } });
-      ({ plan } = await status.json());
-      renderPlan(plan);
+      if (!current) {
+        const status = await request(endpoint, { headers: { Accept: 'application/json' } });
+        ({ plan } = await status.json());
+        renderPlan(plan);
+      }
       const step = plan.due_dates.length ? 'next' : plan.fallback_dates.length ? 'fallback' : '';
-      if (plan.enabled && step && !document.hidden && !navigating) {
+      if (plan.enabled && step && !document.hidden && !navigating && !lookingUp) {
         reportStatus(step === 'fallback' ? 'Checking Google Flights for missing connections…' :
           'Checking Ryanair fares in the background. You can keep browsing.');
         const response = await request(endpoint, { method: 'POST',
           headers: { Accept: 'application/json' }, body: new URLSearchParams({ csrf_token: token, step }) });
         ({ plan, changed } = await response.json());
       }
-      if (!navigating && (changed || signature(plan) !== lastSignature)) {
+      if (!navigating && !lookingUp && (changed || signature(plan) !== lastSignature)) {
         if (await refreshResults()) lastSignature = signature(plan);
       }
       if (!navigating) renderPlan(plan);
-      if (plan.enabled && (plan.due_dates.length || plan.fallback_dates.length)) delay = changed ? 250 : 3000;
+      if (plan.enabled && (plan.due_dates.length || plan.fallback_dates.length)) {
+        delay = changed ? 250 : 3000;
+        if (changed) following = plan;
+      }
       else if (plan.running.length) delay = 5000;
     } catch (_) {
       reportStatus(stopped
@@ -192,7 +268,7 @@
       if (plan) panel.querySelector('[data-free-check]').disabled = !plan.due_dates.length;
       // Catch up remaining dates in small batches; errors, quotas and concurrent
       // workers are controlled by the shared server-side cache and reservations.
-      schedule(delay);
+      schedule(delay, following);
     }
   }
 
@@ -200,8 +276,11 @@
     if (document.hidden) clearTimeout(timer);
     else schedule(350);
   });
-  renderPlan(JSON.parse(initial.textContent));
-  schedule(350);
+  // The page and each POST already return a plan. The server revalidates
+  // eligibility on every POST. Only poll when we need a new snapshot.
+  renderPlan(lastPlan);
+  if (lastPlan.enabled && (lastPlan.due_dates.length || lastPlan.fallback_dates.length)) schedule(350, lastPlan);
+  else schedule(lastPlan.running.length ? 5000 : 60000);
 })();
 
 // Parsing stays on the phone. Only confirmed form fields are sent to AYCF.

@@ -296,6 +296,40 @@ class ScanCacheDB:
             rows = db.execute("SELECT * FROM route_flights WHERE pdf_run_id=? AND origin=? AND destination=? AND travel_date=? ORDER BY departure", (pdf_run_id, origin, destination, travel_day.isoformat())).fetchall()
         if not rows and not checked["complete"]:
             return None
+        return self._flights_from_rows(rows)
+
+    def search_snapshot(self, pdf_run_id):
+        """Read one run consistently for a search, without holding SQLite open."""
+        routes, groups = set(), {}
+        with self.connect() as db:
+            for row in db.execute("""
+                SELECT c.origin, c.destination, c.travel_date, c.complete, c.flight_count,
+                       f.flight_code, f.departure, f.arrival, f.departure_text, f.arrival_text,
+                       f.duration, f.physical_origin, f.physical_destination
+                FROM route_checks c LEFT JOIN route_flights f
+                  ON f.pdf_run_id=c.pdf_run_id AND f.origin=c.origin
+                 AND f.destination=c.destination AND f.travel_date=c.travel_date
+                WHERE c.pdf_run_id=? ORDER BY f.departure
+            """, (pdf_run_id,)):
+                pair = row["origin"], row["destination"]
+                if row["complete"] or row["flight_count"] > 0:
+                    routes.add(pair)
+                key = (*pair, row["travel_date"])
+                if row["flight_code"] is not None:
+                    groups.setdefault(key, []).append(row)
+                elif row["complete"]:
+                    groups[key] = []  # An incomplete empty check remains unknown.
+
+        def lookup(origin, destination, travel_day):
+            # Parse only requested rows. A bad timestamp elsewhere in the run
+            # must not prevent unrelated routes being searched.
+            rows = groups.get((origin, destination, travel_day.isoformat()))
+            return self._flights_from_rows(rows) if rows is not None else None
+
+        return routes, lookup
+
+    @staticmethod
+    def _flights_from_rows(rows):
         return [
             Flight(
                 origin=r["physical_origin"] or r["origin"],

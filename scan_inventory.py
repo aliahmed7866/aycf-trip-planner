@@ -8,11 +8,11 @@ from scan_scope import live_search_end, route_requests
 def preserve_inventory(db, run_id, routes, scope):
     if not run_id:
         return
-    allowed = {
-        (a, b): {(airport_code(x) or x, airport_code(y) or y)
-                 for x, y in route_requests(a, b, scope)}
-        for a, b in routes
-    }
+    # An incomplete scan can be read many times. Resolve airport groups only
+    # for routes with an older observation that could actually be carried over.
+    selected = set(routes)
+    allowed = {}
+
     def candidates(conn):
         return conn.execute('''SELECT c.* FROM route_checks c
             WHERE c.pdf_run_id<>? AND c.travel_date>=?
@@ -28,7 +28,13 @@ def preserve_inventory(db, run_id, routes, scope):
             if group in seen:
                 continue
             seen.add(group)
-            wanted = allowed.get(group[:2], set())
+            pair = group[:2]
+            if pair not in selected:
+                continue
+            if pair not in allowed:
+                allowed[pair] = {(airport_code(x) or x, airport_code(y) or y)
+                                 for x, y in route_requests(*pair, scope)}
+            wanted = allowed[pair]
             if not wanted:
                 continue
             rows = conn.execute('SELECT * FROM route_flights WHERE pdf_run_id=? '

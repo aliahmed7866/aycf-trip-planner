@@ -10,13 +10,14 @@ from heapq import nsmallest
 from math import ceil
 import re
 from functools import lru_cache
+from zoneinfo import ZoneInfo
 
 from dateutil import parser, tz
 from airport_catalog import airport_code, country_for
 from scan_scope import concrete_route_allowed, endpoint_key, endpoint_matches, endpoint_excluded, transit_scope, journey_hubs
 
 UTC = timezone.utc
-UK_ZONE = tz.gettz('Europe/London')
+UK_ZONE = ZoneInfo('Europe/London')
 BOOKING_OPENS = timedelta(hours=72)
 BOOKING_CLOSES = timedelta(hours=3)
 OBSERVATION_MAX_AGE = timedelta(hours=24)
@@ -46,7 +47,7 @@ def airport_zone(name):
     code = airport_code(name)
     zone = ('Atlantic/Canary' if code in {'LPA', 'TFS', 'TFN', 'FUE', 'ACE'} else
             'Atlantic/Madeira' if code == 'FNC' else COUNTRY_ZONES.get(country_for(name)))
-    return tz.gettz(zone) if zone else None
+    return ZoneInfo(zone) if zone else None
 
 
 def local_datetime(value, zone):
@@ -60,6 +61,7 @@ def local_datetime(value, zone):
 
 
 CLOCK_ONLY = re.compile(r'\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:\s?(?:Z|[+-]\d{2}:?\d{2}))?', re.I)
+LOCAL_CLOCK = re.compile(r'\d{2}:\d{2}(?::\d{2})?')
 
 
 def _flight_time(row, field, airport, *, day_shift=0):
@@ -67,15 +69,25 @@ def _flight_time(row, field, airport, *, day_shift=0):
     if zone is None:
         raise ValueError('Unknown airport timezone')
     raw = str(row.get(field + '_text') or '').strip()
+    if raw:
+        return _flight_clock(raw, zone, row['travel_date'], day_shift)
+    return _flight_clock(row[field], zone)
+
+
+@lru_cache(maxsize=8192)
+def _flight_clock(value, zone, travel_date=None, day_shift=0):
+    """Reuse only clock conversions, never availability or fare observations."""
+    if travel_date is None:
+        return local_datetime(value, zone)
     # The scanner normalises offset-bearing input to naive UTC, but retains
     # the original text. Recover its offset before interpreting local clocks.
-    if raw:
-        day = datetime.fromisoformat(row['travel_date']) + timedelta(days=day_shift)
-        original = parser.parse(raw, default=day)
-        if original.tzinfo is not None:
-            return original.astimezone(zone)
-        return local_datetime(original.isoformat(), zone)
-    return local_datetime(row[field], zone)
+    day = datetime.fromisoformat(travel_date) + timedelta(days=day_shift)
+    if LOCAL_CLOCK.fullmatch(value):
+        return local_datetime(f'{day.date()}T{value}', zone)
+    original = parser.parse(value, default=day)
+    if original.tzinfo is not None:
+        return original.astimezone(zone)
+    return local_datetime(original.isoformat(), zone)
 
 
 def flight_local_times(row, origin, destination):

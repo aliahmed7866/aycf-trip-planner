@@ -301,6 +301,45 @@ def test_appearance_without_browser_storage(home_server, browser):
     page.close()
 
 
+def test_typing_only_updates_changed_airports_and_return_options(home_app, home_server, browser):
+    """Exercise a full picker without relying on browser timing in CI."""
+    from airport_catalog import airport_labels, COUNTRY_BY_IATA
+    from playwright.sync_api import expect
+    origins = {city: {'code': code, 'country': COUNTRY_BY_IATA[code]}
+               for code, city in airport_labels().items() if code in COUNTRY_BY_IATA}
+    home_app.context_processor(lambda: {'search_origins': origins})
+    page = browser.new_page(viewport={'width': 390, 'height': 844})
+    page.goto(home_server)
+    page.locator('#origin-picker summary').click()
+    page.locator('.origin-options').evaluate('list => { list.scrollTop = list.scrollHeight; }')
+    search = page.get_by_label('Filter starting airports')
+    search.fill('warsa')
+    assert page.locator('.origin-options').evaluate('list => list.scrollTop') == 0
+    watch = """selector => {
+        window.updates = [];
+        window.observer = new MutationObserver(records => updates.push(...records));
+        observer.observe(document.querySelector(selector), {subtree: true, attributes: true, childList: true});
+    }"""
+    page.evaluate(watch, '.origin-options')
+    search.press('w')
+    assert page.evaluate('updates.length') == 0
+    search.fill('poland wmi')
+    search.press('Enter')
+    expect(page.get_by_label('Warsaw Modlin', exact=True)).to_be_checked()
+    page.locator('#origin-done').click()
+    destination = page.get_by_label('Go to', exact=True)
+    destination.fill('Bud')
+    page.evaluate('observer.disconnect()')
+    page.evaluate(watch, '#journey-options')
+    destination.press_sequentially('apes')
+    assert page.evaluate('updates.length') == 0
+    destination.press('t')
+    expect(page.locator('#return_trip')).to_be_enabled()
+    destination.press('Backspace')
+    expect(page.locator('#return_trip')).to_be_disabled()
+    page.close()
+
+
 def test_multi_origin_destination_and_return_form(home_server, browser):
     from playwright.sync_api import expect
     page = browser.new_page(viewport={'width': 390, 'height': 844})
