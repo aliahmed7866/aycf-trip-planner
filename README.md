@@ -284,15 +284,19 @@ The list includes checked departures outside the UK, reverse routes and
 transfer airports. Search by airport name, code or country. A completed
 check can have no seats, so selecting an airport does not guarantee a flight.
 Choose **Anywhere** to explore from an airport, or leave the start empty and
-enter a destination to search all scanned departures. The search reads the
-saved scan without adding routes to the next scan. Set your travel date and
-search window. **Stops & return** contains stops, connection comfort and
-return search. **Swap airports** appears for a single pair when the reverse
-airports are selectable. Open **Your flight scan** for refresh controls and
-coverage settings.
+enter a destination to search all scanned departures. Tap the arrows between
+the fields to **Swap airports**. For example, Liverpool → Anywhere becomes
+Anywhere → Liverpool. You can swap a typed airport code without pressing
+**Add**. Dates and stop settings stay in place. If the scan lacks an airport
+in the new direction, the planner explains why and keeps the original search.
+
+Set your travel date and search window. **Stops & return** contains stops,
+connection comfort and return search. Choose **Find routes** to search the
+saved scan. Open **Your flight scan** for refresh controls and coverage settings.
 
 Use **Browse flights** to see how many saved flights match each date.
-Filter by departure, destination or flight number. An airport code such as
+Filter by departure, destination or flight number. The same arrows swap the
+departure and destination filters before you apply them. An airport code such as
 WMI selects Warsaw Modlin specifically. Choose **Plan** to fill in the
 airports and day for a direct search. When local times are known,
 Flights and Search hide departed flights and flights leaving in under three

@@ -422,6 +422,31 @@ def test_anywhere_clear_and_native_validation(home_server, browser):
     page.close()
 
 
+def test_swap_preserves_an_unfinished_or_one_direction_search(home_server, browser):
+    from playwright.sync_api import expect
+    page = browser.new_page()
+    page.goto(home_server)
+    swap = page.get_by_role('button', name='Swap airports')
+    expect(swap).to_be_disabled()
+    page.locator('#origin-picker summary').click()
+    page.get_by_label('Liverpool', exact=True).check()
+    page.locator('#origin-done').click()
+    # This fixture has no arrivals at Liverpool or departures from Athens.
+    swap.click()
+    expect(page.locator('#destination-mode-text')).to_contain_text('No arrivals at Liverpool')
+    destination = page.locator('#destination-search')
+    destination.fill('Athens')
+    destination.press('Enter')
+    destination.fill('Bud')
+    expect(swap).to_be_disabled()
+    destination.fill('')
+    swap.click()
+    expect(page.locator('#destination-mode-text')).to_contain_text('No departures from Athens')
+    expect(page.locator('#origin-summary')).to_have_text('Liverpool')
+    expect(page.locator('input[name=destinations]')).to_have_value('Athens')
+    page.close()
+
+
 @pytest.mark.parametrize('state', ['ready', 'partial', 'empty', 'setup', 'disconnected'])
 def test_scan_states_and_real_actions(home_server, browser, state):
     from playwright.sync_api import expect
@@ -824,6 +849,118 @@ def test_flights_hide_closed_departures_before_filters_counts_and_paging(flight_
     now += timedelta(days=2)
     assert 'No upcoming flights' in client.get('/flights').text
     assert len(db.get_flights('Liverpool', 'Tirana', day, run)) == 25
+
+
+def test_swap_anywhere_both_ways_searches_exact_airport(flight_board_app, browser):
+    from playwright.sync_api import expect
+    app, _, _ = flight_board_app
+    day = (date.today() + timedelta(days=1)).isoformat()
+    with _serve_home(app) as port:
+        page = browser.new_page(viewport={'width': 320, 'height': 640}, has_touch=True)
+        page.goto(f'http://127.0.0.1:{port}')
+        swap = page.get_by_role('button', name='Swap airports')
+        box = swap.bounding_box()
+        assert min(box['width'], box['height']) >= 44
+        page.locator('#start-date').fill(day)
+        page.locator('#search-days').select_option('1')
+        page.locator('#journey-options summary').click()
+        page.locator('#max-stops').select_option('0')
+        page.locator('#min-transfer').select_option('180')
+        page.locator('#journey-options summary').click()
+        # A typed code is ready to swap without pressing Add.
+        page.locator('#destination-search').fill('wmi')
+        swap.tap()
+        expect(page.locator('#origin-summary')).to_have_text('Warsaw Modlin')
+        expect(page.locator('#destination-search')).to_have_value('')
+        expect(page.locator('#anywhere-btn')).to_have_attribute('aria-pressed', 'true')
+        expect(page.locator('#return_trip')).to_be_disabled()
+        expect(page.locator('#legacy-destination')).to_have_value('')
+        expect(page.locator('input[name=destinations]')).to_have_count(0)
+        page.locator('#find-routes').click()
+        expect(page.locator('h1')).to_have_text('Warsaw Modlin → Anywhere')
+        expect(page.locator('#outbound-results')).to_contain_text('W701')
+        expect(page.locator('main')).not_to_contain_text('W802')
+
+        page.get_by_role('link', name='Edit search').first.click()
+        swap.press('Enter')
+        expect(swap).to_be_focused()
+        expect(page.locator('#origin-summary')).to_have_text('Any scanned airport')
+        expect(page.locator('.origin-choice:checked')).to_have_count(0)
+        expect(page.locator('input[name=destinations]')).to_have_value('Warsaw Modlin')
+        expect(page.locator('#legacy-destination')).to_have_value('Warsaw Modlin')
+        expect(page.locator('#anywhere-btn')).to_have_attribute('aria-pressed', 'false')
+        expect(page.locator('#start-date')).to_have_value(day)
+        expect(page.locator('#search-days')).to_have_value('1')
+        expect(page.locator('#max-stops')).to_have_value('0')
+        expect(page.locator('#min-transfer')).to_have_value('180')
+        page.locator('#find-routes').click()
+        expect(page.locator('h1')).to_have_text('Any scanned origin → Warsaw Modlin')
+        expect(page.locator('#outbound-results')).to_contain_text('W701')
+        expect(page.locator('main')).not_to_contain_text('W802')
+        page.close()
+
+
+def test_swap_city_and_multiple_airports_keeps_return(flight_board_app, browser):
+    from playwright.sync_api import expect
+    app, _, _ = flight_board_app
+    with _serve_home(app) as port:
+        page = browser.new_page(viewport={'width': 390, 'height': 844})
+        page.goto(f'http://127.0.0.1:{port}/?origin=LPL&after={date.today()}T10:00:00Z')
+        expect(page.locator('#return-context')).to_be_visible()
+        swap = page.locator('#swap-route')
+        dest = page.locator('#destination-search')
+        dest.fill('LPL')
+        expect(swap).to_be_disabled()
+        dest.fill('Warsaw')
+        page.locator('#journey-options summary').click()
+        page.locator('#return_trip').check()
+        back = page.locator('#return-start').input_value()
+        swap.click()
+        expect(page.locator('#return-context')).to_be_hidden()
+        expect(page.locator('input[name=after]')).to_be_disabled()
+        expect(page.locator('#origin-summary')).to_have_text('Warsaw Chopin, Warsaw Modlin')
+        expect(page.locator('#legacy-destination')).to_have_value('Liverpool')
+        swap.click()
+        expect(page.locator('input[name=destinations]')).to_have_value('Warsaw')
+        page.get_by_role('button', name='Remove Warsaw').click()
+        dest.fill('WMI')
+        dest.press('Enter')
+        dest.fill('WAW')
+        swap.click()
+        expect(page.locator('.origin-choice:checked')).to_have_count(2)
+        page.locator('#origin-picker summary').click()
+        page.get_by_label('Warsaw Chopin', exact=True).uncheck()
+        page.locator('#origin-done').click()
+        swap.click()
+        expect(page.locator('input[name=destinations]')).to_have_value('Warsaw Modlin')
+        expect(page.locator('#return_trip')).to_be_checked()
+        expect(page.locator('#return-start')).to_have_value(back)
+        page.close()
+
+
+def test_swap_flight_filters_keeps_date_and_number(flight_board_app, browser):
+    from playwright.sync_api import expect
+    app, _, _ = flight_board_app
+    day = (date.today() + timedelta(days=1)).isoformat()
+    with _serve_home(app) as port:
+        page = browser.new_page(viewport={'width': 380, 'height': 780})
+        page.goto(f'http://127.0.0.1:{port}/flights?origin=lpl&flight=W701&date={day}')
+        page.locator('#flight-filters summary').click()
+        swap = page.get_by_role('button', name='Swap airports')
+        swap.click()
+        expect(page.locator('#flight-origin-search')).to_have_value('')
+        expect(page.locator('#flight-destination-search')).to_have_value('lpl')
+        swap.click()
+        page.locator('#flight-destination-search').fill('wmi')
+        swap.click()
+        page.get_by_role('button', name='Apply filters').click()
+        expect(page.locator('#flight-origin-search')).to_have_value('wmi')
+        expect(page.locator('#flight-destination-search')).to_have_value('lpl')
+        expect(page.locator('#flight-day')).to_have_value(day)
+        expect(page.locator('#flight-number')).to_have_value('W701')
+        expect(page.locator('.flight-card')).to_have_count(1)
+        expect(page.locator('.flight-card')).to_have_attribute('aria-label', 'Warsaw Modlin to Liverpool, W701')
+        page.close()
 
 
 def test_planning_from_a_flight_keeps_exact_airports_date_and_filters(flight_board_app, browser):

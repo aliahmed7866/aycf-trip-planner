@@ -13,6 +13,11 @@ main { padding-bottom: calc(var(--bottom-nav-height) + var(--action-bar-height, 
 .topbar-tools { gap: 18px; }
 .icon-button { display: grid; place-items: center; border: 1px solid var(--line); background: var(--panel-2); border-radius: 50%; width: 44px; height: 44px; color: var(--accent-2); }
 .icon-button:hover { background: var(--tint); }
+/* Keep a full touch target around the small disc between route fields. */
+#swap-route { padding:0; border:5px solid transparent; background:transparent; }
+#swap-route svg { width:34px; height:34px; padding:5px; background:var(--tint); border:1px solid var(--line-strong); border-radius:50%; }
+#swap-route:disabled svg { background:var(--panel-2); color:var(--muted); border-color:var(--line); }
+#swap-route:enabled:is(:hover,:active) svg { background:var(--action); color:var(--on-action); }
 .mobile-bookmark, #theme-button[aria-pressed=false] svg:last-child, #theme-button[aria-pressed=true] svg:first-child { display: none; }
 .nav-pillbar { gap: 3px; }
 .nav-pillbar a, .nav-overflow > summary, .nav-more-menu a, [data-install-aycf] {

@@ -1,9 +1,9 @@
 {% extends "base.html" %}
 {% block title %}Flights · AYCF{% endblock %}
-{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='flights.css', v='20261230-open') }}">{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='flights.css', v='20261230-swap') }}">{% endblock %}
 {% block body_class %}flight-board{% endblock %}
 {% block content %}
-{% from "_illustrations.html" import postcard %}
+{% from "_illustrations.html" import postcard, swap_button %}
 {{ postcard('warsaw', 'Found flights', 'Saved scan') }}
 {% if not scope_ctx.usable %}
 <section class="surface board-empty">
@@ -24,16 +24,20 @@
     <summary>Filter flights <span>Airport, date or number</span></summary>
     <form method="get" id="flight-filter-form">
       {% if only_recent %}<input type="hidden" name="open" value="1">{% endif %}
-      {% for key in ('origin', 'destination') %}
-      <div>
-        <label for="flight-{{ key }}-search">{{ 'Departure' if key == 'origin' else 'Destination' }}</label>
-        <input class="form-control" type="search" name="{{ key }}" id="flight-{{ key }}-search"
-               list="flight-{{ key }}-options" value="{{ filters[key] }}" placeholder="{{ 'e.g. LPL' if key == 'origin' else 'e.g. WMI' }}" autocomplete="off">
-        <datalist id="flight-{{ key }}-options">
-        {% for city,code in airports[key]|dictsort %}<option value="{{ city }}">{{ code }}</option>{% endfor %}
-        </datalist>
+      <div class="flight-endpoints">
+        {% for key in ('origin', 'destination') %}
+        {% if not loop.first %}{{ swap_button() }}{% endif %}
+        <div>
+          <label for="flight-{{ key }}-search">{{ 'Departure' if key == 'origin' else 'Destination' }}</label>
+          <input class="form-control" type="search" name="{{ key }}" id="flight-{{ key }}-search"
+                 list="flight-{{ key }}-options" value="{{ filters[key] }}" placeholder="Anywhere" autocomplete="off">
+          <datalist id="flight-{{ key }}-options">
+          {% for city,code in airports[key]|dictsort %}<option value="{{ city }}">{{ code }}</option>{% endfor %}
+          </datalist>
+        </div>
+        {% endfor %}
+        <span class="visually-hidden" role="status"></span>
       </div>
-      {% endfor %}
       <div>
         <label for="flight-day">Travel date</label>
         <input type="date" class="form-control" name="date" id="flight-day" value="{{ filters.date }}">
@@ -145,5 +149,27 @@
 {% if scope_ctx.run and scope_ctx.run.departure_end %}
 <p class="board-foot">Scan covers {{ scope_ctx.pairs|length }} routes through {{ scope_ctx.run.departure_end[:10] }}.</p>
 {% endif %}
+{% endif %}
+{% endblock %}
+{% block scripts %}
+{% if scope_ctx.usable %}
+<script>
+(() => {
+  const form = document.getElementById('flight-filter-form');
+  const {origin, destination} = form.elements;
+  const swap = form.querySelector('#swap-route');
+  function sync() {
+    swap.disabled = origin.value.trim().toLowerCase() === destination.value.trim().toLowerCase();
+  }
+  swap.addEventListener('click', () => {
+    [origin.value, destination.value] = [destination.value, origin.value];
+    form.querySelector('[role=status]').textContent = `${origin.value || 'Anywhere'} to ${destination.value || 'Anywhere'}`;
+  });
+  form.addEventListener('input', sync);
+  window.addEventListener('pageshow', sync);
+  sync();
+  swap.hidden = false;
+})();
+</script>
 {% endif %}
 {% endblock %}
