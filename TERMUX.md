@@ -108,8 +108,11 @@ The local Flask UI can launch the same `termux/runtime.py morning` path. The sam
 
 ## Updating the deployment
 
-On the existing `deploy/termux` installation, use **Pull latest & restart**
-in Admin Hub. If the Hub is unavailable, run this once in Termux.
+On the existing `deploy/termux` installation, open **Admin Hub → Manage**
+and choose **Check for updates** on the AYCF card. If AYCF is switched
+off, **Update while stopped** keeps it off. The card shows the installed
+revision under **Software updates**. If the Hub is unavailable, run this
+once in Termux.
 
 ```bash
 cd ~/aycf-trip-planner && bash termux/auto-deploy.sh --restart
