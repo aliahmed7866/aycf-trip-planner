@@ -195,7 +195,9 @@
 #lookup-results .manchester-heading { gap:.5rem; flex-wrap:wrap; margin:0; }
 #lookup-results a, .fare-other a { font-size:.87rem; font-weight:650; }
 .lookup-links { display:flex; gap:.55rem 1rem; flex-wrap:wrap; }
-#lookup-results + #fare-results { margin-top:.5rem; }
+#lookup-results + #connection-tools { margin-top:.5rem; }
+.lookup-links a { display:inline-flex; align-items:center; min-height:44px; }
+#lookup-status .fare-caption { margin-bottom:0; }
 .fare-line .fare-other { grid-column:1/-1; background:var(--tint); padding:.45rem .55rem; margin:0 0 .5rem; border-radius:.55rem; }
 .fare-line .fare-other a { padding:.15rem 0; min-height:0; }
 #connections, #fare-results { scroll-margin-top:5rem; }

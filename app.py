@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from flask import Flask, flash, jsonify, redirect, render_template, request, session, url_for
 
 from cache_db import ScanCacheDB
-from journey_coverage import arrival_cutoff, route_coverage, record_checks
+from journey_coverage import arrival_cutoff, route_coverage, record_checks, return_preference
 from data_updater import update_data_if_needed
 from direct_pdf import refresh_direct_snapshot
 from itinerary_search import cached_scan_itineraries
@@ -327,8 +327,14 @@ def create_app(*, local_catalogue=False):
                              or scan_status.get("state") == "service_unavailable"):
             progress = None  # Idle coverage comes from the current inventory.
         vault = _vault_or_none()
+        return_from = request.args.getlist('origin') or request.args.getlist('origins')
+        try:
+            earliest_return = arrival_cutoff(request.args.get('after'), return_from)
+        except ValueError:
+            earliest_return = None
         return render_template(
             "index.html", scope_ctx=scope_ctx, known_airports=sorted(CURRENT_WIZZ_IATA), search_origins=search_origins, search_destinations=search_destinations,
+            earliest_return=earliest_return,
             scan_progress=progress,
             progress_url=url_for("morning_progress", scan=scope_ctx["run_id"], scope=scope_ctx["scope_id"]),
             connected=bool(vault and vault.exists()),
@@ -441,7 +447,9 @@ def create_app(*, local_catalogue=False):
             return redirect(url_for("index"))
         try:
             after = request.form.get("after")
-            cutoff = arrival_cutoff(after)
+            cutoff = arrival_cutoff(after, raw_origins)
+            if cutoff:
+                start_day = max(start_day, cutoff.date())
         except ValueError as exc:
             flash(str(exc), "warning")
             return redirect(url_for("index"))
@@ -470,18 +478,22 @@ def create_app(*, local_catalogue=False):
                 found, _ = cached_scan_itineraries(graph, search_db, origin, destination, start_day, days=days, earliest_departure=cutoff, max_stops=max_stops, min_transfer_minutes=min_transfer, limit=max_results, max_paths_per_day=max_paths, pdf_run_id=cache_run_id, max_transfer_minutes=max_layover, scope=scope_ctx["scope"], approved_hubs=scope_ctx["scope"].get("connection_hubs") or [], max_journey_minutes=max_journey, requested_origins=raw_origins, requested_destinations=[destination_raw] if destination_raw else None)
                 append_unique(outbound, seen, approved_connections(found, scope_ctx["scope"]))
             record_checks(coverage, "outbound", search_db)
+            outbound = decorate_itineraries(outbound, max_journey)[:max_results]
+            prefer_return = return_preference(outbound) if check_back else None
             if check_back:
                 seen_return = set()
                 for target_origin in canonical_origins:
-                    found, _ = cached_scan_itineraries(graph, search_db, destination, target_origin, return_start, days=days, max_stops=max_stops, min_transfer_minutes=min_transfer, limit=max_results, max_paths_per_day=max_paths, pdf_run_id=cache_run_id, max_transfer_minutes=max_layover, scope=scope_ctx["scope"], approved_hubs=scope_ctx["scope"].get("connection_hubs") or [], max_journey_minutes=max_journey, requested_origins=[destination_raw] if destination_raw else None, requested_destinations=raw_origins)
+                    found, _ = cached_scan_itineraries(graph, search_db, destination, target_origin, return_start, days=days, prefer_return=prefer_return, max_stops=max_stops, min_transfer_minutes=min_transfer, limit=max_results, max_paths_per_day=max_paths, pdf_run_id=cache_run_id, max_transfer_minutes=max_layover, scope=scope_ctx["scope"], approved_hubs=scope_ctx["scope"].get("connection_hubs") or [], max_journey_minutes=max_journey, requested_origins=[destination_raw] if destination_raw else None, requested_destinations=raw_origins)
                     append_unique(returns, seen_return, approved_connections(found, scope_ctx["scope"]))
             record_checks(coverage, "return", search_db)
         except Exception as exc:
             app.logger.exception("Cached AYCF search failed")
             flash(f"Cache search failed safely: {exc}", "danger")
             return redirect(url_for("index"))
-        outbound = decorate_itineraries(outbound, max_journey)[:max_results]
-        returns = decorate_itineraries(returns, max_journey)[:max_results]
+        returns = decorate_itineraries(returns, max_journey)
+        if prefer_return and len(returns) > max_results:
+            returns.sort(key=lambda row: not prefer_return(row['legs']))
+        returns = returns[:max_results]
         display_origins = raw_origins or ["Any scanned origin"]
         hubs = sorted({hub for row in outbound + returns for hub in row.get("hubs", [])})
         edit_url = planner_url(raw_origins, [destination_raw] if destination_raw else [], start_day, days,

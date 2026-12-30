@@ -35,13 +35,13 @@
     {% if lookup.note or lookup.pause %}<p class="fare-caption">{{ lookup.note or lookup.pause }}
       {% if lookup.cached %}Checked {{ lookup.checked|manchester_time }} UTC. Reused for up to 15 minutes.{% endif %}</p>
     {% else %}<p class="fare-caption">Showing saved prices. Use Find fares to check this route again.</p>{% endif %}
-    {% if total_matches or higher_count %}
+    {% if fare_count or total_matches or higher_count %}
       <div class="lookup-links">
-        {% if total_matches %}<a href="#connections">{{ total_matches }} matching journey{{ '' if total_matches == 1 else 's' }} · all listed departures ↓</a>{% endif %}
+        {% if fare_count %}<a href="#fare-results">{{ fare_count }} departure{{ '' if fare_count == 1 else 's' }} ↓</a>{% endif %}
+        {% if total_matches %}<a href="#connections">{{ total_matches }} matching journey{{ '' if total_matches == 1 else 's' }} ↓</a>{% endif %}
         {% if higher_count and values.budget != 'all' %}<a href="{{ url_for('feeders.page', **dict(values, budget='all')) }}#connections">{{ higher_count }} more at £40 or above →</a>{% endif %}
       </div>
     {% endif %}
   </div>
 </section>
-{% include "_manchester_fares.html" %}
 {% endif %}

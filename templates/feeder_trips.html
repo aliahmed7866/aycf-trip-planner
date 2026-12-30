@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Manchester connections · AYCF{% endblock %}
-{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='manchester.css', v='20261230-dates') }}">{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='manchester.css', v='20261230-followup') }}">{% endblock %}
 {% block content %}
 {% from "_illustrations.html" import postcard %}
 {{ postcard('manchester', 'Manchester connections', 'MAN · One way · 1 adult') }}
@@ -19,7 +19,7 @@
       {% if via %}<input type="hidden" name="via" value="{{ via }}">{% endif %}
       <input type="hidden" name="budget" value="{{ values.budget }}">
       <input type="hidden" name="date_mode" value="{{ values.date_mode }}">
-      {% if values.flight %}<input type="hidden" name="flight" value="{{ values.flight }}">{% endif %}
+      {% if values.flight %}<input type="hidden" name="flight" value="{{ values.flight }}"><input type="hidden" name="flight_day" value="{{ values.leave_on }}">{% endif %}
       <div><label for="country">Final destination</label><select id="country" name="country" class="form-select"><option value="">All countries</option>
         <option value="priority" {% if values.country == 'priority' %}selected{% endif %}>{{ priority_countries|join(' · ') }}</option>
         {% for country in countries %}<option {% if values.country == country %}selected{% endif %}>{{ country }}</option>{% endfor %}</select></div>
@@ -38,7 +38,7 @@
   </details>
 </section>
 {% macro remove_filter(field, label, default='') %}
-  <a href="{{ url_for('feeders.page', **dict(values, **{field:default})) }}#connection-tools" aria-label="Remove {{ label }}">{{ label }} ×</a>
+  <a href="{{ url_for('feeders.page', **change_filter(field, default)) }}#connection-tools" aria-label="Remove {{ label }}">{{ label }} ×</a>
 {% endmacro %}
 {% if custom_filters or values.leave_on or values.wizz_on or via or values.flight %}
 <div class="fare-caption filter-tags">
@@ -60,11 +60,11 @@
     {% for mode,label in [('man', 'Leave MAN'), ('wizz','First Wizz flight')] %}
       <a href="{{ url_for('feeders.page', **(values if values.date_mode == mode else other_mode)) }}#manchester-stats"{% if values.date_mode == mode %} aria-current="true"{% endif %}>{{ label }}</a>
     {% endfor %}
-    {% if active_day %}<a class="fare-reset" href="{{ url_for('feeders.page', **dict(values, **{date_field:''})) }}#manchester-stats">All days</a>{% endif %}
+    {% if active_day %}<a class="fare-reset" href="{{ url_for('feeders.page', **change_filter(date_field, '')) }}#manchester-stats">All days</a>{% endif %}
   </nav>
   <nav class="fare-days" aria-label="Filter by {{ 'first Wizz' if values.date_mode == 'wizz' else 'Manchester' }} departure day">
     {% for day in tiles %}
-    <a href="{{ url_for('feeders.page', **dict(values, **{date_field:day.date})) }}#manchester-stats"
+    <a href="{{ url_for('feeders.page', **change_filter(date_field, day.date)) }}#manchester-stats"
        {% if day.date == active_day %}aria-current="date"{% endif %} data-day="{{ day.date }}">
       <span>{{ day.label }}</span>
       <strong>{% if day.featured %}£{{ day.featured.price }}{% else %}—{% endif %}</strong>
@@ -75,13 +75,15 @@
   </nav>
   {% endif %}
   {% if values.leave_on and values.leave_on in lookup_days and not values.wizz_on and (other_day or values.leave_on != lookup_days[0]) %}
-  <a class="wizz-choice" href="{{ url_for('feeders.page', **dict(values, leave_on='', wizz_on=values.leave_on, date_mode='wizz')) }}#manchester-stats">
+  <a class="wizz-choice" href="{{ url_for('feeders.page', **dict(values, leave_on='', flight='', wizz_on=values.leave_on, date_mode='wizz')) }}#manchester-stats">
     First Wizz flight on {{ (values.leave_on|manchester_time)[4:10] }} →
     <small>{% if other_day %}Leave MAN {{ (other_day.feeder.departure_local|manchester_time)[4:10] }} · £{{ other_day.feeder_price_gbp }} via {{ other_day.hub }}{% else %}Include earlier departures from MAN{% endif %}</small>
   </a>
   {% endif %}
   <p class="fare-caption" data-live-check role="status" {% if free_plan.state in ('ready','paused','waiting') %}hidden{% endif %}>{{ free_plan.message }}</p>
 </section>
+{% set fares_first = via and not values.flight %}
+{% if fares_first %}{% include "_manchester_fares.html" %}{% endif %}
 {% macro compare_hubs(items) %}
 {% if items %}
 <form class="check-hubs" method="post" data-fare-check>
@@ -97,10 +99,12 @@
 <section id="connections" class="manchester-section" aria-labelledby="matches-title">
   <div class="manchester-heading">
     <h2 id="matches-title">{{ total_matches }} priced connection{{ '' if total_matches == 1 else 's' }}</h2>
-    {% if fare_count %}<a href="#fare-results">{{ fare_count }} fare{{ '' if fare_count == 1 else 's' }} {{ '↑' if via else '↓' }}</a>
+    {% if fare_count %}<a href="#fare-results">{{ fare_count }} fare{{ '' if fare_count == 1 else 's' }} {{ '↑' if fares_first else '↓' }}</a>
     {% elif targets %}<a href="#missing-fares">Check hubs ↓</a>{% endif %}
   </div>
   {% if values.flight and not selected_fare %}<p class="manchester-status">This exact fare is no longer current. <a href="{{ url_for('feeders.page', **dict(values, flight='')) }}#fare-results">See other departures</a></p>{% endif %}
+  {% if chosen and trip_page == 1 %}<p class="fare-caption">Selected journey to {{ chosen.destination_name }} shown first.</p>
+  {% elif requested_journey and not chosen and selected_fare %}<p class="manchester-status">The selected onward journey no longer matches. Check the current options below.</p>{% endif %}
   {% set partial = report.scan_partial or report.incomplete or report.limited %}
   {% if matches %}
     <p class="fare-caption">{% if partial %}Partial scan · {% endif %}Local times · Separate tickets</p>
@@ -114,9 +118,9 @@
     </details>{% endif %}
     {% if trip_pages > 1 %}
     <nav class="manchester-actions mt-3" aria-label="Connection pages">
-      {% if trip_page > 1 %}<a class="btn btn-outline-light btn-sm" href="{{ url_for('feeders.page', trips=trip_page-1, **values) }}#connections">← Previous</a>{% endif %}
+      {% if trip_page > 1 %}<a class="btn btn-outline-light btn-sm" href="{{ url_for('feeders.page', trips=trip_page-1, journey=requested_journey, **values) }}#connections">← Previous</a>{% endif %}
       <span>Page {{ trip_page }} of {{ trip_pages }}</span>
-      {% if trip_page < trip_pages %}<a class="btn btn-outline-light btn-sm" href="{{ url_for('feeders.page', trips=trip_page+1, **values) }}#connections">Next trips →</a>{% endif %}
+      {% if trip_page < trip_pages %}<a class="btn btn-outline-light btn-sm" href="{{ url_for('feeders.page', trips=trip_page+1, journey=requested_journey, **values) }}#connections">Next trips →</a>{% endif %}
     </nav>
     {% endif %}
   {% endif %}
@@ -154,7 +158,7 @@
     <a href="#data-sources">Fare sources</a>
   </nav>
 </section>
-{% if not via %}{% include "_manchester_fares.html" %}{% endif %}
+{% if not fares_first %}{% include "_manchester_fares.html" %}{% endif %}
 <section id="missing-fares" class="manchester-section" aria-labelledby="checks-title"{% if not targets %} hidden{% endif %}>
   <div class="manchester-heading"><h2 id="checks-title">Check connecting airports</h2>
     {% if targets %}<span class="manchester-small muted">Airport local times · missing fares first</span>{% endif %}

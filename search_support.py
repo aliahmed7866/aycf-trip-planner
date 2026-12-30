@@ -8,7 +8,8 @@ from airport_catalog import airport_code, airport_labels
 from scan_scope import (AIRPORT_GROUPS, normalize_name, journey_hubs, endpoint_matches,
                         endpoint_excluded, endpoint_key, concrete_route_allowed)
 from scanner import CurrentRouteGraph
-from flight_eligibility import journey_minutes
+from flight_eligibility import journey_minutes, open_and_checked
+from short_trips import estimate_aycf_fees
 
 DEFAULT_MAX_STOPS = 2
 DEFAULT_MIN_TRANSFER = 120
@@ -165,6 +166,8 @@ def decorate_itineraries(items, max_journey_minutes=0):
             connections.append({"hub": path[idx + 1] if idx + 1 < len(path) - 1 else "", "minutes": int(minutes), "risky": 120 <= int(minutes) < 150})
         row = dict(item)
         row.update({
+            "open_and_checked": all(open_and_checked(leg) for leg in legs),
+            "estimated_fees": estimate_aycf_fees(len(legs)),
             "origin": path[0], "destination": path[-1],
             "hubs": path[1:-1], "hub": " + ".join(path[1:-1]),
             "stop_count": max(0, len(legs) - 1), "is_direct": len(legs) == 1,

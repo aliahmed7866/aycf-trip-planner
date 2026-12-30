@@ -99,7 +99,7 @@ def test_exact_flight_local_search_over_cap_and_outbound_copy(planner, monkeypat
         fare(f'FR{101+n}', 19+n)
     url = '/feeder-trips?via=BUD&leave_on='+day
     page = client.get(url).text
-    rows = page.split('id="fare-results"')[1].split('id="connection-tools"')[0]
+    rows = page.split('id="fare-results"')[1].split('id="connections"')[0]
     assert '24 priced departures' in rows and rows.count('data-flight=') == 3
     assert 'FR122' not in rows
     assert 'FR122' in client.get(url+'&fare_day='+day+'&fare_page=2').text
@@ -235,3 +235,104 @@ def test_cache_boundaries_include_fare_age_wizz_opening_and_closing():
         fare = dict(departure=(now + timedelta(hours=2)).isoformat(),
                     observed_at=(now - timedelta(minutes=14)).isoformat(), source='Kiwi.com')
         assert _expiry(report, [fare], now) == now + timedelta(minutes=1)
+
+
+def test_exact_flight_change_day_and_compare_to_the_right_destination(planner):
+    """One exact MAN flight has both a quicker Rome route and the chosen Tirana journey."""
+    from werkzeug.serving import make_server
+    playwright = pytest.importorskip('playwright.sync_api')
+    app, db, store, scope, day, fare = planner
+    when = datetime.fromisoformat(day+'T15:00')
+    previous = (when.date() - timedelta(days=1)).isoformat()
+    for delta in (0, 1):
+        departure = when + timedelta(days=delta)
+        db.replace_route_check('current', 'Budapest', 'Tirana', departure.date(), [
+            Flight('Budapest', 'Tirana', 'W6200', departure, departure+timedelta(hours=3), '', '')])
+    db.replace_route_check('current', 'Budapest', 'Rome Fiumicino', when.date(), [
+        Flight('Budapest', 'Rome Fiumicino', 'W6400', when-timedelta(hours=1), when+timedelta(hours=1), '', '')])
+    fare('FR123', 19, hour=13)
+    fare('FR122', 14, offset=-1, hour=16)
+    fare('FR124', 29)
+    for index in range(8):
+        fare(f'FR20{index}', 31+index, hour=6)
+    server = make_server('127.0.0.1', 0, app, threaded=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with playwright.sync_playwright() as pw:
+            browser = pw.chromium.launch()
+            page = browser.new_page(viewport={'width':390, 'height':844})
+            page.set_default_timeout(5000)
+            page.goto(f'http://127.0.0.1:{server.server_port}/feeder-trips?via=BUD&leave_on={day}')
+            expect = playwright.expect
+            assert page.locator('#connection-tools').bounding_box()['y'] < 550
+            expect(page.locator('.lookup-links a[href="#connections"]')).to_be_in_viewport()
+            page.get_by_role('region', name='Compare journeys to Tirana').get_by_text('Quickest').click()
+            exact = page.url
+            assert 'flight=' in exact and 'journey=' in exact
+            expect(page.locator('.manchester-trip').first).to_contain_text('MAN → BUD → TIA')
+            expect(page.locator('.manchester-trip').last).to_contain_text('MAN → BUD → FCO')
+            tile = page.locator(f'.fare-days [data-day="{previous}"]')
+            expect(tile).to_contain_text('£14.00')
+            expect(tile).to_contain_text('2 trips')
+            tile.click()
+            expect(page.locator('#matches-title')).to_have_text('2 priced connections')
+            assert 'flight' not in parse_qs(urlsplit(page.url).query)
+            page.goto(exact)
+            page.locator('#trip-preferences summary').click()
+            page.locator('#leave-on').select_option(previous)
+            page.get_by_role('button', name='Apply filters').click()
+            expect(page.locator('#matches-title')).to_have_text('2 priced connections')
+            expect(page.locator('#connections')).to_contain_text('FR122')
+            expect(page.locator('#connections')).not_to_contain_text('no longer current')
+            page.goto(exact)
+            page.locator('.fare-reset').click()
+            expect(page.locator('#matches-title')).to_have_text('21 priced connections')
+            db.replace_route_check('current', 'Budapest', 'Tirana', when.date(), [])
+            page.goto(exact)
+            expect(page.locator('#connections')).to_contain_text('selected onward journey no longer matches')
+            browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(5)
+
+
+def test_repeat_pages_share_only_validated_read_data(planner, monkeypatch):
+    app, db, store, scope, day, fare = planner
+    for n in range(12):
+        fare(f'FR{n+101}', 21+n, hour=6 + n % 2)
+    # Keep the arrival window in one clock minute for repeatable paging.
+    now = datetime.now(timezone.utc)
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return now.astimezone(tz)
+    monkeypatch.setattr(web, 'datetime', Clock)
+    report = Mock(wraps=web.feeder_opportunities)
+    monkeypatch.setattr(web, 'feeder_opportunities', report)
+    client = app.test_client()
+    url = '/feeder-trips?leave_on='+day
+    first = client.get(url).text
+    assert '12 priced connections' in first
+    second = client.get(url+'&trips=2').text
+    assert 'Page 2 of 2' in second
+    assert second.count('class="manchester-trip surface-flat"') == 4
+    sorted_page = client.get(url+'&sort=duration').text
+    def first_card(text):
+        return text.split('class="manchester-trip surface-flat"')[1].split('</article>')[0]
+    assert 'FR101' in first_card(first) and 'FR102' in first_card(sorted_page)
+    assert first_card(client.get(url).text) == first_card(first)
+    assert report.call_count == 1
+    # Saving must always recompute the server-side choices, even when invalid.
+    assert client.post(url, data=dict(action='add')).status_code == 400
+    assert report.call_count == 2
+    fare('FR880', 10)
+    assert 'FR880' in first_card(client.get(url).text)
+    assert report.call_count == 3
+    scope['excluded_airports'] = ['Budapest']
+    assert '0 priced connections' in client.get(url).text
+    assert report.call_count == 4
+    now += timedelta(minutes=1)
+    client.get(url)
+    assert report.call_count == 5

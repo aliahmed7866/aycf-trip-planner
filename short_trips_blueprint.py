@@ -49,7 +49,12 @@ def create_short_trips_blueprint(current_scope_run, db, csrf_ok):
         }.items()}
         destinations = sorted({name for pair in ctx['pairs'] for name in pair
                                if country_for(name) != 'United Kingdom' and not endpoint_excluded(name, scope)})
+        # This is a one-off return from an uncovered search. A normal new visit
+        # must still reset the destination and dates.
+        if not submitted and request.args.get('destination') in destinations:
+            values['destination'] = request.args['destination']
         errors, result, historical = [], None, None
+        date_errors = {}
         preferences_saved = None
         window = None
         run = ctx.get('run') or (db.get_pdf_run(ctx['run_id']) if ctx.get('run_id') else None)
@@ -70,11 +75,23 @@ def create_short_trips_blueprint(current_scope_run, db, csrf_ok):
                 errors.append('Choose a sort order from the list.')
             if not search_ready:
                 errors.append('Run the current scan before searching for complete trips.')
+            def uk_time(field):
+                if not values[field]:
+                    return None
+                try:
+                    return local_datetime(values[field], UK_ZONE)
+                except (ValueError, TypeError, OverflowError) as exc:
+                    date_errors[field] = (str(exc) if str(exc).startswith('Choose an unambiguous')
+                                          else 'Enter a valid UK date and time or clear this field.')
+                    return None
+
+            now = datetime.now(UK_ZONE)
+            earliest, latest = uk_time('leave_after'), uk_time('return_by')
+            if latest and latest <= now:
+                date_errors['return_by'] = 'Choose a future UK arrival or clear the deadline.'
+            elif latest and earliest and latest <= earliest:
+                date_errors['return_by'] = 'Choose a UK arrival after your departure or clear the deadline.'
             try:
-                earliest = local_datetime(values['leave_after'], UK_ZONE) if values['leave_after'] else None
-                latest = local_datetime(values['return_by'], UK_ZONE) if values['return_by'] else None
-                if latest and latest <= (earliest or datetime.now(UK_ZONE)):
-                    raise ValueError('The latest UK arrival must be after your earliest departure and the current time.')
                 settings = {}
                 for key, minimum, maximum in [('min_stay_hours', 24, 168), ('min_daytime_hours', 0, 72),
                                               ('max_stops', 0, 2), ('min_transfer_minutes', 120, 600),
@@ -86,8 +103,8 @@ def create_short_trips_blueprint(current_scope_run, db, csrf_ok):
                 if settings['max_layover_minutes'] and settings['max_layover_minutes'] < settings['min_transfer_minutes']:
                     raise ValueError('Maximum layover must be at least the minimum connection time.')
             except (ValueError, TypeError) as exc:
-                errors.append(str(exc) if str(exc).startswith(('The latest', 'Choose', 'Please', 'Maximum')) else 'Please enter valid dates, times and whole-number limits.')
-            if not errors:
+                errors.append(str(exc) if str(exc).startswith(('Please', 'Maximum')) else 'Please enter valid whole-number limits.')
+            if not errors and not date_errors:
                 try:
                     save_trip_preferences(selected_origins, selected_returns, values)
                     preferences_saved = True
@@ -95,10 +112,10 @@ def create_short_trips_blueprint(current_scope_run, db, csrf_ok):
                     # A full disk must not prevent searching existing flights.
                     preferences_saved = False
                 if earliest or latest:
-                    start = max(datetime.now(UK_ZONE).date(), earliest.date()) if earliest else datetime.now(UK_ZONE).date()
+                    start = max(now.date(), earliest.date()) if earliest else now.date()
                     finish = latest.date() if latest else max(start, last or start)
                     window = date_coverage(first, last, start, finish)
-            if not errors and (not window or window['covered']):
+            if not errors and not date_errors and (not window or window['covered']):
                 result = released_short_trips(db, ctx['run_id'], scope, selected_origins, selected_returns,
                                              leave_after=earliest, return_by=latest, sort_by=values['sort_by'],
                                              destinations=[values['destination']] if values['destination'] else [], **settings)
@@ -109,6 +126,7 @@ def create_short_trips_blueprint(current_scope_run, db, csrf_ok):
         coverage = inbound_coverage(db, ctx['run_id'], ctx['pairs'], scope, selected_returns, today=datetime.now(UK_ZONE).date()) if ctx.get('run_id') else None
         return render_template('short_trips.html', window=window, scan_end=last, presets=weekend_presets(), preferences_saved=preferences_saved, coverage=coverage, search_ready=search_ready, scope_ctx=ctx, uk_options=options,
                                selected_origins=selected_origins, selected_returns=selected_returns,
-                               destinations=destinations, values=values, errors=errors, result=result, historical=historical), (400 if errors else 200)
+                               destinations=destinations, values=values, errors=errors, date_errors=date_errors,
+                               result=result, historical=historical), (400 if errors or date_errors else 200)
 
     return bp

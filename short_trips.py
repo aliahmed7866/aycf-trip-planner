@@ -6,6 +6,7 @@ before arithmetic; unknown/ambiguous clocks are omitted instead of guessed.
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from datetime import datetime, time, timedelta, timezone
+from decimal import Decimal
 from heapq import nsmallest
 from math import ceil
 import re
@@ -21,6 +22,7 @@ UK_ZONE = ZoneInfo('Europe/London')
 BOOKING_OPENS = timedelta(hours=72)
 BOOKING_CLOSES = timedelta(hours=3)
 OBSERVATION_MAX_AGE = timedelta(hours=24)
+AYCF_FEE_EUR = '9.99'
 COUNTRY_ZONES = {
     'Albania': 'Europe/Tirane', 'Armenia': 'Asia/Yerevan', 'Austria': 'Europe/Vienna',
     'Azerbaijan': 'Asia/Baku', 'Belgium': 'Europe/Brussels', 'Bosnia and Herzegovina': 'Europe/Sarajevo',
@@ -40,6 +42,11 @@ COUNTRY_ZONES = {
     'Türkiye': 'Europe/Istanbul', 'United Arab Emirates': 'Asia/Dubai',
     'United Kingdom': 'Europe/London', 'Uzbekistan': 'Asia/Tashkent',
 }
+
+
+def estimate_aycf_fees(leg_count):
+    """Per-person estimate for pass flights only, excluding travel extras."""
+    return format(Decimal(AYCF_FEE_EUR) * leg_count, '.2f')
 
 
 @lru_cache(maxsize=1024)
@@ -341,6 +348,7 @@ def released_short_trips(db, run_id, scope, origins, returns, *, leave_after=Non
         del row['_rank']
         out, ret = row['outbound'], row['return_legs']
         row['last_checked'] = min(f['checked_utc'] or '' for f in out + ret)
+        row['aycf_total_eur'] = estimate_aycf_fees(len(out) + len(ret))
         row['outbound'] = [public_leg(f) for f in out]
         row['return_legs'] = [public_leg(f) for f in ret]
     return report

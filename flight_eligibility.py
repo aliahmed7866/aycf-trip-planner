@@ -1,6 +1,7 @@
 """Resolve each cached observation once, using the same rules in every view."""
 from datetime import date, datetime, timezone
 
+from airport_catalog import CURRENT_WIZZ_IATA, PDF_AIRPORT_GROUPS, airport_code, normalize_name
 from short_trips import _flight_time, flight_local_times, leg_evidence
 
 
@@ -76,3 +77,12 @@ def journey_minutes(legs):
     dep = datetime.fromisoformat(first['departure_iso' if exact else 'departure'])
     arr = datetime.fromisoformat(last['arrival_iso' if exact else 'arrival'])
     return elapsed_minutes(dep, arr)
+
+
+def open_and_checked(leg):
+    """Select actionable departures from either a flight card or a route leg."""
+    return bool(leg.get('window') == 'open' and leg.get('freshness') == 'recent'
+                and leg.get('check_complete') and (leg.get('local') or leg.get('departure_iso'))
+                and (leg.get('flight_code') or '').strip()
+                and all(normalize_name(leg.get(key, '')) not in PDF_AIRPORT_GROUPS and
+                        airport_code(leg.get(key, '')) in CURRENT_WIZZ_IATA for key in ('origin', 'destination')))

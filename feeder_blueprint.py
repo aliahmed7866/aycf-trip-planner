@@ -86,7 +86,14 @@ def _date_links(values):
     other = dict(values, date_mode='man' if mode == 'wizz' else 'wizz')
     if values[first] and not values[second]:
         other[second], other[first] = values[first], ''
-    return dict(date_field=first, active_day=values[first], other_mode=other)
+        if first == 'leave_on':
+            other.pop('flight', None)
+    def change(field, value):
+        link = dict(values, **{field: value})
+        if field == 'leave_on' and value != values['leave_on']:
+            link.pop('flight', None)
+        return link
+    return dict(date_field=first, active_day=values[first], other_mode=other, change_filter=change)
 
 
 def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
@@ -126,7 +133,9 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
         default_mode = 'wizz' if values['wizz_on'] and not values['leave_on'] else 'man'
         values['date_mode'] = 'wizz' if request.args.get('date_mode', default_mode) == 'wizz' else 'man'
         flight = request.args.get('flight', '')
-        if re.fullmatch(r'[a-f0-9]{24}', flight):
+        # A flight pin belongs to its original Manchester departure day.
+        same_day = request.args.get('flight_day', values['leave_on']) == values['leave_on']
+        if same_day and re.fullmatch(r'[a-f0-9]{24}', flight):
             values['flight'] = flight
         via = lookup_code(request.args.get('via', ''))
         if via:
@@ -210,8 +219,17 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
                        if Decimal(trip['feeder_price_gbp']) < 40}
             plan['fallback_dates'] = google.due_days(report, targets.values(), days, now=now, covered=covered)
         if values.get('flight'):
-            fares = [item for item in fares if flight_id(item) == values['flight']]
-            matches = [m for m in matches if m['feeder'] in fares]
+            # A different MAN tile starts a new flight selection. Its fare and
+            # count must reflect the actual alternatives on that day.
+            def visible(item):
+                if values['leave_on'] and values['date_mode'] == 'man':
+                    day = datetime.fromisoformat(item['departure']).astimezone(UK_ZONE).date().isoformat()
+                    if day != values['leave_on']:
+                        return True
+                return flight_id(item) == values['flight']
+            fares = [item for item in fares if visible(item)]
+            selected_ids = {id(item) for item in fares}
+            matches = [m for m in matches if id(m['feeder']) in selected_ids]
         if via:
             fares = [offer for offer in fares if offer['destination'] == via]
             matches = [trip for trip in matches if trip['hub'] == via]
@@ -262,7 +280,7 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
             preview = None
             if home:
                 preview = dict(preview_offer(home['feeder'], home['destination']),
-                               filters=dict(values, wizz_on=_wizz_day(home)))
+                               filters=dict(values, wizz_on=_wizz_day(home), journey=home['id']))
             poll_cache.remember(*cache_args, dict(report, opportunities=all_options), all_fares,
                                 plan, days, google_status, lookup_status, preview, board if show_history else None)
         return plan, offers, matches, board, google_status, lookup_status, tiles
@@ -391,13 +409,17 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
         ctx = current_scope_run()
         args = cache_args(ctx, values) if request.method == 'GET' else None
         fare_fragment = request.method == 'GET' and request.args.get('fragment') == 'fares'
+        plan = cached_plan(args, values) if args else None
         if fare_fragment:
-            plan = cached_plan(args, values)
             board = poll_cache.fare_board(plan) if plan else None
             if board is not None:
                 return render_template('_manchester_fares.html', values=values, via=via,
                                        free_plan=plan, **_fare_view(board, values))
-        report, all_days, all_targets, options = page_context(values, ctx)
+        cached = poll_cache.page_data(plan, args[2]) if plan else None
+        if cached:
+            report, all_days, all_targets, results = cached
+        else:
+            report, all_days, all_targets, options = page_context(values, ctx)
         targets = {pair:item for pair, item in all_targets.items()
                    if (not values['leave_on'] or pair[1] == values['leave_on'])
                    and (not via or pair[0] == via)}
@@ -501,6 +523,9 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
                         flash('Fare saved. Check the matching journeys below.', 'success')
                     else:
                         flash('Fare saved. The arrival falls outside the current transfer windows. Check the local times or change your connection limits.', 'warning')
+                    if values.get('flight'):
+                        # Saving a new observation must not reopen the old pinned flight.
+                        values['flight'] = flight_id(saved)
                     return redirect(url_for('feeders.page', **values))
                 except InvalidOperation:
                     errors.append('Enter a valid GBP fare.')
@@ -512,8 +537,11 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
                     errors.append(str(exc) or 'Enter valid flight details.')
             else:
                 errors.append('Choose a valid action.')
-        current_free_plan, offers, matches, board, google_status, lookup_status, tiles = snapshot(
-            report, days, all_targets, values, options, args, show_history=True)
+        if not cached:
+            results = snapshot(report, days, all_targets, values, options, args, show_history=True)
+            if args and not fare_fragment:
+                poll_cache.remember_page(args[2], report, all_days, all_targets, results)
+        current_free_plan, offers, matches, board, google_status, lookup_status, tiles = results
         fare_view = _fare_view(board, values)
         if fare_fragment:
             return render_template('_manchester_fares.html', values=values, via=via,
@@ -523,26 +551,34 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
         observation_count, per_page = len(offers), 25
         observation_pages = max(1, (observation_count + per_page - 1) // per_page)
         observation_page = min(observation_pages, max(1, request.args.get('observations', 1, type=int)))
-        offers.sort(key=lambda offer: (offer['observed_at'], offer['id']), reverse=True)
-        offers = offers[(observation_page - 1) * per_page:observation_page * per_page]
-        for offer in offers:
-            offer['departure_local'] = datetime.fromisoformat(offer['departure']).astimezone(UK_ZONE).isoformat()
+        # Leave the shared data untouched. Decorate only this page's rows.
+        offers = sorted(offers, key=lambda offer: (offer['observed_at'], offer['id']), reverse=True)
+        offers = [dict(offer, departure_local=datetime.fromisoformat(offer['departure']).astimezone(UK_ZONE).isoformat())
+                  for offer in offers[(observation_page - 1) * per_page:observation_page * per_page]]
         other_day = None
         if values['leave_on'] and not values['wizz_on']:
             other_day = next((trip for trip in matches if _wizz_day(trip) == values['leave_on']
                               and trip['feeder']['departure_local'][:10] != values['leave_on']), None)
         matches = ordered_matches(matches, values['sort'], values['leave_on'])
+        # A single Manchester flight can serve many onward journeys. Honour
+        # the one shown in a comparison or on Home, including on later pages.
+        preferred = request.args.get('journey') if values.get('flight') else None
+        chosen = next((trip for trip in matches if trip['id'] == preferred), None) if preferred else None
+        if chosen:
+            matches.remove(chosen)
+            matches.insert(0, chosen)
         # Keep detailed evidence and complete save forms for a small page only.
         trip_size = 8
         trip_pages = max(1, (len(matches) + trip_size - 1) // trip_size)
         trip_page = min(trip_pages, max(1, request.args.get('trips', 1, type=int)))
         first = (trip_page - 1) * trip_size
-        trip_cards = describe_matches(matches[first:first + trip_size])
+        trip_cards = describe_matches([dict(trip) for trip in matches[first:first + trip_size]])
         comparisons(matches, trip_cards)
         if 'notebook.save' in current_app.view_functions:
             for trip in trip_cards:
                 trip['snapshot'] = outbound_snapshot(trip)
         covered = {(row['hub'], row['feeder']['departure_local'][:10]) for row in matches}
+        targets = {pair: dict(target) for pair, target in targets.items()}
         target_items = list(targets.values())
         for target in target_items:
             key = target['hub'], target['date']
@@ -591,6 +627,7 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
             bundle = next((group[:5] for group in groups.values() if len(group) > 1), [])
         return render_template('feeder_trips.html', values=values, errors=errors, report=report,
                                matches=trip_cards, total_matches=len(matches), tiles=tiles,
+                               requested_journey=preferred, chosen=chosen,
                                trip_page=trip_page, trip_pages=trip_pages,
                                manual=manual, invalid_field=invalid_field,
                                **fare_view, **_date_links(values),

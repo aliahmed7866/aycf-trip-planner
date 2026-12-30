@@ -13,7 +13,15 @@ both lists independently or use **Choose outbound** to match return flights.
 Matches return between the same two endpoints, allow at least two hours after arrival
 and respect the limit of three AYCF flights per day. **Save round trip** keeps
 both directions in one plan. **Clear outbound** restores independent browsing.
-Short trips uses the stay limits you set there.
+If you used a flight number to find the outbound, choosing it clears the text
+filter so you can see the returns. Clearing that choice restores the text
+unless you edited or reset the filters. Short trips uses its own stay limits.
+
+When the requested dates extend past the scan, **Use scanned dates** adjusts
+the dates and window while keeping your airports. You can leave later dates
+in place and create a watch. Each matched return shows the time at your
+destination and estimated AYCF fees for both directions. Estimates use
+€9.99 per pass flight per person and exclude bags, transfers and hotels.
 
 In **More → Saved trips**, select two or three cards and use the comparison
 button beside your latest selection. Download a text itinerary for offline reading or
@@ -82,7 +90,8 @@ Choose **Leave MAN** or **First Wizz flight** above the date tiles, then tap
 a day. **First Wizz flight** uses the local day at the connecting airport
 and includes earlier Manchester departures
 within your transfer limits. Both dates can also be set separately in
-**Filters**. Connections are shown in pages of 24.
+**Filters**. Each page shows up to eight connections. Changing the Manchester
+date releases the previous flight selection so you can compare other departures.
 
 Use **Fly via** for the connecting airport. **Filter direct fares only**
 searches all saved departures by name, code, airline or flight number.
@@ -295,6 +304,13 @@ In **Watches**, enter an airport name or code. A flight can trigger an alert
 only with a complete check, known airports and times, an observation no more
 than 24 hours old and a departure 3 to 72 hours away. Watches retain prior
 evidence while a new scan is pending.
+
+Use **Open & recently checked** in Flights or in the route result filters to
+focus on these flights. Route filters apply to the loaded journeys and check
+every leg. **Watch route** on a flight fills in the airports and date. From
+a match in Watches, **View flights** opens the corresponding filtered list.
+Overlapping watches for the same airport pair share one alert per date.
+Ended watches stay in the list for reuse and no longer influence scan priorities.
 
 On route results, type an airport, code or flight number to narrow the
 loaded journeys. **Filters** contains the transfer, duration and stop

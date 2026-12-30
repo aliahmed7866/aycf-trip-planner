@@ -132,6 +132,23 @@ def test_round_trip_exports_each_leg_and_rejects_overlap():
         normalize_snapshot(broken)
 
 
+def test_compare_one_way_and_return_includes_deadline_and_pass_fee(notebook_app):
+    outbound = sample('W1')
+    outward = outbound['legs'][0]
+    home = dict(outward, origin='Budapest', destination='London Luton', flight_code='W2',
+                departure_iso='2027-03-30T16:00:00+02:00', arrival_iso='2027-03-30T17:30:00+01:00')
+    complete = snapshot_for_result(dict(outbound=[outward], return_legs=[home], stay_hours=52.5,
+                                        daytime_hours=20, travel_hours=5), 'roundtrip')
+    first, _ = save_trip(outbound)
+    second, _ = save_trip(complete)
+    response = notebook_app.test_client().get(f'/saved-trips?compare={first}&compare={second}')
+    table = response.text.split('<tbody role="rowgroup">')[1].split('</tbody>')[0]
+    assert 'Return departure' in table and 'No return included' in table
+    assert 'Tue 30 Mar 2027 16:00' in table and 'Tue 30 Mar 2027 17:30' in table
+    assert '€9.99 AYCF' in table and '€19.98 AYCF' in table
+    assert 'W1 · W2' in response.text
+
+
 @pytest.fixture
 def notebook_app():
     app = Flask(__name__, template_folder=str(ROOT / 'templates'), static_folder=str(ROOT / 'static'))
@@ -227,6 +244,27 @@ def test_browser_save_compare_download_and_remove(notebook_app, width, tmp_path)
             playwright.expect(page.get_by_role('heading', name='Compare your options')).to_be_visible()
             assert page.locator('.compare-trips thead th').count() == 4
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            table = page.locator('.compare-trips')
+            headings = table.get_by_role('columnheader').all_inner_texts()
+            assert len(headings) == len(set(headings)) == 4
+            assert all('W' in heading for heading in headings[1:])
+            assert '€9.99 AYCF' in table.inner_text()
+            for scale in ('200%', '100%'):
+                page.evaluate('scale => document.documentElement.style.fontSize = scale', scale)
+                assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+                assert table.evaluate('e => e.parentElement.scrollWidth <= e.parentElement.clientWidth')
+                assert table.locator('td').evaluate_all(
+                    'cells => cells.every(c => c.scrollWidth <= c.clientWidth + 1)')
+            # On mobile, two same-route options must also fit side by side.
+            two = '?compare=' + '&compare='.join(choices.evaluate_all(
+                'items => items.filter(c => c.checked).slice(0, 2).map(c => c.value)'))
+            page.goto(f'http://127.0.0.1:{server.server_port}/saved-trips' + two + '#comparison')
+            assert table.get_by_role('columnheader').count() == 3
+            assert table.evaluate('e => e.parentElement.scrollWidth <= e.parentElement.clientWidth')
+            assert table.locator('tbody tr').first.locator('td').evaluate_all(
+                'cells => cells[0].getBoundingClientRect().top === cells[1].getBoundingClientRect().top')
+            table.locator('a').first.click()
+            assert '#trip-' in page.url
             with page.expect_download() as download:
                 page.get_by_role('link', name='Add to calendar').first.click()
             path = tmp_path / 'trip.ics'; download.value.save_as(path)

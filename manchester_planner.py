@@ -283,6 +283,6 @@ def comparisons(matches, cards):
             h, m = divmod(trip['total_minutes'], 60)
             card['comparison']['alternatives'].append(dict(
                 label=label, hub=trip['hub'], date=fare['departure_local'][:10],
-                flight=flight_id(fare), number=fare['flight_number'], time=fare['departure_local'][11:16],
+                flight=flight_id(fare), journey=trip['id'], number=fare['flight_number'], time=fare['departure_local'][11:16],
                 duration=f'{h}h' + (f' {m}m' if m else ''), price=trip['feeder_price_gbp'],
                 legs=trip['aycf_fee_count'], euros=format(Decimal(trip['aycf_fee_eur']) * trip['aycf_fee_count'], '.2f')))

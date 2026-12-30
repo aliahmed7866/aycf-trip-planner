@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Flights · AYCF{% endblock %}
-{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='flights.css', v='20261230-type') }}">{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='flights.css', v='20261230-open') }}">{% endblock %}
 {% block body_class %}flight-board{% endblock %}
 {% block content %}
 {% from "_illustrations.html" import postcard %}
@@ -13,10 +13,17 @@
 </section>
 {% else %}
 {% set labels = dict(origin='From', destination='To', date='Date', flight='Flight') %}
+{% set watches = navigation_items|default([])|selectattr('endpoint', 'equalto', 'watches.watchlist')|list %}
+{% macro watch(origin, destination, day) %}
+  {% if watches and origin in known_codes and destination in known_codes %}
+    <a class="btn btn-outline-light" href="{{ url_for('watches.watchlist', origin=origin, destination=destination, date_from=day, _anchor='create-watch') }}" aria-label="Watch route {{ origin }} to {{ destination }} on {{ day }}">Watch route</a>
+  {% endif %}
+{% endmacro %}
 <section class="board-tools" aria-label="Find saved flights">
   <details class="surface board-filters" id="flight-filters">
-    <summary>Filter flights <span>Airport, date or flight number</span></summary>
+    <summary>Filter flights <span>Airport, date or number</span></summary>
     <form method="get" id="flight-filter-form">
+      {% if only_recent %}<input type="hidden" name="open" value="1">{% endif %}
       {% for key in ('origin', 'destination') %}
       <div>
         <label for="flight-{{ key }}-search">{{ 'Departure' if key == 'origin' else 'Destination' }}</label>
@@ -41,18 +48,24 @@
   {% if active %}
   <div class="board-active">
     {% for key,value in active.items() %}
-    <a href="{{ url_for('all_flights', **dict(active, **{key: ''})) }}" aria-label="Remove {{ labels[key]|lower }} filter {{ value }}">{{ labels[key] }} {{ value }} <span aria-hidden="true">×</span></a>
+    <a href="{{ url_for('all_flights', **dict(query, **{key: ''})) }}" aria-label="Remove {{ labels[key]|lower }} filter {{ value }}">{{ labels[key] }} {{ value }} <span aria-hidden="true">×</span></a>
     {% endfor %}
-    {% if active|length > 1 %}<a class="board-reset" href="{{ url_for('all_flights') }}">Clear all</a>{% endif %}
+    {% if query|length > 1 %}<a class="board-reset" href="{{ url_for('all_flights') }}">Clear all</a>{% endif %}
   </div>
   {% endif %}
   {% if day_options %}
   <nav class="board-days" aria-label="Flights by departure date">
-    <a href="{{ url_for('all_flights', **dict(active, date='')) }}" {% if not filters.date %}aria-current="page"{% endif %}>All dates<strong>{{ all_dates }}</strong></a>
+    <a href="{{ url_for('all_flights', **dict(query, date='')) }}" {% if not filters.date %}aria-current="page"{% endif %}>All dates<strong>{{ all_dates }}</strong></a>
     {% for date, label, count in day_options %}
-    <a href="{{ url_for('all_flights', **dict(active, date=date)) }}" {% if filters.date == date %}aria-current="date"{% endif %}>{{ label }}<strong>{{ count }}</strong></a>
+    <a href="{{ url_for('all_flights', **dict(query, date=date)) }}" {% if filters.date == date %}aria-current="date"{% endif %}>{{ label }}<strong>{{ count }}</strong></a>
     {% endfor %}
   </nav>
+  {% endif %}
+  {% if only_recent or recent_count %}
+  <a class="board-recent" href="{{ url_for('all_flights', **(active if only_recent else dict(active, open='1'))) }}"
+     {% if only_recent %}aria-current="true" aria-label="Remove Open &amp; recently checked filter"{% endif %}>
+    Open &amp; recently checked · {{ recent_count }}{% if only_recent %}<span aria-hidden="true">×</span>{% endif %}
+  </a>
   {% endif %}
 </section>
 {% if scope_ctx.partial %}
@@ -85,25 +98,43 @@
         <div>{{ 'Local times' if f.local else 'Scan times · verify locally' }}{% if f.duration %} · {{ f.duration }}{% endif %}<br>Last checked: {{ f.checked }}
           {% if f.opens_at %}<br>Booking opens {{ f.opens_at }}{% endif %}
         </div>
-        <a class="btn btn-outline-light" href="{{ f.plan }}" aria-label="Plan {{ f.origin }} to {{ f.destination }} on {{ f.travel_date }}, {{ f.flight_code }} at {{ f.dep.strftime('%H:%M') }}">Plan <span aria-hidden="true">→</span></a>
+        <div class="flight-actions">
+          {{ watch(airports.origin[f.origin], airports.destination[f.destination], f.travel_date) }}
+          <a class="btn btn-outline-light" href="{{ f.plan }}" aria-label="Plan {{ f.origin }} to {{ f.destination }} on {{ f.travel_date }}, {{ f.flight_code }} at {{ f.dep.strftime('%H:%M') }}">Plan <span aria-hidden="true">→</span></a>
+        </div>
       </footer>
     </article>
   {% endfor %}
   </div>
   {% if page_count > 1 %}
   <nav class="board-pager" aria-label="Flight pages">
-    {% if page > 1 %}<a class="btn btn-outline-light" href="{{ url_for('all_flights', page=page-1, _anchor='flight-results', **active) }}">← Previous</a>{% endif %}
+    {% if page > 1 %}<a class="btn btn-outline-light" href="{{ url_for('all_flights', page=page-1, _anchor='flight-results', **query) }}">← Previous</a>{% endif %}
     <span>{{ page }} of {{ page_count }}</span>
-    {% if page < page_count %}<a class="btn btn-primary" href="{{ url_for('all_flights', page=page+1, _anchor='flight-results', **active) }}">Next →</a>{% endif %}
+    {% if page < page_count %}<a class="btn btn-primary" href="{{ url_for('all_flights', page=page+1, _anchor='flight-results', **query) }}">Next →</a>{% endif %}
   </nav>
   {% endif %}
 </section>
 {% else %}
 <section class="surface board-empty">
-  {% if active %}
-    <h2>No matches</h2>
-    <p>Try another date or remove a filter to see more flights from this scan.</p>
-    <a class="btn btn-primary" href="{{ url_for('all_flights') }}">Clear filters</a>
+  {% if query %}
+    {% if outside %}
+      <h2>Outside this scan</h2>
+      <p>No matches can be checked for {{ filters.date }}. The scan runs from {{ scope_ctx.run.departure_start[:10] }} to {{ scope_ctx.run.departure_end[:10] }}.</p>
+    {% elif only_recent and unfiltered_count %}
+      <h2>No matches with a recent check and an open booking window</h2>
+      <p>The filter needs exact flight details, a completed check in the past 24 hours and a departure in 3 to 72 hours.</p>
+    {% else %}
+      <h2>No matches</h2>
+      <p>Try another date or remove a filter to see more flights from this scan.</p>
+    {% endif %}
+    {% if only_recent and unfiltered_count %}
+      <a class="btn btn-primary" href="{{ url_for('all_flights', **active) }}">Show all {{ unfiltered_count }} flight{{ 's' if unfiltered_count != 1 }}</a>
+    {% elif filters.date and all_dates %}
+      <a class="btn btn-primary" href="{{ url_for('all_flights', **dict(query, date='')) }}">See all dates · {{ all_dates }}</a>
+    {% else %}
+      <a class="btn btn-primary" href="{{ url_for('all_flights') }}">Clear filters</a>
+    {% endif %}
+    {% if watch_pair %}{{ watch(watch_pair[0], watch_pair[1], filters.date) }}{% endif %}
   {% else %}
     <h2>No upcoming flights in this scan</h2>
     <p>Check scan progress and which routes are included.</p>

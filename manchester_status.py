@@ -1,6 +1,6 @@
 """Small in-process cache for read-only Manchester status polls.
 
-Retain small plans, Home shortcuts and the most recent direct fare list.
+Retain small plans, Home shortcuts and one bounded set of ranked results.
 A POST always rereads the authoritative stores. Never cache HTML or credentials.
 """
 from collections import OrderedDict
@@ -67,6 +67,7 @@ class ManchesterStatus:
         self.paths = (getattr(db, 'path', None), store.path)
         self.entries = OrderedDict()
         self.last_fares = None
+        self.last_page = None
         self.lock = Lock()
 
     def version(self, run, now):
@@ -80,7 +81,9 @@ class ManchesterStatus:
 
     @staticmethod
     def key(ctx, values):
-        return (json.dumps(ctx['scope'], sort_keys=True, default=str), tuple(sorted(values.items())))
+        # Sort and pagination only change presentation after matching.
+        filters = tuple(sorted((k, v) for k, v in values.items() if k != 'sort'))
+        return (json.dumps(ctx['scope'], sort_keys=True, default=str), filters)
 
     def get(self, key, version, now):
         with self.lock:
@@ -104,6 +107,25 @@ class ManchesterStatus:
                 return self.last_fares[1]
         return None
 
+    def page_data(self, plan, now):
+        # Identity ties these read-only results to a just-validated plan.
+        # Limit reuse to this minute for the moving arrival windows.
+        with self.lock:
+            if self.last_page and self.last_page[0] is plan and now < self.last_page[1]:
+                return self.last_page[2]
+        return None
+
+    def remember_page(self, now, report, days, targets, snapshot):
+        plan, offers, matches = snapshot[:3]
+        # Do not retain a large archive or combinatorial search on a phone.
+        if (len(offers) > 600 or len(matches) > 4000 or len(targets) > 1000
+                or len(report['opportunities']) > 2000):
+            return
+        with self.lock:
+            if self.last_fares and self.last_fares[0] is plan:
+                self.last_page = (plan, now.replace(second=0, microsecond=0) + timedelta(minutes=1),
+                                  (report, days, targets, snapshot))
+
     def remember(self, key, version, now, report, fares, plan, days, google, kiwi, preview, board):
         if not version or self.version(version[0], now) != version:
             return  # concurrent update, recompute on the next read
@@ -113,6 +135,7 @@ class ManchesterStatus:
             # One bounded list avoids rebuilding journeys on every filter edit.
             if board is not None and sum(len(day['rows']) for day in board) <= 600:
                 self.last_fares = plan, board
+                self.last_page = None
             self.entries[key] = entry
             self.entries.move_to_end(key)
             while len(self.entries) > 12:
