@@ -48,7 +48,7 @@ def load_active_watch_routes() -> list[tuple[str, str]]:
     return [
         (str(watch["origin"]), str(watch["destination"]))
         for watch in watches
-        if watch.get("enabled") and watch.get("origin") and watch.get("destination")
+        if watch.get("enabled") and not watch.get("ended") and watch.get("origin") and watch.get("destination")
     ]
 
 

@@ -2,7 +2,9 @@
   <details open class="fare-list">
     <summary>{% if via %}{{ fare_count }} priced departure{{ '' if fare_count == 1 else 's' }}{% else %}Airport prices from MAN{% endif %}{% if values.leave_on %} · {{ (values.leave_on|manchester_time)[:10] }}{% endif %}</summary>
     <p class="fare-caption">{% if via %}Local times · one adult · all prices. Confirm seats and bags before booking.{% else %}Direct flights at all prices. Local times. Prices can change.{% endif %} Onward matches use the current scan and filters.</p>
-    {% if fare_count %}
+    {% if values.flight %}
+    <a class="find-return" href="{{ url_for('feeders.page', **dict(values, flight='')) }}#fare-results">Show other departures →</a>
+    {% elif fare_count %}
     <form class="fare-tools" method="get" action="#fare-results">
       {% for key,value in values.items() if value %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
       <label for="fare-filter">Filter direct fares only</label>

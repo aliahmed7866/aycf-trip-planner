@@ -103,10 +103,16 @@ def flight_board(db, ctx, today, args):
     number = ''.join(filters['flight'].upper().split())
     matches = [row for row in rows if row['origin'] in origins and row['destination'] in destinations
                and number in ''.join(row['flight_code'].upper().split())]
+    selected = filters['date']
+    recent = [row for row in matches if flight_eligibility.open_and_checked(row)]
+    recent_count = sum(not selected or row['travel_date'] == selected for row in recent)
+    unfiltered_count = sum(not selected or row['travel_date'] == selected for row in matches)
+    only_recent = args.get('open') == '1'
+    if only_recent:
+        matches = recent
     counts = Counter(row['day'] for row in matches)
     dates = sorted({row['day'] for row in rows})
     day_options = [(day.isoformat(), _day_label(day, today), counts[day]) for day in dates]
-    selected = filters['date']
     shown = [row for row in matches if not selected or row['travel_date'] == selected]
     page_count = max(1, (len(shown) + PAGE_SIZE - 1) // PAGE_SIZE)
     page = max(1, min(args.get('page', 1, type=int), page_count))
@@ -115,6 +121,19 @@ def flight_board(db, ctx, today, args):
         row['checked'] = _checked(row['checked_utc'])
         row['plan'] = planner_url([row['origin']], [row['destination']], row['travel_date'])
     active = {key: value for key, value in filters.items() if value}
+    query = dict(active, open='1') if only_recent else active
+    try:
+        travel_day = date.fromisoformat(selected)
+    except ValueError:
+        travel_day = None
+    run = ctx.get('run') or {}
+    first, last = (str(run.get('departure_' + key) or '')[:10] for key in ('start', 'end'))
+    outside = bool(travel_day and ((first and selected < first) or (last and selected > last)))
+    watch_pair = [_code(filters[key]) for key in ('origin', 'destination')]
+    can_watch = (travel_day and travel_day >= today and not number and watch_pair[0] != watch_pair[1]
+                 and all(code in CURRENT_WIZZ_IATA for code in watch_pair))
     return dict(flights=visible, filters=filters, active=active, airports=options,
+                query=query, only_recent=only_recent, recent_count=recent_count, unfiltered_count=unfiltered_count,
+                outside=outside, watch_pair=watch_pair if can_watch else None, known_codes=CURRENT_WIZZ_IATA,
                 day_options=day_options, total=len(shown), all_dates=len(matches),
                 page=page, page_count=page_count)

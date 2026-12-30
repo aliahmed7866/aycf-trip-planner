@@ -13,6 +13,8 @@
   .watch-layout input[type=date]{padding-inline:8px}
   .watch-layout .form-label{display:block}
   .watch-actions{display:flex;flex-wrap:wrap;gap:8px}
+  .watch-actions .btn,.watch-layout .watch-link{display:inline-flex;align-items:center;min-height:44px}
+  .watch-list article:target{outline:2px solid var(--accent);outline-offset:1px}
   .watch-aside{display:grid;gap:14px;grid-template-columns:minmax(0,1fr)}
   .watch-error{color:var(--red);margin-top:8px}
   @media(min-width:900px){.watch-layout.has-routes{grid-template-columns:minmax(0,1.2fr) minmax(0,1fr)}}
@@ -26,6 +28,7 @@
 {% endif %}
 
 {% macro csrf() %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endmacro %}
+{% set flight_board = navigation_items|default([])|selectattr('endpoint','equalto','all_flights')|list %}
 {% macro field(name, title, hint='') %}
   <div>
     <label class="form-label" for="{{ name }}">{{ title }}</label>
@@ -33,43 +36,57 @@
       {% if hint %}list="watchCities" autocomplete="off" maxlength="120" required placeholder="{{ hint }}"
       {% else %}type="date" min="{{ today }}"{% endif %}
       {% if error and error.field == name %}aria-invalid="true" aria-describedby="watch-error" autofocus{% endif %}>
-    {% if error and error.field == name %}<p id="watch-error" class="watch-error" role="alert">{{ error }}</p>{% endif %}
+    {% if error and error.field == name %}
+    <p id="watch-error" class="watch-error" role="alert">{{ error }}
+      {% if error.existing_id %}<a class="watch-link" href="#watch-{{ error.existing_id }}">Open existing watch</a>{% endif %}
+    </p>
+    {% endif %}
   </div>
 {% endmacro %}
 
 <div class="watch-layout{% if watches %} has-routes{% endif %}">
   {% if watches %}
   <section class="watch-list" aria-labelledby="watchlist-title">
-    <h2 class="section-title h4 mb-0" id="watchlist-title">Your routes</h2>
+    <div class="d-flex flex-wrap align-items-center justify-content-between">
+      <h2 class="section-title h4 mb-0" id="watchlist-title">Your routes</h2>
+      <a class="watch-link" href="{{ url_for('watches.watchlist', new=1, _anchor='create-watch') }}">Create watch</a>
+    </div>
     {% for watch in watches %}
     {% set route = watch.origin ~ ' → ' ~ watch.destination %}
-    <article class="surface-flat">
+    <article class="surface-flat" id="watch-{{ watch.id }}" tabindex="-1">
       <div class="d-flex flex-wrap align-items-center gap-2">
         <h3 class="h5 fw-bold mb-0">{{ route }}</h3>
-        {% if not watch.enabled %}<span class="pill">Paused</span>
+        {% if watch.ended %}<span class="pill">Ended</span>
+        {% elif not watch.enabled %}<span class="pill">Paused</span>
         {% elif watch.active_matches %}<span class="pill success">{{ watch.active_matches }} matched date{{ 's' if watch.active_matches != 1 }}</span>
-        {% elif not watch.last_checked_at or watch.last_error %}<span class="pill warning">Waiting for coverage</span>
+        {% elif not watch.last_checked_at %}<span class="pill warning">Awaiting first check</span>
+        {% elif watch.last_error %}<span class="pill warning">Waiting for coverage</span>
         {% elif watch.previous_matches %}<span class="pill warning">Recheck needed</span>
         {% else %}<span class="pill">Watching</span>{% endif %}
       </div>
       <p class="muted small my-2">{{ 'Any date' if watch.any_date else watch.date_from }}{% if not watch.any_date and watch.date_to != watch.date_from %} to {{ watch.date_to }}{% endif %}</p>
-      {% for match in matches if match.watch_id == watch.id %}
-      <p class="mb-2"><strong>{{ match.flight_date }}</strong> · {% if match.notified_at %}Alert sent{% elif match.notification_error %}Alert retry pending{% else %}Alert pending{% endif %}
-        {% if match.notification_error %}<span class="d-block small watch-error">{{ match.notification_error }}</span>{% endif %}
-      </p>
-      {% endfor %}
-      {% if watch.enabled and watch.active_matches %}<p class="small">Seen in the last check. Confirm seats in Wizz before booking.</p>{% endif %}
-      <div class="watch-actions">
+      <div class="watch-actions mb-2">
+        {% if watch.ended %}
+        <a class="btn btn-sm btn-outline-light" href="{{ url_for('watches.watchlist', origin=watch.origin, destination=watch.destination, _anchor='create-watch') }}" aria-label="Watch new dates for {{ route }}">Watch new dates</a>
+        {% else %}
         <form method="post" action="{{ url_for('watches.toggle', watch_id=watch.id) }}">
           {{ csrf() }}<input type="hidden" name="enabled" value="{{ 0 if watch.enabled else 1 }}">
           <button type="submit" class="btn btn-sm btn-outline-light">{{ 'Pause' if watch.enabled else 'Enable' }}<span class="visually-hidden"> {{ route }}</span></button>
         </form>
+        {% endif %}
         <form method="post" action="{{ url_for('watches.remove', watch_id=watch.id) }}" onsubmit="return confirm('Delete this flight watch?')">
           {{ csrf() }}<button type="submit" class="btn btn-sm btn-outline-danger">Delete<span class="visually-hidden"> {{ route }}</span></button>
         </form>
       </div>
-      {% if watch.last_error %}<p class="alert alert-warning mt-3 mb-0 small">{{ watch.last_error }}</p>{% endif %}
-      {% if watch.previous_matches %}<p class="mt-2 mb-0 small">{{ watch.previous_matches }} previous match{{ 'es' if watch.previous_matches != 1 }} awaiting verification.</p>{% endif %}
+      {% for match in matches.get(watch.id, [])|sort(attribute='flight_date') %}
+      <p class="mb-2"><strong>{{ match.flight_date }}</strong> · {% if match.notified_at %}Alert sent{% elif not notification_status.enabled %}Alerts off{% elif match.notification_error %}Alert retry pending{% else %}Alert pending{% endif %}
+        {% if match.notification_error %}<span class="d-block small watch-error">{{ match.notification_error }}</span>{% endif %}
+        {% if flight_board %}<a class="watch-link" href="{{ url_for('all_flights', origin=watch.origin, destination=watch.destination, date=match.flight_date, open=1) }}" aria-label="View flights for {{ route }} on {{ match.flight_date }}">View flights →</a>{% endif %}
+      </p>
+      {% endfor %}
+      {% if watch.enabled and watch.active_matches and not watch.ended %}<p class="small">Seen in the last check. Confirm seats in Wizz before booking.</p>{% endif %}
+      {% if watch.last_error and not watch.ended %}<p class="alert alert-warning mt-3 mb-0 small">{{ watch.last_error }}</p>{% endif %}
+      {% if watch.previous_matches and not watch.ended %}<p class="mt-2 mb-0 small">{{ watch.previous_matches }} previous match{{ 'es' if watch.previous_matches != 1 }} awaiting verification.</p>{% endif %}
       {% if watch.last_checked_at %}<p class="muted small mb-0 mt-2">Checked {{ watch.last_checked_at[:16]|replace('T',' ') }}</p>{% endif %}
     </article>
     {% endfor %}
@@ -91,7 +108,7 @@
           {{ field('date_to', 'To date (optional)') }}
         </div>
         <button class="btn btn-primary" type="submit">Create watch</button>
-        <p class="muted small mb-0">Watch one day, up to 63 days or any date. Alerts need a recent check and an open booking window. Exact airport codes stay separate.</p>
+        <p class="muted small mb-0">Watch all flights on this route for one day, up to 63 days or any date. A single alert covers overlapping watches of the same route and date. Alerts need a recent check and an open booking window.</p>
       </form>
       <datalist id="watchCities">{% for city, code in cities %}<option value="{{ city }}" label="{{ code }}"></option>{% endfor %}</datalist>
     </details>

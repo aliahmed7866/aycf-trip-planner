@@ -162,7 +162,9 @@ def test_search_from_scanned_reverse_airport_with_exact_return(tmp_path, monkeyp
         expect(page.locator('#outbound-results')).to_contain_text('W7001')
         expect(page.locator('#return-results')).to_contain_text('W7002')
         expect(page.locator('main')).not_to_contain_text('W800')
-        page.locator('#filter-origin').select_option('Warsaw Modlin')
+        # Only one possible start. Suppress a redundant selector on phones.
+        expect(page.locator('#filter-origin')).to_be_hidden()
+        expect(page.locator('#filter-origin option')).to_have_text(['Any start', 'Warsaw Modlin'])
         expect(page.locator('#return-visible')).to_have_text('1')
         page.goto(base)
         page.locator('#saved-searches summary').click()

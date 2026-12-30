@@ -10,7 +10,7 @@ from pathlib import Path
 import sqlite3
 
 from airport_catalog import airport_code
-from short_trips import flight_local_times, leg_evidence
+from short_trips import estimate_aycf_fees, flight_local_times, leg_evidence
 from scan_scope import AIRPORT_GROUPS, normalize_name
 
 UTC = timezone.utc
@@ -268,6 +268,8 @@ def list_trips():
         try:
             snapshot = normalize_snapshot(json.loads(row['snapshot']))
             legs = snapshot['legs']
+            if snapshot['kind'] != 'manchester':
+                snapshot['aycf_total_eur'] = estimate_aycf_fees(len(legs))
             calendar_ready = all(leg['departure_iso'] and leg['arrival_iso'] for leg in legs)
             past = bool(calendar_ready and _aware(legs[-1]['arrival_iso']) < now)
             result.append(dict(snapshot, id=row['id'], created_at=row['created_at'], updated_at=row['updated_at'],
@@ -314,6 +316,8 @@ def itinerary_text(trip):
     if trip['kind'] == 'manchester':
         rows.extend([f"Saved outbound: {trip['airline']} £{trip['price_gbp']} + €{trip['aycf_total_eur']} AYCF",
                      'Separate tickets. Self-transfer. No return included. Recheck the airline fare.', ''])
+    else:
+        rows.extend([f"Est. AYCF fees €{estimate_aycf_fees(len(trip['legs']))} per person, extras excluded.", ''])
     for index, leg in enumerate(trip['legs']):
         if index == 0:
             rows.append('Outbound' if trip['kind'] == 'roundtrip' else 'Route')

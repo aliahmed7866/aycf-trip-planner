@@ -13,17 +13,58 @@
   const originChoices = Array.from(form.querySelectorAll('.origin-choice'));
   const swap = form.querySelector('#swap-route');
   const originsByName = new Map(originChoices.map(choice => [choice.value, choice]));
+  const fold = text => text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ł/g, 'l');
   const cities = new Map();
+  const foldedCities = new Map();
   for (const option of input.list.options) {
     cities.set(option.value.toLowerCase(), option.value);
     if (option.dataset.code) cities.set(option.dataset.code.toLowerCase(), option.value);
+    const key = fold(option.value);
+    foldedCities.set(key, foldedCities.has(key) ? null : option.value);
   }
+  const hint = form.querySelector('#suggest-airport');
+  const today = startDate.min;
+  const dateGuide = form.querySelector('#date-guide');
+  const windowDays = form.querySelector('#search-days');
+  const day = 86400000;
+  const dayValue = value => Date.parse(value + 'T12:00:00Z');
+  const dateValue = value => new Date(value).toISOString().slice(0, 10);
   const decision = form.querySelector('#one-way-choice');
   const context = form.querySelector('#return-context');
   const after = context.querySelector('input');
   const contextMessage = context.querySelector('span');
   const selected = new Set();
-  const typedCity = () => cities.get(input.value.trim().toLowerCase());
+  const typedCity = () => cities.get(input.value.trim().toLowerCase()) || foldedCities.get(fold(input.value.trim()));
+  function datesInScan() {
+    if (!dateGuide) return;
+    const last = dateGuide.dataset.last;
+    const warnings = [];
+    const check = (date, name) => {
+      const days = Math.max(0, Math.round((dayValue(last) - dayValue(date)) / day) + 1);
+      if (days < +windowDays.value) {
+        warnings.push(days ? name + ' · ' + days + ' of ' + windowDays.value + ' days covered.'
+          : name + ' outside this scan.');
+      }
+    };
+    check(startDate.value, 'Outbound');
+    if (returnTrip.checked) check(returnDate.value, 'Return');
+    dateGuide.hidden = !warnings.length;
+    if (!warnings.length) return;
+    const latest = new Date(dayValue(last)).toLocaleDateString('en-GB', {day:'numeric', month:'short', timeZone:'UTC'});
+    dateGuide.querySelector('span').textContent = warnings.join(' ') + ' Flights through ' + latest + '.';
+    dateGuide.querySelector('button').hidden = last < startDate.min;
+  }
+  dateGuide?.querySelector('button').addEventListener('click', () => {
+    const last = dateGuide.dataset.last;
+    if (last < startDate.min) return;
+    if (startDate.value > last) startDate.value = last;
+    if (returnTrip.checked && returnDate.value > last) returnDate.value = last;
+    const latest = returnTrip.checked ? returnDate.value : startDate.value;
+    const room = Math.round((dayValue(last) - dayValue(latest)) / day) + 1;
+    if (room >= 1 && room < +windowDays.value) windowDays.value = String(room);
+    sync();
+    startDate.focus();
+  });
   let hasDestination = false;
   function reversePair() {
     if (selected.size > 1 || (selected.size && input.value.trim())) return null;
@@ -50,6 +91,7 @@
       : 'Choose an outbound in results to match a return.';
     returnDate.min = startDate.value || startDate.min;
     if (returnDate.value && returnDate.value < returnDate.min) returnDate.value = returnDate.min;
+    datesInScan();
     form.querySelector('#origin-summary').textContent = origins.length
       ? (origins.length > 2 ? `${origins.slice(0, 2).join(', ')} +${origins.length - 2}` : origins.join(', '))
       : 'Any scanned airport';
@@ -59,8 +101,8 @@
     message.textContent = returnTrip.checked && (!from || !hasDestination)
       ? 'A return needs both a starting airport and a destination. Choose both or switch to one way.'
       : hasDestination
-      ? (from ? 'Add more destinations to compare your options.' : 'Searching from any scanned origin.')
-      : (from ? 'Explore anywhere, or add a destination.' : 'Choose a start or destination. Leave the other open.');
+      ? (from ? 'Add another destination to compare.' : 'Searching from any scanned origin.')
+      : (from ? 'Leave blank to explore anywhere.' : 'Choose a start, destination or both.');
   }
 
   function addCity(name) {
@@ -79,6 +121,7 @@
         selected.delete(name);
         chip.remove();
         value.remove();
+        input.setCustomValidity('');
         input.focus();
         sync();
       });
@@ -86,13 +129,39 @@
     }
   }
 
+  function nearName(query, name) {
+    // Offer one explicit correction. Never guess an airport code.
+    if (query.length < 4 || Math.abs(query.length - name.length) > 1) return false;
+    if (query.length > name.length) [query, name] = [name, query];
+    let i = 0;
+    while (i < query.length && query[i] === name[i]) i++;
+    if (query.length !== name.length) return query.slice(i) === name.slice(i + 1);
+    return query.slice(i + 1) === name.slice(i + 1) ||
+      (query[i] === name[i + 1] && query[i + 1] === name[i] && query.slice(i + 2) === name.slice(i + 2));
+  }
+  hint.addEventListener('click', () => {
+    input.value = hint.dataset.name;
+    hint.hidden = true;
+    input.setCustomValidity('');
+    sync();
+    input.focus();
+  });
   function addTyped() {
     const name = typedCity();
     if (!name) {
-      input.setCustomValidity('Choose a listed city, airport or code.');
+      const query = fold(input.value.trim());
+      const matches = [...foldedCities].filter(([key, city]) => city && nearName(query, key));
+      hint.hidden = matches.length !== 1;
+      if (!hint.hidden) {
+        hint.dataset.name = matches[0][1];
+        hint.textContent = 'Use ' + hint.dataset.name + ' instead';
+      }
+      message.textContent = hint.hidden ? 'Choose a listed city, airport or code.' : 'Did you mean ' + hint.dataset.name + '?';
+      input.setCustomValidity(message.textContent);
       input.reportValidity();
       return false;
     }
+    hint.hidden = true;
     addCity(name);
     input.value = '';
     input.setCustomValidity('');
@@ -101,9 +170,11 @@
   }
 
   input.addEventListener('input', () => {
+    const invalid = input.validity.customError;
+    hint.hidden = true;
     input.setCustomValidity('');
     // Only an exact city match changes the options while typing.
-    if (!selected.size && hasDestination !== Boolean(typedCity())) sync();
+    if (invalid || (!selected.size && hasDestination !== Boolean(typedCity()))) sync();
     else swap.hidden = !reversePair();
   });
   form.querySelector('#add-destination').addEventListener('click', () => {
@@ -143,6 +214,7 @@
     anywhere.focus();
   });
   function clearDestinations() {
+    hint.hidden = true;
     selected.clear();
     chips.replaceChildren();
     input.value = '';
@@ -150,7 +222,6 @@
     sync();
   }
   const originFilter = form.querySelector('#origin-filter');
-  const fold = text => text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ł/g, 'l');
   const options = form.querySelector('.origin-options');
   const empty = form.querySelector('#origin-filter-empty');
   const airports = originChoices.map(choice => ({
@@ -210,7 +281,16 @@
       originPicker.querySelector('summary').focus();
       return;
     }
-    if (input.value.trim() && !addTyped()) {
+    const endpoints = new Set(selected);
+    if (typedCity()) endpoints.add(typedCity());
+    const starts = originChoices.filter(choice => choice.checked);
+    if (starts.length === 1 && endpoints.size === 1 && endpoints.has(starts[0].value) &&
+        (!input.value.trim() || typedCity())) {
+      event.preventDefault();
+      message.textContent = 'Choose a different destination from ' + starts[0].value + '.';
+      input.setCustomValidity(message.textContent);
+      input.reportValidity();
+    } else if (input.value.trim() && !addTyped()) {
       event.preventDefault();
     } else if (returnTrip.checked && (!originChoices.some(choice => choice.checked &&
         [...selected].some(name => name !== choice.value)))) {
@@ -228,6 +308,8 @@
     after.disabled = true;
     after.value = '';
     context.hidden = true;
+    startDate.min = today;
+    datesInScan();
   }
   context.querySelector('button').addEventListener('click', clearArrival);
   for (const control of [...originChoices, swap, form.querySelector('#clear-origins')]) {
@@ -240,9 +322,6 @@
     const status = document.getElementById('saved-search-status');
     const list = document.getElementById('saved-search-list');
     const nameField = document.getElementById('saved-search-name');
-    const day = 86400000;
-    const dayValue = value => Date.parse(value + 'T12:00:00Z');
-    const dateValue = value => new Date(value).toISOString().slice(0, 10);
     const originNames = new Set(originChoices.map(choice => choice.value));
     const integer = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
     const names = (value, limit) => Array.isArray(value) && value.length <= limit && value.every(name => typeof name === 'string' && name.length <= 120);
@@ -291,6 +370,7 @@
         return false;
       }
       clearArrival();
+      hint.hidden = true;
       originChoices.forEach(choice => { choice.checked = profile.origins.includes(choice.value); });
       resetFilter();
       selected.clear(); chips.replaceChildren(); input.value = ''; input.setCustomValidity('');
@@ -383,19 +463,32 @@
       const code = params.get('origin');
       const origin = code ? originChoices.find(item => item.dataset.code === code || item.value === code)
         : originChoices.find(item => item.checked);
-      if (origin && Number.isFinite(Date.parse(stamp)) && /(?:Z|[+-]\d\d:\d\d)$/.test(stamp)) {
+      const earliest = context.dataset.earliest;
+      if (origin && earliest) {
+        startDate.min = earliest > today ? earliest : today;
         if (code) {
           originChoices.forEach(choice => { choice.checked = choice === origin; });
-          startDate.value = stamp.slice(0, 10) > startDate.min ? stamp.slice(0, 10) : startDate.min;
         }
+        if (code || startDate.value < startDate.min) startDate.value = startDate.min;
         after.disabled = false;
         after.value = stamp;
         contextMessage.textContent = 'Arrive in ' + origin.value + ' on ' +
-          stamp.slice(0,16).replace('T', ' at ') + ' local time. Allow 2h before flying back. Choose your return airport below.';
+          stamp.slice(0,16).replace('T', ' at ') + '. Earliest return ' + context.dataset.local +
+          ' local time. Choose your return airport below.';
         context.hidden = false;
       } else {
-        contextMessage.textContent = 'No verified starting point for ' + (code || 'this airport') +
-          ' at ' + stamp.slice(0, 16).replace('T', ' ') + '. Choose a different start or clear the arrival limit to browse.';
+        contextMessage.textContent = earliest ? 'No scanned departures from ' + (code || 'this airport') +
+          '. Choose another start or clear the arrival limit to browse.' : 'Arrival time unknown. Reopen the Manchester outbound or clear the arrival limit.';
+        const watch = form.querySelector('#watch-return');
+        if (watch && earliest && code && codes.has(fold(code))) {
+          const url = new URL(watch.href);
+          url.searchParams.set('origin', code);
+          url.searchParams.set('date_from', earliest > today ? earliest : today);
+          url.hash = 'create-watch';
+          watch.href = url.href;
+          watch.textContent = 'Create a watch from ' + code;
+          watch.hidden = false;
+        }
         context.hidden = false;
       }
     }

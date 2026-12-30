@@ -17,7 +17,7 @@ from airport_catalog import COUNTRY_CODES, airport_code, airport_labels, country
 from scan_scope import (AIRPORT_GROUPS, concrete_route_allowed, endpoint_excluded,
                         endpoint_matches, journey_hubs, normalize_name, transit_scope)
 from feeder_catalog import BOARD_CODES, PROVIDER_NAMES, fare_zone
-from short_trips import UK_ZONE, flight_local_times, local_datetime
+from short_trips import AYCF_FEE_EUR, UK_ZONE, flight_local_times, local_datetime
 
 UTC = timezone.utc
 DEFAULT_COUNTRIES = ('Egypt', 'Saudi Arabia', 'Georgia', 'Armenia')
@@ -388,7 +388,7 @@ def match_current_fares(opportunities, fares, *, now, max_price_gbp, min_transfe
                 continue
             results.append(dict(opportunity, feeder=offer, feeder_price_gbp=offer['price_gbp'],
                                 transfer_minutes=int(wait), total_minutes=duration,
-                                aycf_fee_eur='9.99', aycf_fee_count=opportunity['wizz_legs'],
+                                aycf_fee_eur=AYCF_FEE_EUR, aycf_fee_count=opportunity['wizz_legs'],
                                 outbound_only=True))
     results.sort(key=lambda item: (Decimal(item['feeder_price_gbp']), item['wizz_legs'],
                                    item['total_minutes'], item['feeder']['departure']))

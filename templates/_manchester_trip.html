@@ -26,7 +26,7 @@
   <section class="fare-comparison" aria-label="Compare journeys to {{ trip.destination_name }}">
     <strong>{{ trip.comparison.difference }}</strong>{% if trip.comparison.fee_changed %} on the Manchester leg · AYCF fees differ{% endif %}
     {% for option in trip.comparison.alternatives %}
-    <a href="{{ url_for('feeders.page', **dict(values, flight=option.flight, leave_on=option.date, via=option.hub)) }}#connections">
+    <a href="{{ url_for('feeders.page', **dict(values, flight=option.flight, journey=option.journey, leave_on=option.date, via=option.hub)) }}#connections">
       {{ option.label }} · {{ option.time }} {{ option.number }} via {{ option.hub }}<br>
       {{ option.duration }} · £{{ option.price }} + €{{ option.euros }} · {{ option.legs }} AYCF leg{{ '' if option.legs == 1 else 's' }} →
     </a>

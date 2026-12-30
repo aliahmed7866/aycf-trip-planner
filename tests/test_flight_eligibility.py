@@ -227,3 +227,134 @@ def test_unknown_warsaw_airport_is_never_assumed_to_be_chopin(db):
     db.mark_pdf_scanned('current')
     with pytest.raises(watches.WatchRouteNotCovered):
         watches.available_dates_for_watch(db, dict(origin='Liverpool', destination='WAW', any_date=True))
+
+
+def test_open_filter_applies_before_counts_pagination_and_preserves_raw_data(db):
+    save(db, *[flight(20, f'Old{i}') for i in range(30)], age=49)
+    save(db, flight(32, 'Eligible'))
+    save(db, flight(57, 'Pending'), complete=False)
+    save(db, flight(87, 'Early'))
+    with Flask(__name__).test_request_context('/'):
+        ctx = dict(usable=True, scope={}, run_id='current')
+        all_rows = flight_board(db, ctx, NOW.date(), MultiDict())
+        only = flight_board(db, ctx, NOW.date(), MultiDict({'open':'1'}))
+    assert all_rows['total'] == 33 and all_rows['page_count'] == 2
+    assert all_rows['recent_count'] == only['total'] == only['page_count'] == 1
+    assert [row['flight_code'] for row in only['flights']] == ['Eligible']
+    assert [entry[-1] for entry in only['day_options']] == [0, 1, 0, 0]
+    assert len(db.get_flights('Liverpool', 'Budapest', NOW.date(), 'current')) == 30
+
+
+def test_overlapping_watches_share_an_alert_and_retry_without_losing_coverage(db, monkeypatch):
+    from datetime import date
+    from recommendation_preferences import load_active_watch_routes
+
+    class TravelDate(date):
+        @classmethod
+        def today(cls):
+            return NOW.date()
+
+    monkeypatch.setattr(watches, 'date', TravelDate)
+    save(db, flight(32, 'Tomorrow'))
+    db.mark_pdf_scanned('current')
+    one_day = watches.add_watch('Liverpool', 'Budapest', '2026-12-31')
+    watches.add_watch('LPL', 'BUD', any_date=True)
+    notify = Mock(side_effect=[(False, 'No permission'), (True, 'Accepted'), (True, 'Restored')])
+    monkeypatch.setattr(watches, 'send_route_dates_notification', notify)
+    monkeypatch.setattr(watches, 'send_termux_notification', notify)
+    first = watches.check_watches(db)
+    assert first['new_matches'] == 2 and first['notifications'] == 0 and first['notification_failures'] == 1
+    assert all(item['notification_error'] == 'No permission' for item in watches.recent_matches())
+    assert watches.check_watches(db)['notifications'] == 1
+    assert len(watches.recent_matches()) == 2
+    assert all(item['notified_at'] and not item['notification_error'] for item in watches.recent_matches())
+    watches.add_watch('Liverpool', 'BUD', '2026-12-31', '2027-01-01')
+    assert watches.check_watches(db)['notifications'] == 0
+    assert notify.call_count == 2
+    with db.connect() as conn:
+        conn.execute("DELETE FROM route_flights")
+        conn.execute("UPDATE route_checks SET flight_count=0")
+    assert watches.check_watches(db)['notifications'] == 0
+    save(db, flight(32, 'Restored'))
+    assert watches.check_watches(db)['notifications'] == 1
+    assert notify.call_count == 3
+    with watches._connect(watches.watch_db_path()) as conn:
+        conn.execute("UPDATE flight_watches SET date_to='2026-12-28',date_from='2026-12-28',"
+                     "destination='Tirana' WHERE id=?", (one_day,))
+    assert watches.list_watches()[-1]['ended']
+    assert ('Liverpool', 'Tirana') not in load_active_watch_routes()
+    assert watches.check_watches(db)['checked'] == 2
+
+
+def test_open_filter_to_exact_airport_watch_and_back(tmp_path, monkeypatch):
+    from datetime import date, time
+    from app import create_app
+    from tests.test_planner_home import _serve_home
+    from watch_blueprint import create_watch_blueprint
+    playwright = pytest.importorskip('playwright.sync_api')
+    monkeypatch.setenv('AYCF_CACHE_DIR', str(tmp_path))
+    monkeypatch.setenv('AYCF_NOTIFICATIONS', 'false')
+    today = date.today()
+    day = today + timedelta(days=1)
+    direct = tmp_path / 'direct-data'
+    direct.mkdir()
+    (direct / 'routes.csv').write_text('departure_from,departure_to,data_generated\n'
+                                      f'Liverpool,Warsaw,{today}T07:00:00\n')
+    db = ScanCacheDB()
+    app = create_app(local_catalogue=True)
+    app.register_blueprint(create_watch_blueprint(db))
+    client = app.test_client()
+
+    def inventory():
+        client.get('/')
+        with db.connect() as conn:
+            run = conn.execute('SELECT run_id FROM pdf_runs ORDER BY rowid DESC LIMIT 1').fetchone()[0]
+        start = datetime.combine(day, time(13))
+        flights = [Flight('Liverpool', arrival, code, start, start + timedelta(hours=3), '', '')
+                   for arrival, code in [('Warsaw Modlin', 'W701'), ('Warsaw Chopin', 'W802')]]
+        db.replace_route_check(run, 'Liverpool', 'Warsaw', day, flights,
+                               checked_pairs=[('LPL', 'WMI'), ('LPL', 'WAW')])
+        db.mark_pdf_scanned(run)
+
+    inventory()
+    with _serve_home(app) as port, playwright.sync_playwright() as runtime:
+        browser = runtime.chromium.launch()
+        page = browser.new_page(viewport={'width': 320, 'height': 640})
+        page.set_default_timeout(4000)
+        base = f'http://127.0.0.1:{port}'
+        expect = playwright.expect
+        outside = today + timedelta(days=8)
+        page.goto(f'{base}/flights?origin=LPL&destination=WMI&date={outside}')
+        expect(page.get_by_text('Outside this scan')).to_be_visible()
+        expect(page.get_by_role('link', name='Watch route')).to_have_attribute(
+            'href', f'/watches?origin=LPL&destination=WMI&date_from={outside}#create-watch')
+        page.get_by_role('link', name='See all dates').click()
+        expect(page.locator('.flight-card')).to_have_count(1)
+        page.locator('.board-recent').click()
+        page.locator('.board-days a').filter(has_text='Tomorrow').click()
+        expect(page.locator('.board-recent')).to_have_attribute('aria-current', 'true')
+        page.get_by_role('link', name='Watch route').click()
+        expect(page.locator('#origin')).to_have_value('LPL')
+        expect(page.locator('#destination')).to_have_value('WMI')
+        expect(page.locator('#date_from')).to_have_value(str(day))
+        assert watches.list_watches() == []
+        page.locator('#watch-form button').click()
+        expect(page.locator('.watch-list article')).to_be_in_viewport()
+        inventory()  # Simulate the completed scan after the scope changed.
+        assert watches.check_watches(db, notify=False)['new_matches'] == 1
+        page.reload()
+        expect(page.get_by_role('link', name='View flights')).to_be_visible()
+        page.get_by_role('link', name='View flights').click()
+        expect(page.locator('.flight-card')).to_have_count(1)
+        expect(page.locator('.flight-card')).to_contain_text('W701')
+        assert 'open=1' in page.url and 'date=' + str(day) in page.url
+        page.evaluate("document.documentElement.style.fontSize='200%'")
+        for width in (320, 360, 390):
+            page.set_viewport_size(dict(width=width, height=800))
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.get_by_role('link', name='Watch route').click()
+        page.locator('#watch-form button').click()
+        page.get_by_role('link', name='Open existing watch').click()
+        expect(page.locator('.watch-list article')).to_be_in_viewport()
+        assert len(watches.list_watches()) == 1
+        browser.close()

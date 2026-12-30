@@ -144,6 +144,7 @@ def cached_scan_itineraries(
     requested_destinations=None,
     scope=None,
     earliest_departure=None,
+    prefer_return=None,
 ) -> Tuple[List[Dict[str, Any]], int]:
     """Search cached 1-3 leg journeys, applying eligibility before truncation.
 
@@ -165,6 +166,7 @@ def cached_scan_itineraries(
     elif db.run_id != pdf_run_id:
         db = SearchCache(db.db, pdf_run_id)
     results: List[Dict[str, Any]] = []
+    independent = []
     seen = set()
     for offset in range(max(1, min(4, int(days)))):
         day = start_day + timedelta(days=offset)
@@ -204,10 +206,13 @@ def cached_scan_itineraries(
                                    leg['flight_code'], leg['departure_iso'] or leg['departure']) for leg in legs)
                 if signature in seen:
                     continue
+                preferred = prefer_return is None or prefer_return(legs)
+                if not preferred and len(independent) >= limit:
+                    continue
                 seen.add(signature)
                 combo["date"] = day.isoformat()
                 combo["source"] = "morning-cache"
-                results.append(combo)
+                (results if preferred else independent).append(combo)
                 if len(results) >= limit:
                     results.sort(key=lambda r: r["legs"][0]["departure"])
                     return results, len(db.missing)
@@ -215,6 +220,7 @@ def cached_scan_itineraries(
                 eligible_paths += 1
                 if eligible_paths >= max_paths_per_day:
                     break
+    results.extend(independent[:max(0, limit - len(results))])
     results.sort(key=lambda r: r["legs"][0]["departure"])
     return results, len(db.missing)
 

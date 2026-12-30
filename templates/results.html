@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Route results · AYCF{% endblock %}
-{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='results.css', v='20261230-pair') }}">{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='results.css', v='20261230-match') }}">{% endblock %}
 {% block body_class %}route-results{% endblock %}
 {% block content %}
 {% set high_value_names = ['Amman','Aqaba','Kutaisi','Tbilisi','Baku','Yerevan','Alexandria','Cairo','Giza Sphinx','Sphinx','Hurghada','Sharm El Sheikh','Sharm El-Sheikh'] %}
@@ -47,7 +47,7 @@
 <section id="result-tools" aria-label="Filter and sort routes" hidden>
   <div class="result-quick">
     <label class="visually-hidden" for="filter-text">Filter by airport, code or flight number</label>
-    <input class="form-control" type="search" id="filter-text" placeholder="Airport, code or flight" autocomplete="off">
+    <input class="form-control" type="search" id="filter-text" placeholder="Airport or flight" autocomplete="off">
     <button class="btn btn-outline-light" type="button" id="more-filters" aria-controls="extra-filters" aria-expanded="false">Filters<span id="filter-count"></span></button>
     <label class="visually-hidden" for="filter-origin">Starting airport</label>
     <select class="form-select" id="filter-origin"><option value="all">Any start</option></select>
@@ -60,6 +60,11 @@
     </select>
   </div>
   <div id="extra-filters" hidden>
+    <label>Booking window
+      <select class="form-select" id="filter-window">
+        <option value="all">All results</option><option value="open">Open &amp; recently checked</option>
+      </select>
+    </label>
     <label>Stops
       <select class="form-select" id="filter-route">
         <option value="all">Any</option><option value="direct">Direct only</option>
@@ -94,7 +99,7 @@
         <option value="all">All</option><option value="high">High value</option>
       </select>
     </label>
-    <p class="muted">The transfer and layover limits apply to each stop. Direct routes pass the 2h 30m filter.</p>
+    <p class="muted">Open &amp; recently checked requires exact flights checked within 24 hours, each departing in 3–72 hours. Confirm seats in Wizz. Transfer limits apply to each stop.</p>
   </div>
   <div class="result-bar" id="active-filters" hidden>
     <span role="status" id="result-count"></span>
@@ -127,6 +132,7 @@
 {% set risky = connections and shortest < 150 %}
 {% set limit = r.daily_segment_limit_reached or (r.legs|length == 3 and depart[:10] == (snapshot.legs[-1].departure_iso if local_times else last.departure)[:10]) %}
 <article class="surface-flat itinerary-card" data-start-code="{{ code(first.origin) }}" data-end-code="{{ code(last.destination) }}"
+         data-window="{{ 'open' if r.open_and_checked else 'other' }}" data-fees="{{ r.estimated_fees }}"
          data-direction="{{ direction }}" data-origin="{{ last.destination if direction == 'return' else first.origin }}"
          data-hubs="|{{ r.hubs|join('|') }}|" data-route="{{ 'direct' if direct else r.stop_count }}" data-stops="{{ r.stop_count }}"
          data-safety="{{ 'direct' if direct else ('risky' if risky else 'recommended') }}"
@@ -137,6 +143,7 @@
   <div class="card-kicker">
     <span>{{ short_date(depart) }} · {% if direct %}Direct{% else %}{{ r.stop_count }} stop{{ 's' if r.stop_count != 1 }}{% endif %}</span>
     {% if duration %}<span>{{ '≈ ' if not exact }}{{ elapsed(duration) }}</span>{% endif %}
+    {% if r.estimated_fees %}<span>Est. €{{ r.estimated_fees }}</span>{% endif %}
   </div>
   <h3>{{ first.origin }} <span class="muted">→</span> {{ last.destination }}</h3>
   <div class="result-times">
@@ -145,6 +152,7 @@
     <span><strong>{{ arrive[11:16] }}</strong> {{ code(last.destination) }}</span>
     {% if depart[:10] != arrive[:10] %}<span class="arrival-day">{{ short_date(arrive) }}</span>{% endif %}
   </div>
+  {% if pairable and direction == 'return' %}<p class="pair-detail" hidden></p>{% endif %}
   {% if connections %}
     <div class="connection-row {% if risky %}tight{% endif %}">
       <strong>{{ 'Risky connection' if risky else 'Self-transfer' }}</strong>
@@ -204,11 +212,12 @@
     </div>
     {% if return_requested %}
       {% if outbound_section and pairable %}
-        <p class="small muted mb-2">Browse separately or choose an outbound to match returns.</p>
+        <p class="small muted mb-2">Choose an outbound to match returns.</p>
       {% elif not outbound_section %}
         <div id="pairing" data-stay-hours="{{ pair_min_hours|default(2) }}" class="surface-inset p-2 mb-2" tabindex="-1" hidden>
           <p id="pair-summary" role="status"></p>
           <button type="button" id="clear-outbound" class="btn btn-outline-light btn-sm">Clear outbound</button>
+          <button type="button" id="show-compatible" class="btn btn-outline-light btn-sm" hidden>Reset filters</button>
         </div>
         <p class="small muted mb-2" id="independent-returns">Separate return options may leave before you arrive.</p>
       {% endif %}
@@ -245,7 +254,8 @@
   <h2>Search details</h2>
   <p>{{ origin }} → {{ destination or 'Anywhere' }}</p>
   <p>From {{ start_date }} · {{ days }} day{{ 's' if days != 1 }}{% if return_requested %} · Return from {{ return_start_date }}. Outbound and return flights are listed separately. Check that dates and airports line up{% endif %}.</p>
-  <p>Up to {{ max_stops }} stop{{ 's' if max_stops != 1 }} · minimum transfer {{ elapsed(min_transfer_minutes) }} · {% if max_layover_minutes %}maximum layover {{ elapsed(max_layover_minutes) }}{% else %}any layover within scanned dates{% endif %} · {% if max_journey_minutes %}maximum journey {{ elapsed(max_journey_minutes) }}{% else %}any journey duration{% endif %}.</p>
+  <p>{% if max_stops %}Up to {{ max_stops }} stop{{ 's' if max_stops != 1 }} · minimum transfer {{ elapsed(min_transfer_minutes) }} · {% if max_layover_minutes %}maximum layover {{ elapsed(max_layover_minutes) }}{% else %}any layover within scanned dates{% endif %}{% else %}Direct only{% endif %}.</p>
+  <p>Estimated AYCF fees are per person for the flights shown. Bags, transfers and accommodation are extra.</p>
   <p>Saved results · {{ live_requests|default(0) }} live requests{% if cache_stats.pdf %} · Route list dated {{ cache_stats.pdf.generated_at }}{% endif %}. Each missing check represents one route on one date.</p>
   <p>Approximate times use the scan clocks. Confirm times, seats and overnight stays. Allow at least 2h 30m for self-transfers. AYCF allows up to 3 one-way flights per calendar day.</p>
   <a href="#result-top">Back to search ↑</a>
@@ -282,16 +292,19 @@
     transfer: (a,b) => a.transfer - b.transfer
   };
   const defaults = new Map([[route,'all'], [safety,'all'], [duration,'0'], [layover,'2880'], [hub,'all'], [value,'all']]);
+  const bookingWindow = field('filter-window');
+  if (bookingWindow) defaults.set(bookingWindow, 'all');
+  if (starts.size <= 1) origin.hidden = true;
   let order = '';
   let selected = null;
+  let priorSearch = '';
   const pairing = field('pairing');
   const stayHours = Number(pairing?.dataset.stayHours);
   const snapshotOf = node => {
     const value = node.querySelector('input[name=snapshot]')?.value;
     return value ? JSON.parse(value) : null;
   };
-  function compatible(card) {
-    if (!selected || card.row.direction !== 'return') return true;
+  function matchReturn(card) {
     const back = card.snapshot?.legs;
     const out = selected.snapshot.legs;
     if (!back?.length || !back.every(leg => leg.departure_iso && leg.arrival_iso)
@@ -305,10 +318,19 @@
       counts.set(day, (counts.get(day) || 0) + 1);
       if (counts.get(day) > 3) return false;
     }
-    return true;
+    const minutes = Math.floor(stay / 60000);
+    const label = Math.floor(minutes / 60) + 'h' + (minutes % 60 ? ' ' + minutes % 60 + 'm' : '');
+    const fees = Number(selected.row.fees) + Number(card.row.fees);
+    return label + ' at destination' + (fees ? ' · Est. €' + fees.toFixed(2) + ' return trip' : '');
   }
   function choose(card) {
     const previous = selected;
+    // A flight number used to locate the outbound cannot identify its return.
+    // Keep the traveller's explicit connection and booking constraints.
+    if (card && !previous) {
+      priorSearch = search.value;
+      search.value = '';
+    } else if (!card && priorSearch) search.value = priorSearch;
     selected = card;
     for (const item of cards) {
       item.choose?.setAttribute('aria-pressed', String(item === card));
@@ -316,7 +338,11 @@
       const form = item.node.querySelector('form');
       if (!form) continue;
       form.querySelector('[name=paired_outbound]')?.remove();
-      const pair = card && compatible(item);
+      const pair = card && matchReturn(item);
+      item.paired = Boolean(pair);
+      const detail = item.node.querySelector('.pair-detail');
+      detail.hidden = !pair;
+      detail.textContent = pair || '';
       if (pair) {
         const extra = document.createElement('input');
         extra.type = 'hidden';
@@ -331,9 +357,6 @@
     field('independent-returns').hidden = Boolean(card);
     apply();
     if (card) {
-      const last = card.snapshot.legs.at(-1);
-      field('pair-summary').textContent = 'Arrive at ' + last.destination + ' · ' + last.arrival +
-        '. Same airports, at least ' + stayHours + 'h at destination, up to 3 flights per day.';
       pairing.focus();
       pairing.scrollIntoView({block:'start'});
     } else previous?.choose.focus();
@@ -348,6 +371,10 @@
       item.choose.addEventListener('click', () => choose(item));
     }
     field('clear-outbound').addEventListener('click', () => choose(null));
+    field('show-compatible').addEventListener('click', () => {
+      reset.click();
+      pairing.focus();
+    });
   }
   function apply() {
     const words = fold(search?.value || '').trim().split(/\s+/).filter(Boolean);
@@ -370,7 +397,9 @@
       let shown = 0;
       for (const item of items) {
         const {node, row, words: text} = item;
-        const visible = compatible(item) && (route.value === 'all' || row.route === route.value) &&
+        const visible = (!selected || row.direction !== 'return' || item.paired) &&
+          (!bookingWindow || bookingWindow.value === 'all' || row.window === bookingWindow.value) &&
+          (route.value === 'all' || row.route === route.value) &&
           (safety.value === 'all' || row.safety === safety.value || (safety.value === 'recommended' && row.safety === 'direct')) &&
           (!+duration.value || (+row.duration > 0 && +row.duration <= +duration.value)) &&
           (!+layover.value || +row.maxLayover <= +layover.value) &&
@@ -386,8 +415,17 @@
       count.textContent = shown;
       if (count.id === 'return-visible') field('return-jump-count').textContent = shown;
       if (pairing && count.id === 'return-visible' && items.length) {
-        host.querySelector('[data-empty]').textContent = selected && !items.some(compatible)
-          ? 'No compatible returns among the loaded flights. Clear the outbound or change your dates.'
+        const matched = items.filter(item => item.paired).length;
+        field('show-compatible').hidden = !selected || matched === shown;
+        if (selected) {
+          const last = selected.snapshot.legs.at(-1);
+          field('pair-summary').textContent = 'Arrive in ' + last.destination + ' · ' + last.arrival +
+            '. Allow ' + stayHours + 'h before returning to ' + selected.snapshot.legs[0].origin +
+            '.' + (matched > shown ? ' Filters hide ' + (matched - shown) + ' compatible return' +
+            (matched - shown === 1 ? '.' : 's.') : '');
+        }
+        host.querySelector('[data-empty]').textContent = selected && !matched
+          ? 'No loaded return fits the same airports, minimum stay and three-flight daily limit. Clear the outbound or change dates.'
           : 'No return routes match.';
       }
       host.querySelector('.filtered-empty')?.classList.toggle('d-none', shown !== 0);
@@ -404,6 +442,7 @@
     toggle.setAttribute('aria-expanded', String(!extra.hidden));
   });
   reset.addEventListener('click', () => {
+    priorSearch = '';
     for (const [input, initial] of defaults) input.value = initial;
     origin.value = 'all';
     sort.value = 'quality';
@@ -411,7 +450,7 @@
     apply();
   });
   for (const input of [origin, sort, ...defaults.keys()]) input.addEventListener('change', apply);
-  search?.addEventListener('input', apply);
+  search?.addEventListener('input', () => { priorSearch = ''; apply(); });
   apply();
   if (field('result-tools')) field('result-tools').hidden = false;
 })();

@@ -40,9 +40,13 @@ def create_watch_blueprint(scan_db: ScanCacheDB | None = None):
                 ('origin', 'destination', 'date_from', 'date_to', 'any_date')}
         cities = [(name, airport_code(name) if name.casefold() not in PDF_AIRPORT_GROUPS else 'All airports')
                   for name in watch_city_options(scan_db)]
+        # Every active date needs a way back to Flights, even on long watchlists.
+        matches = {}
+        for match in recent_matches(limit=None):
+            matches.setdefault(match['watch_id'], []).append(match)
         return render_template(
-            "watches.html", watches=list_watches(), matches=recent_matches(limit=40),
-            form=form, show_form=bool(error or any(form.values())), error=error,
+            "watches.html", watches=list_watches(), matches=matches,
+            form=form, show_form=bool(error or any(form.values()) or request.args.get('new')), error=error,
             cities=cities, today=date.today().isoformat(), notification_status=notification_status(),
         )
 
@@ -60,12 +64,12 @@ def create_watch_blueprint(scan_db: ScanCacheDB | None = None):
         date_from = request.form.get("date_from", "").strip()
         date_to = request.form.get("date_to", "").strip()
         try:
-            add_watch(origin, destination, date_from, date_to, any_date=any_date)
+            watch_id = add_watch(origin, destination, date_from, date_to, any_date=any_date)
         except WatchInputError as exc:
             return render_watches(request.form, exc), 422
         date_label = "any date" if any_date else (date_from if not date_to or date_from == date_to else f"{date_from} → {date_to}")
         flash(f"Watch added: {origin} → {destination} · {date_label}.", "success")
-        return redirect(url_for("watches.watchlist"))
+        return redirect(url_for("watches.watchlist", _anchor=f"watch-{watch_id}"))
 
     @bp.post("/watches/<int:watch_id>/toggle")
     def toggle(watch_id: int):
@@ -74,7 +78,7 @@ def create_watch_blueprint(scan_db: ScanCacheDB | None = None):
         enabled=(request.form.get("enabled") or "0")=="1"
         if set_watch_enabled(watch_id,enabled):
             flash("Watch enabled." if enabled else "Watch paused.","success")
-        return redirect(url_for("watches.watchlist"))
+        return redirect(url_for("watches.watchlist", _anchor=f"watch-{watch_id}"))
 
     @bp.post("/watches/<int:watch_id>/delete")
     def remove(watch_id: int):
@@ -90,7 +94,18 @@ def create_watch_blueprint(scan_db: ScanCacheDB | None = None):
         summary=check_watches(scan_db,notify=True)
         failures = int(summary.get("notification_failures") or 0)
         uncovered = int(summary.get("uncovered") or 0)
-        message = f"Checked {summary['checked']} watch(es): {summary['new_matches']} new match(es), {summary['notifications']} notification(s), {uncovered} outside current scan coverage, {failures} notification failure(s), {summary['errors']} watch error(s)."
+        checked = summary['checked']
+        new = summary['new_matches']
+        alerts = summary['notifications']
+        message = (f"{checked} {'watch' if checked == 1 else 'watches'} checked · "
+                   f"{new} new {'match' if new == 1 else 'matches'} · "
+                   f"{alerts} {'alert' if alerts == 1 else 'alerts'} sent.")
+        if uncovered:
+            message += f" {uncovered} outside current coverage."
+        if failures:
+            message += f" {failures} failed to send. Review alert setup."
+        if summary['errors']:
+            message += f" {summary['errors']} could not be checked."
         flash(message, "success" if not failures and not uncovered and not summary["errors"] else "warning")
         return redirect(url_for("watches.watchlist"))
 

@@ -1,6 +1,6 @@
 {% extends 'base.html' %}
 {% block title %}Saved trips · AYCF{% endblock %}
-{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='trip-notebook.css', v='20261230-plans') }}">{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='trip-notebook.css', v='20261230-compare') }}">{% endblock %}
 {% block content %}
 {% from "_illustrations.html" import postcard %}
 {{ postcard('riviera', 'Saved trips', 'Your shortlist') }}
@@ -11,23 +11,61 @@
 <p class="small muted">Saved on this device. Confirm availability with the airline before booking.</p>
 {% if error %}<div class="alert alert-warning" role="alert">{{ error }}</div>{% endif %}
 {% macro cost(trip) -%}
-  {% if trip.kind == 'manchester' %}£{{ trip.price_gbp }} + €{{ trip.aycf_total_eur }}{% else %}Not recorded{% endif %}
+  {% if trip.kind == 'manchester' %}£{{ trip.price_gbp }} + €{{ trip.aycf_total_eur }}{% else %}€{{ trip.aycf_total_eur }} AYCF{% endif %}
+{%- endmacro %}
+{% macro flight_codes(trip) -%}
+  {{ trip.legs|selectattr('flight_code')|map(attribute='flight_code')|join(' · ') or 'Flight number unknown' }}
 {%- endmacro %}
 {% if compare|length >= 2 %}
+{% macro detail(label) -%}
+  <tr role="row">
+    <th scope="row" role="rowheader">{{ label }}</th>
+    {% for trip in compare %}
+    <td role="cell"><span class="option-index" aria-hidden="true">{{ loop.index }}</span><div>{{ caller(trip) }}</div></td>
+    {% endfor %}
+  </tr>
+{%- endmacro %}
 <section class="surface p-3 p-md-4 mb-4" aria-labelledby="compare-title" id="comparison">
-  <div class="d-flex justify-content-between gap-3 align-items-center"><h2 class="h4" id="compare-title">Compare your options</h2><a class="small" href="{{ url_for('notebook.page') }}">Close comparison</a></div>
-  <p class="small muted d-md-none">Swipe across the table to see each trip.</p>
-  <div class="table-responsive" tabindex="0" role="region" aria-label="Trip comparison"><table class="table compare-trips"><caption class="small muted">Travel time includes connections. Useful daytime is the short-trip estimate after airport buffers.</caption><thead><tr><th scope="col">Detail</th>{% for trip in compare %}<th scope="col">{{ trip.title }}</th>{% endfor %}</tr></thead><tbody>
-    <tr><th scope="row">Leaves</th>{% for trip in compare %}<td>{{ trip.legs[0].departure }}<br><span class="muted">{{ trip.legs[0].origin }}</span></td>{% endfor %}</tr>
-    <tr><th scope="row">Final arrival</th>{% for trip in compare %}<td>{{ trip.legs[-1].arrival }}<br><span class="muted">{{ trip.legs[-1].destination }}</span></td>{% endfor %}</tr>
-    <tr><th scope="row">Flights</th>{% for trip in compare %}<td>{{ trip.legs|length }}</td>{% endfor %}</tr>
-    <tr><th scope="row">Travel time</th>{% for trip in compare %}<td>{{ (trip.travel_hours|string ~ 'h') if trip.travel_hours is not none else 'Not established' }}</td>{% endfor %}</tr>
-    <tr><th scope="row">At destination</th>{% for trip in compare %}<td>{{ (trip.stay_hours|string ~ 'h') if trip.stay_hours is not none else 'One-way route' }}</td>{% endfor %}</tr>
-    <tr><th scope="row">Useful daytime</th>{% for trip in compare %}<td>{{ (trip.daytime_hours|string ~ 'h') if trip.daytime_hours is not none else 'Not estimated' }}</td>{% endfor %}</tr>
-    <tr><th scope="row">Status now</th>{% for trip in compare %}<td>{{ trip.status }}</td>{% endfor %}</tr>
-    <tr><th scope="row">Saved cost</th>{% for trip in compare %}<td>{{ cost(trip) }}</td>{% endfor %}</tr>
-    <tr><th scope="row">Snapshot saved</th>{% for trip in compare %}<td><time datetime="{{ trip.updated_at }}">{{ trip.updated_at[:16]|replace('T', ' ') }} UTC</time></td>{% endfor %}</tr>
-  </tbody></table></div>
+  <div class="d-flex flex-wrap justify-content-between gap-2 align-items-center"><h2 class="h4" id="compare-title">Compare your options</h2><a class="small" href="{{ url_for('notebook.page') }}">Close comparison</a></div>
+  <div class="table-responsive" role="region" aria-label="Trip comparison">
+    <table class="table compare-trips" role="table" data-plans="{{ compare|length }}">
+      <caption class="small muted">Times are local to each airport where known. Travel time includes connections. AYCF fees are per-person estimates, excluding extras.{% if compare|selectattr('daytime_hours', 'ne', none)|list %} Useful daytime allows for airport transfers.{% endif %}</caption>
+      <thead role="rowgroup"><tr role="row">
+        <th scope="col" role="columnheader">Trip</th>
+        {% for trip in compare %}
+        <th scope="col" role="columnheader">
+          <a href="#trip-{{ trip.id }}"><span class="option-index">{{ loop.index }}</span> {{ trip.title }}</a>
+          <span class="d-block muted">{{ flight_codes(trip) }}</span>
+        </th>
+        {% endfor %}
+      </tr></thead>
+      <tbody role="rowgroup">
+        {% call(trip) detail('Leaves') %}{{ trip.legs[0].departure }}<br><span class="muted">{{ trip.legs[0].origin }}</span>{% endcall %}
+        {% if compare|selectattr('kind','equalto','roundtrip')|list %}
+        {% call(trip) detail('Return departure') %}
+          {% if trip.kind == 'roundtrip' %}{{ trip.legs[trip.outbound_count].departure }}<br><span class="muted">{{ trip.legs[trip.outbound_count].origin }}</span>
+          {% else %}No return included{% endif %}
+        {% endcall %}
+        {% endif %}
+        {% call(trip) detail('Final arrival') %}{{ trip.legs[-1].arrival }}<br><span class="muted">{{ trip.legs[-1].destination }}</span>{% endcall %}
+        {% call(trip) detail('Travel time') %}{{ (trip.travel_hours|string ~ 'h') if trip.travel_hours is not none else 'Not established' }} · {{ trip.legs|length }} flight{{ 's' if trip.legs|length != 1 }}{% endcall %}
+        {% call(trip) detail('Estimated flight cost') %}
+          {{ cost(trip) }}
+          {% if trip.kind == 'manchester' %}<span class="d-block muted">Saved outbound</span>
+          {% if trip.current_fare %}<span class="d-block">Latest fare £{{ trip.current_fare.price_gbp }}</span>{% else %}<span class="d-block">No current matching fare</span>{% endif %}
+          {% endif %}
+        {% endcall %}
+        {% if compare|selectattr('stay_hours', 'ne', none)|list %}
+        {% call(trip) detail('At destination') %}{{ (trip.stay_hours|string ~ 'h') if trip.stay_hours is not none else 'One-way route' }}{% endcall %}
+        {% endif %}
+        {% if compare|selectattr('daytime_hours', 'ne', none)|list %}
+        {% call(trip) detail('Useful daytime') %}{{ (trip.daytime_hours|string ~ 'h') if trip.daytime_hours is not none else 'Not estimated' }}{% endcall %}
+        {% endif %}
+        {% call(trip) detail('Status now') %}{{ trip.status }}{% endcall %}
+        {% call(trip) detail('Snapshot saved') %}<time datetime="{{ trip.updated_at }}">{{ trip.updated_at[:16]|replace('T', ' ') }} UTC</time>{% endcall %}
+      </tbody>
+    </table>
+  </div>
 </section>
 {% endif %}
 {% if trips %}
@@ -35,17 +73,21 @@
 <div class="saved-trip-grid">
 {% for trip in trips %}
 <article class="surface-flat p-3 p-md-4 saved-trip-card" id="trip-{{ trip.id }}">
-  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3"><span class="pill {{ 'warning' if trip.past else 'violet' }}">{{ 'Past plan' if trip.past else 'Saved plan' }}</span><label class="small d-flex align-items-center gap-2"><input class="form-check-input m-0" type="checkbox" name="compare" value="{{ trip.id }}" form="compare-trips-form" {% if trip.id in compare|map(attribute='id')|list %}checked{% endif %}>Compare<span class="visually-hidden"> {{ trip.title }} · {{ trip.legs[0].departure }}</span></label></div>
+  <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3"><span class="pill {{ 'warning' if trip.past else 'violet' }}">{{ 'Past plan' if trip.past else 'Saved plan' }}</span><label class="small d-flex align-items-center gap-2"><input class="form-check-input m-0" type="checkbox" name="compare" value="{{ trip.id }}" form="compare-trips-form" {% if trip.id in compare|map(attribute='id')|list %}checked{% endif %}>Compare<span class="visually-hidden"> {{ trip.title }} · {{ trip.legs[0].departure }} · {{ flight_codes(trip) }}</span></label></div>
   <h2 class="h4 route">{{ trip.title }}</h2>
-  <p class="small muted">{% if trip.kind == 'roundtrip' %}From {{ trip.legs[0].origin }} · Back to {{ trip.legs[-1].destination }} · {% endif %}{{ trip.legs|length }} flight{{ 's' if trip.legs|length != 1 }}{% if trip.travel_hours is not none %} · {{ trip.travel_hours }}h travelling{% endif %}</p>
+  <p class="small muted">{% if trip.kind == 'roundtrip' %}From {{ trip.legs[0].origin }} · {% endif %}{{ trip.legs|length }} flight{{ 's' if trip.legs|length != 1 }}{% if trip.travel_hours is not none %} · {{ trip.travel_hours }}h travelling{% endif %}</p>
   <p class="small fw-bold">{{ trip.status }}</p>
+  <p class="mb-2"><strong>{{ trip.legs[0].departure }}</strong><span class="d-block small muted">{{ flight_codes(trip) }} · {{ 'airport local times' if trip.calendar_ready else 'confirm local times' }}</span></p>
+  {% if trip.kind == 'roundtrip' %}<p class="small mb-2">Return from {{ trip.legs[trip.outbound_count].origin }} · <strong>{{ trip.legs[trip.outbound_count].departure }}</strong></p>{% endif %}
+  <p class="small mb-2">Land in {{ trip.legs[-1].destination }} · {{ trip.legs[-1].arrival }}</p>
   {% if trip.kind == 'manchester' %}
   <p class="small">Saved outbound · {{ trip.airline }} <strong>{{ cost(trip) }}</strong><br>
   {% if trip.current_fare %}Latest matching fare £{{ trip.current_fare.price_gbp }} · {{ trip.current_fare.observed_at[:16]|replace('T',' ') }} UTC{% else %}No current matching fare{% endif %}</p>
   <p class="small">Separate tickets · Self-transfer · No return included. Check both airlines before paying.</p>
   {% if not trip.past %}<a href="{{ url_for('index', origin=trip.legs[-1].destination, after=trip.legs[-1].arrival_iso, _anchor='route-search-title') }}">Find a return →</a>{% endif %}
+  {% else %}
+  <p class="small mb-2"><strong>Est. AYCF fees €{{ trip.aycf_total_eur }}</strong> per person, extras excluded</p>
   {% endif %}
-  <p class="mb-2"><strong>{{ trip.legs[0].departure }}</strong><span class="d-block small muted">First departure · airport local time</span></p>
   {% if trip.stay_hours is not none %}<p class="small">{{ trip.stay_hours }}h at destination{% if trip.daytime_hours is not none %} · ≈ {{ trip.daytime_hours }}h useful daytime{% endif %}</p>{% endif %}
   <p class="small muted">Saved <time datetime="{{ trip.updated_at }}">{{ trip.updated_at[:16]|replace('T', ' ') }} UTC</time>. Recheck each seat in Wizz before booking.</p>
   <details class="settings surface-inset p-3 mb-3"><summary aria-label="Flight details · {{ trip.title }} · {{ trip.legs[0].departure }} · {{ trip.legs|map(attribute='flight_code')|join(', ') }}">Flight details <span aria-hidden="true">⌄</span></summary>

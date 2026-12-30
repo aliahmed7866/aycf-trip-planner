@@ -104,8 +104,9 @@ def _now() -> str:
 
 
 class WatchInputError(ValueError):
-    def __init__(self, field, message):
+    def __init__(self, field, message, *, existing_id=None):
         self.field = field
+        self.existing_id = existing_id
         super().__init__(message)
 
 
@@ -158,11 +159,11 @@ def add_watch(origin: str, destination: str, date_from: str = "", date_to: Optio
     try:
         with _connect(path) as conn:
             # Existing installations may store an alias or an IATA code.
-            for saved in conn.execute("SELECT origin, destination FROM flight_watches WHERE date_from=? AND date_to=?",
+            for saved in conn.execute("SELECT id, origin, destination FROM flight_watches WHERE date_from=? AND date_to=?",
                                       (start_text, end_text)):
                 if (endpoint_key(saved['origin']), endpoint_key(saved['destination'])) == (
                         endpoint_key(origin), endpoint_key(destination)):
-                    raise WatchInputError('destination', "That watch already exists. Choose another route or date.")
+                    raise WatchInputError('destination', "That watch already exists.", existing_id=saved['id'])
             cur = conn.execute(
                 "INSERT INTO flight_watches(origin,destination,date_from,date_to,any_date,created_at) VALUES(?,?,?,?,?,?)",
                 (origin, destination, start_text, end_text, 1 if any_date else 0, _now()),
@@ -176,27 +177,29 @@ def list_watches(path: Optional[str] = None) -> List[Dict[str, Any]]:
     path = init_watch_db(path)
     with _connect(path) as conn:
         rows = conn.execute("""
-          SELECT w.*,
+          SELECT w.*, w.any_date=0 AND w.date_to<:today AS ended,
                  COUNT(CASE WHEN m.valid_until >= :now THEN 1 END) active_matches,
                  MAX(CASE WHEN m.valid_until >= :now THEN m.flight_date END) latest_match_date,
                  COUNT(CASE WHEN m.valid_until >= :now AND m.notified_at IS NULL THEN 1 END) pending_notifications,
                  COUNT(CASE WHEN m.valid_until IS NULL OR m.valid_until < :now THEN m.id END) previous_matches
           FROM flight_watches w
           LEFT JOIN flight_watch_matches m ON m.watch_id=w.id AND m.available=1
-          GROUP BY w.id ORDER BY w.enabled DESC,active_matches DESC,w.created_at DESC
-        """, {'now': flight_eligibility.now_utc().timestamp()}).fetchall()
+          GROUP BY w.id ORDER BY ended,w.enabled DESC,active_matches DESC,w.id DESC
+        """, {'now': flight_eligibility.now_utc().timestamp(), 'today': date.today().isoformat()}).fetchall()
         return [dict(r) for r in rows]
 
 
-def recent_matches(path: Optional[str] = None, limit: int = 50) -> List[Dict[str, Any]]:
+def recent_matches(path: Optional[str] = None, limit: Optional[int] = 50) -> List[Dict[str, Any]]:
     path = init_watch_db(path)
     with _connect(path) as conn:
         rows = conn.execute("""
           SELECT m.*,w.origin,w.destination,w.any_date FROM flight_watch_matches m
           JOIN flight_watches w ON w.id=m.watch_id
           WHERE m.available=1 AND w.enabled=1 AND m.valid_until >= ?
-          ORDER BY m.last_seen_at DESC,m.id DESC LIMIT ?
-        """, (flight_eligibility.now_utc().timestamp(), max(1,min(int(limit),250)))).fetchall()
+            AND (w.any_date=1 OR w.date_to>=?)
+          ORDER BY m.last_seen_at DESC,m.flight_date,m.id DESC LIMIT ?
+        """, (flight_eligibility.now_utc().timestamp(), date.today().isoformat(),
+              -1 if limit is None else max(1, min(int(limit), 250)))).fetchall()
         return [dict(r) for r in rows]
 
 
@@ -424,7 +427,7 @@ def send_test_notification() -> Tuple[bool, str]:
     return _run_notification("AYCF notifications ready", "Test alert from your AYCF flight watcher.", "990001")
 
 
-def _record_watch(conn, watch, available, checked, notify, summary):
+def _record_watch(conn, watch, available, checked, notify, summary, attempts):
     """Keep history through missing coverage and retry only still-usable dates."""
     watch_id = watch['id']
     now = _now()
@@ -456,7 +459,22 @@ def _record_watch(conn, watch, available, checked, notify, summary):
         if notify and (newly or not prior['notified_at']):
             alerts.append(day)
 
-    groups = [alerts] if watch['any_date'] else [[d] for d in alerts]
+    # Overlapping watches of the same airport pair can cover the same date.
+    # Share delivery, not evidence. Each watch still has to verify the date.
+    route = (endpoint_key(watch['origin']), endpoint_key(watch['destination']))
+    if alerts:
+        covered = conn.execute("""
+            SELECT w.origin,w.destination,m.flight_date,m.notified_at FROM flight_watch_matches m
+            JOIN flight_watches w ON w.id=m.watch_id
+            WHERE w.enabled=1 AND w.id!=? AND m.available=1 AND m.notified_at IS NOT NULL
+              AND m.valid_until>=? AND m.flight_date BETWEEN ? AND ?
+        """, (watch_id, flight_eligibility.now_utc().timestamp(), alerts[0].isoformat(), alerts[-1].isoformat()))
+        for prior in covered:
+            if route == (endpoint_key(prior['origin']), endpoint_key(prior['destination'])):
+                stamp = prior['notified_at']
+                attempts[route, date.fromisoformat(prior['flight_date'])] = (stamp, stamp, None)
+    pending = [d for d in alerts if (route, d) not in attempts]
+    groups = [pending] if watch['any_date'] else [[d] for d in pending]
     for group in groups:
         cutoff = flight_eligibility.now_utc().timestamp()
         days = [d for d in group if available[d] >= cutoff]
@@ -467,10 +485,12 @@ def _record_watch(conn, watch, available, checked, notify, summary):
         else:
             sent, detail = send_termux_notification(watch['origin'], watch['destination'], days[0], watch_id)
         summary["notifications" if sent else "notification_failures"] += 1
-        conn.executemany("""UPDATE flight_watch_matches SET notified_at=?,notification_attempted_at=?,
-                            notification_error=? WHERE watch_id=? AND flight_date=?""",
-                         [(now if sent else None, now, None if sent else detail[:500], watch_id, d.isoformat())
-                          for d in days])
+        for day in days:
+            attempts[route, day] = (now if sent else None, now, None if sent else detail[:500])
+    conn.executemany("""UPDATE flight_watch_matches SET notified_at=?,notification_attempted_at=?,
+                        notification_error=? WHERE watch_id=? AND flight_date=?""",
+                     [(*attempts[route, day], watch_id, day.isoformat())
+                      for day in alerts if (route, day) in attempts])
     message = None if available or checked else "Waiting for a recent check inside the booking window."
     conn.execute("UPDATE flight_watches SET last_checked_at=?,last_error=? WHERE id=?", (now, message, watch_id))
 
@@ -479,14 +499,17 @@ def check_watches(scan_db: Optional[ScanCacheDB] = None, notify: bool = True, pa
     scan_db = scan_db or ScanCacheDB()
     path = init_watch_db(path)
     summary = dict(checked=0, new_matches=0, notifications=0, notification_failures=0, uncovered=0, errors=0)
+    attempts = {}
     with _connect(path) as conn:
-        watches = [dict(r) for r in conn.execute("SELECT * FROM flight_watches WHERE enabled=1 ORDER BY id")]
+        watches = [dict(r) for r in conn.execute(
+            "SELECT * FROM flight_watches WHERE enabled=1 AND (any_date=1 OR date_to>=?) ORDER BY any_date DESC,id",
+            (date.today().isoformat(),))]
     for watch in watches:
         summary["checked"] += 1
         try:
             available, checked = _watch_evidence(scan_db, watch)
             with _connect(path) as conn:
-                _record_watch(conn, watch, available, checked, notify, summary)
+                _record_watch(conn, watch, available, checked, notify, summary, attempts)
             continue
         except WatchRouteNotCovered as exc:
             summary["uncovered"] += 1

@@ -6,9 +6,35 @@
 .saved-leg { padding-top: 16px; margin-top: 14px; border-top: 1px solid var(--line-strong); }
 .remove-saved-trip { margin-top: 16px; }
 .remove-saved-trip > summary { min-height: 44px; display: flex; align-items: center; }
-.compare-trips { min-width: 600px; }
-.compare-trips td, .compare-trips th { min-width: 150px; max-width: 300px; white-space: normal; }
 @media (max-width: 800px) { .saved-trip-grid { grid-template-columns: minmax(0,1fr); } }
 
-.compare-trips th:first-child {position:sticky; left:0; background:var(--panel); z-index:1;}
-.table-responsive:focus-visible {outline:2px solid var(--focus-ring); outline-offset:4px;}
+#comparison .table-responsive { container: comparison / inline-size; }
+#comparison .compare-trips { table-layout: fixed; }
+#comparison .compare-trips :is(td, th), .saved-trip-card p { overflow-wrap: anywhere; }
+#comparison .compare-trips thead th { font-size: .9rem; text-transform: none; letter-spacing: 0; }
+.compare-trips a { display: block; padding-block: 6px; }
+.compare-trips .option-index {
+  display: inline-grid; place-content: center; border-radius: 50%; min-width: 1.5em; height: 1.5em;
+  background: var(--panel-3); color: var(--text); margin-inline-end: .35em; font-weight: bold;
+}
+.compare-trips td .option-index { display: none; }
+
+/* Put the row label above the values so it never covers a trip on phones.
+   Explicit row and cell roles preserve table navigation in the grid layout. */
+@container comparison (max-width: 40rem) {
+  #comparison .compare-trips { display: flex; flex-direction: column; font-size: .9rem; }
+  .compare-trips :is(caption, thead, tbody) { display: block; }
+  .compare-trips caption { order: 1; }
+  .compare-trips tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .compare-trips[data-plans="3"] tr { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  #comparison .compare-trips :is(th, td) { padding: .5em .33em; }
+  #comparison .compare-trips th:first-child {
+    grid-column: 1 / -1; color: var(--text); background: var(--panel-2); border: 0;
+  }
+}
+@container comparison (max-width: 16rem) {
+  #comparison .compare-trips tr { display: block; }
+  #comparison .compare-trips th { display: block; }
+  #comparison .compare-trips td { display: flex; align-items: baseline; }
+  .compare-trips td .option-index { display: inline-grid; }
+}

@@ -10,7 +10,7 @@
 {% if window and window.covered < window.requested %}
 <p class="alert alert-warning" role="status"><strong>{{ window.covered }} of {{ window.requested }} days covered</strong> by the departure window.
   {% if not window.covered %}These dates are outside this scan.{% endif %} Departures through {{ window.last.strftime('%d %b') }}.
-  <a href="{{ url_for('short_trips.page') }}">Use scanned dates</a>
+  <a href="{{ url_for('short_trips.page', destination=values.destination or none, _anchor='trip-search') }}">Use scanned dates</a>
   {% for link in navigation_items|default([]) if link.endpoint == 'watches.watchlist' %}
     · <a href="{{ url_for('watches.watchlist', origin=selected_origins[0] if selected_origins|length == 1 else '', destination=values.destination, date_from=window.start, date_to=window.end, _anchor='create-watch') }}">Watch a route</a>
   {% endfor %}
@@ -21,7 +21,7 @@
 <details class="settings surface p-3 mb-3" id="trip-search">
   <summary><strong>Change search</strong><span class="small muted"> · {{ values.destination or 'Anywhere' }}</span></summary>
 {% else %}<section class="surface mb-3" id="trip-search" aria-label="Search options">{% endif %}
-<form method="post" id="short-trip-form" data-end="{{ scan_end or '' }}">
+<form method="post" action="{{ url_for('short_trips.page') }}" id="short-trip-form" data-end="{{ scan_end or '' }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <details id="trip-airports" {% if errors %}open{% endif %}>
     <summary><span id="airport-summary">From {{ selected_origins|length }} airports · {{ 'Return to same set' if selected_origins|sort == selected_returns|sort else 'Return to ' ~ selected_returns|length ~ ' airports' }}</span> <strong>Edit airports</strong></summary>
@@ -39,11 +39,22 @@
     {% endfor %}
     <button type="button" class="btn btn-outline-light btn-sm" data-leave="" data-return="">Clear dates</button>
   </div>
-  <details id="trip-dates" {% if errors %}open{% endif %}>
+  <details id="trip-dates" {% if date_errors %}open{% endif %}>
     <summary><span id="date-summary">Departures{% if scan_end %} through {{ scan_end.strftime('%d %b') }}{% endif %}</span> <strong>Edit dates</strong></summary>
     <div class="row g-2 mb-3">
-    <div class="col-md-4"><label class="form-label" for="leave-after">Leave after · UK time</label><input class="form-control" type="datetime-local" id="leave-after" name="leave_after" value="{{ values.leave_after }}"><div class="form-text">Optional. Blank means from now.</div></div>
-    <div class="col-md-4"><label class="form-label" for="return-by">Land in the UK by · UK time</label><input class="form-control" type="datetime-local" id="return-by" name="return_by" value="{{ values.return_by }}"><div class="form-text">Optional. For example, Monday at 09:00. Allow time to get home.</div></div>
+    {% for key, id, label, help in [
+      ('leave_after', 'leave-after', 'Leave after · UK time', 'Optional. Blank means from now.'),
+      ('return_by', 'return-by', 'Land in the UK by · UK time', 'Optional. Allow time to get home after landing.')
+    ] %}
+      <div class="col-md-6">
+        <label class="form-label" for="{{ id }}">{{ label }}</label>
+        <input class="form-control" type="datetime-local" id="{{ id }}" name="{{ key }}" value="{{ values[key] }}"
+               aria-describedby="{{ id }}-help{% if date_errors.get(key) %} {{ id }}-error{% endif %}"
+               {% if date_errors.get(key) %}aria-invalid="true"{% if key == date_errors|first %} autofocus{% endif %}{% endif %}>
+        {% if date_errors.get(key) %}<p class="alert alert-warning mt-2 mb-0" id="{{ id }}-error" role="alert">{{ date_errors[key] }}</p>{% endif %}
+        <div class="form-text" id="{{ id }}-help">{{ help }}</div>
+      </div>
+    {% endfor %}
     </div>
   </details>
   <p class="small mb-0" role="status" id="trip-date-notice" hidden></p>
@@ -97,7 +108,8 @@
       <div class="col-6"><span class="small muted d-block">Leave {{ trip.origin }}</span><strong>{{ trip.outbound[0].departure }}</strong></div>
       <div class="col-6"><span class="small muted d-block">Land in {{ trip.return_airport }}</span><strong>{{ trip.return_legs[-1].arrival }}</strong></div>
     </div>
-    <div class="d-flex flex-wrap gap-2 mb-3"><span class="pill success">{{ trip.stay_label }} at destination</span><span class="pill violet">≈ {{ trip.daytime_hours }}h useful daytime</span><span class="pill">{{ trip.travel_hours }}h travelling · {{ trip.stops }} stops total</span></div>
+    <div class="d-flex flex-wrap gap-2 mb-2"><span class="pill success">{{ trip.stay_label }} at destination</span><span class="pill violet">≈ {{ trip.daytime_hours }}h useful daytime</span><span class="pill">{{ trip.travel_hours }}h travelling · {{ trip.stops }} stop{{ '' if trip.stops == 1 else 's' }} total</span></div>
+    <p class="mb-2 small" data-copy-line><strong>Est. AYCF fees €{{ trip.aycf_total_eur }}</strong> · {{ trip.outbound|length + trip.return_legs|length }} flights per person, extras excluded</p>
     <p class="fw-semibold mb-2" data-copy-line>{{ 'Part of this trip opens later' if trip.opens_later else 'All booking windows open' }}{% if trip.needs_recheck %} · Recheck availability{% endif %}</p>
     <details class="settings surface-inset p-3"><summary aria-label="Flight details · {{ trip.origin }} to {{ trip.destination }} · {{ trip.outbound[0].departure }} · {{ (trip.outbound + trip.return_legs)|map(attribute='flight_code')|join(', ') }}">Flight details · {{ trip.outbound|length + trip.return_legs|length }} flights</summary>
     <div class="row g-3 mt-1">
@@ -132,7 +144,7 @@
     {% else %}The available legs do not connect under these settings. Try another destination or allow a connection.
     {% endif %}</p></div>{% endfor %}
 <details class="settings surface-inset p-3 mb-3"><summary>What this search covered</summary>
-  <p class="small muted">Within your time limits, the scan contains <strong>{{ result.uk_departures }} departures from your UK airports</strong> and <strong>{{ result.uk_returns }} flights back to your UK airports</strong>. These still need to form a trip with more than 24 hours at the destination.</p>
+  <p class="small muted">Within your time limits, the scan contains <strong>{{ result.uk_departures }} departures from your UK airports</strong> and <strong>{{ result.uk_returns }} flights back to your UK airports</strong>. These still need to form a trip with {{ 'more than 24' if values.min_stay_hours == '24' else 'at least ' ~ values.min_stay_hours }} hours at the destination.</p>
   {% if result.window_start %}<p class="small muted">Matching released departures: {{ result.window_start }} – {{ result.window_end }}.</p>{% endif %}
   {% if result.closed_legs %}<p class="small muted">{{ result.closed_legs }} flight{{ '' if result.closed_legs == 1 else 's' }} excluded because booking closes three hours before departure.</p>{% endif %}
   {% if result.omitted_times %}<p class="small muted">{{ result.omitted_times }} cached flight record(s) omitted because exact airports or reliable local times could not be established.</p>{% endif %}
@@ -191,7 +203,16 @@
     if (value('trip-sort') === 'travel') limits.push('Least travel');
     document.getElementById('limits-summary').textContent = limits.join(' · ');
   }
-  form.addEventListener('change', refresh);
+  function clearDateError(field) {
+    if (!field.hasAttribute('aria-invalid')) return;
+    document.getElementById(field.id + '-error')?.remove();
+    field.removeAttribute('aria-invalid');
+    field.setAttribute('aria-describedby', field.id + '-help');
+  }
+  form.addEventListener('change', event => {
+    if (event.target.type === 'datetime-local') clearDateError(event.target);
+    refresh();
+  });
   form.addEventListener('invalid', event => {
     const section = event.target.closest('details');
     if (section) section.open = true;
@@ -203,6 +224,7 @@
     if (!button) return;
     document.getElementById('leave-after').value = button.dataset.leave;
     document.getElementById('return-by').value = button.dataset.return;
+    form.querySelectorAll('[type=datetime-local]').forEach(clearDateError);
     refresh();
   });
   for (const button of document.querySelectorAll('[data-copy-trip]')) {

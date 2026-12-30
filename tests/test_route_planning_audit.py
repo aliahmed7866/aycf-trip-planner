@@ -172,13 +172,24 @@ def test_edit_return_then_save_only_compatible_pair(routes, browser):
         expect(page.locator('#return-start')).to_have_value(tomorrow.isoformat())
         page.locator('#find-routes').click()
         expect(page.locator('#return-visible')).to_have_text('2')
+        page.locator('#filter-text').fill('W0900')
+        expect(page.locator('#return-visible')).to_have_text('0')
         choose = page.get_by_role('button', name='Choose outbound')
         choose.click()
         expect(page.locator('#return-visible')).to_have_text('1')
         expect(page.locator('#return-results article:visible')).to_contain_text('W1800')
+        expect(page.locator('#return-results article:visible')).to_contain_text('6h at destination · Est. €19.98')
         page.locator('#clear-outbound').click()
+        expect(page.locator('#filter-text')).to_have_value('W0900')
+        page.locator('#filter-text').fill('')
         expect(page.locator('#return-visible')).to_have_text('2')
         choose.click()
+        page.locator('#more-filters').click()
+        page.locator('#filter-duration').select_option('240')
+        page.locator('#filter-text').fill('W0900')
+        expect(page.locator('#pair-summary')).to_contain_text('Filters hide 1 compatible return')
+        page.locator('#show-compatible').click()
+        expect(page.locator('#return-visible')).to_have_text('1')
         page.get_by_role('button', name='Save round trip').click()
         expect(page.locator('#return-results article:visible [data-save-status]')).to_contain_text('Trip saved')
         [plan] = list_trips()
@@ -189,3 +200,102 @@ def test_edit_return_then_save_only_compatible_pair(routes, browser):
         assert 'Noneh' not in page.locator('main').inner_text()
         assert not errors
         page.close()
+
+
+def test_rollover_after_manchester_arrival_uses_local_day_and_absolute_hours():
+    from journey_coverage import arrival_cutoff
+    # Budapest skips the 02:00 hour in March and repeats it in October.
+    assert arrival_cutoff('2026-03-29T01:30:00+01:00', ['BUD']).isoformat() == '2026-03-29T04:30:00+02:00'
+    assert arrival_cutoff('2026-10-25T01:30:00+02:00', ['Budapest']).isoformat() == '2026-10-25T02:30:00+01:00'
+
+
+def test_early_guidance_retains_dates_airports_and_rejects_same_city(routes, browser):
+    from playwright.sync_api import expect
+    from watch_blueprint import create_watch_blueprint
+    app, client, form, now, tomorrow = routes
+    # Register the optional UI on a fresh app, sharing this fixture's isolated scan.
+    app = create_app(local_catalogue=True)
+    app.register_blueprint(bp)
+    app.register_blueprint(create_watch_blueprint(ScanCacheDB()))
+    app.jinja_env.globals['multi_search_enabled'] = True
+    with _serve_home(app) as port:
+        page = browser.new_page(viewport={'width': 320, 'height': 640})
+        page.set_default_timeout(5000)
+        base = f'http://127.0.0.1:{port}'
+        page.goto(base)
+        page.evaluate('document.fonts.ready')
+        btn = page.locator('#find-routes')
+        box = btn.bounding_box()
+        assert box['y'] + box['height'] < page.locator('.bottom-nav').bounding_box()['y'] - 8
+        page.locator('#origin-picker summary').click()
+        page.locator('.origin-choice[value=Liverpool]').check()
+        page.locator('#origin-done').click()
+        destination = page.locator('#destination-search')
+        destination.fill('Liverpool')
+        btn.click()
+        expect(page.locator('#destination-mode-text')).to_contain_text('different destination')
+        expect(page.locator('#destination-selected button')).to_have_count(0)
+        destination.fill('Budapset')
+        btn.click()
+        expect(page.locator('#suggest-airport')).to_be_visible()
+        page.locator('#suggest-airport').click()
+        expect(destination).to_have_value('Budapest')
+        page.locator('#start-date').fill(tomorrow.isoformat())
+        page.locator('#journey-options summary').click()
+        page.locator('#return_trip').check()
+        page.locator('#return-start').fill((tomorrow+timedelta(days=6)).isoformat())
+        page.locator('#journey-options summary').click()
+        expect(page.locator('#date-guide')).to_contain_text('3 of 4 days covered')
+        expect(page.locator('#date-guide')).to_contain_text('Return outside this scan')
+        page.locator('#date-guide button').click()
+        expect(page.locator('#start-date')).to_have_value(tomorrow.isoformat())
+        expect(page.locator('#return-start')).to_have_value((tomorrow+timedelta(days=2)).isoformat())
+        expect(page.locator('#search-days')).to_have_value('1')
+        expect(page.locator('#date-guide')).to_be_hidden()
+        expect(destination).to_have_value('Budapest')
+        expect(page.locator('#return_trip')).to_be_checked()
+        for width in [320, 360, 390]:
+            page.set_viewport_size(dict(width=width, height=800))
+            page.evaluate("document.documentElement.style.fontSize='200%'")
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        late = f'&after={tomorrow}T23:30:00%2B01:00'
+        page.goto(base+'/?origin=BUD'+late)
+        earliest = (tomorrow+timedelta(days=1)).isoformat()
+        expect(page.locator('#start-date')).to_have_value(earliest)
+        expect(page.locator('#start-date')).to_have_attribute('min', earliest)
+        page.locator('#return-context button').click()
+        expect(page.locator('#start-date')).to_have_attribute('min', now.date().isoformat())
+        page.goto(base+'/?origin=SOF'+late)
+        page.locator('#watch-return').click()
+        expect(page.locator('#origin')).to_have_value('SOF')
+        expect(page.locator('#date_from')).to_have_value(earliest)
+        page.close()
+
+
+def test_open_and_recently_checked_filter_keeps_draft_plans_browsable(routes, browser):
+    from playwright.sync_api import expect
+    app, _, _, _, tomorrow = routes
+    with _serve_home(app) as port:
+        page = browser.new_page(viewport={'width': 360, 'height': 800})
+        page.set_default_timeout(5000)
+        page.goto(f'http://127.0.0.1:{port}/?edit=route&origins=Liverpool&start_date={tomorrow}&days=1&max_stops=0&min_transfer_minutes=120')
+        page.locator('#find-routes').click()
+        expect(page.locator('#outbound-visible')).to_have_text('2')
+        page.locator('#more-filters').click()
+        page.locator('#filter-window').select_option('open')
+        expect(page.locator('#outbound-visible')).to_have_text('1')
+        expect(page.locator('#outbound-results article:visible')).to_contain_text('Budapest')
+        page.locator('#reset-filters').click()
+        expect(page.locator('#outbound-visible')).to_have_text('2')
+        expect(page.locator('#outbound-results')).to_contain_text('Recheck needed')
+        page.close()
+
+
+@pytest.mark.parametrize('path', ['/scan', '/multi-scan'])
+def test_limited_return_list_reserves_room_for_a_flight_after_arrival(routes, monkeypatch, path):
+    _, client, form, _, tomorrow = routes
+    monkeypatch.setenv('AYCF_MAX_RESULTS', '1')
+    response = client.post(path, data=dict(form, start_date=tomorrow, return_trip='on',
+                                          return_start_date=tomorrow))
+    assert 'W0900' in response.text
+    assert 'W1800' in response.text and 'W0700' not in response.text

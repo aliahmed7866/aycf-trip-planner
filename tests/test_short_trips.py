@@ -246,6 +246,10 @@ def test_form_get_validation_and_rendered_results(web, db, monkeypatch):
         assert exported.status_code == 200 and exported.data.count(b'BEGIN:VEVENT') == 2
         assert b'28h 0m at destination' in response.data
         assert b'Different UK return airport' in response.data
+        assert 'Est. AYCF fees €19.98' in response.text
+        assert saved['aycf_total_eur'] == '19.98'
+        assert 'Est. AYCF fees €19.98' in client.get('/saved-trips').text
+        assert 'Est. AYCF fees €19.98' in client.get(f'/saved-trips/{saved["id"]}/download.txt').text
         for extra in ({'origins': 'Budapest'}, {'destination': 'Fake'}, {'max_stops': 'nan'}, {'min_stay_hours': '12'}, {'return_by': 'bad'}):
             assert client.post('/short-trips', data={'csrf_token': 'csrf', 'origins': 'London Luton', 'returns': 'Liverpool', **extra}).status_code == 400
         ctx['ready'] = False
@@ -268,6 +272,7 @@ def test_two_stops_each_way_remain_complete_trips(db):
     result = search(db, destinations=['Athens'], max_stops=2, scope={'connection_hubs': ['Budapest', 'Rome']})
     assert result['total'] == 1
     assert result['trips'][0]['stops'] == 4
+    assert result['trips'][0]['aycf_total_eur'] == '59.94'
     assert result['trips'][0]['stay_hours'] == 35
     assert search(db, destinations=['Athens'], max_stops=1, scope={'connection_hubs': ['Budapest', 'Rome']})['total'] == 0
 
@@ -337,10 +342,34 @@ def test_short_trip_browser(web, db, monkeypatch, tmp_path, width):
                 text = page.evaluate('navigator.clipboard.readText()')
             assert 'London Luton' in text and 'Liverpool' in text and 'Return to UK' in text
             assert 'Booking window open' in text and 'Check each seat' in text
+            assert 'Est. AYCF fees €19.98' in text
             page.get_by_text('Change search', exact=True).click()
             page.locator('#min-stay').select_option('36')
             page.get_by_role('button', name='Find complete trips').click()
             playwright.expect(page.get_by_role('heading', name='No complete trip fits these choices yet.')).to_be_visible()
+            # Retry a date range without silently changing the destination.
+            page.get_by_text('Change search', exact=True).click()
+            page.locator('#destination').select_option(label='Budapest')
+            page.get_by_role('button', name='Next weekend').click()
+            page.get_by_role('button', name='Find complete trips').click()
+            page.get_by_role('link', name='Use scanned dates').click()
+            playwright.expect(page.locator('#destination')).to_have_value('Budapest')
+            assert page.locator('#min-stay').input_value() == '36'
+            assert not page.locator('#leave-after').input_value()
+            assert not page.locator('#return-by').input_value()
+            assert not page.locator('[name="returns"][value="London Luton"]').is_checked()
+            # Two dates can be ordered correctly but still be in the past.
+            page.locator('#trip-dates summary').click()
+            page.locator('#leave-after').fill('2001-01-01T12:00')
+            page.locator('#return-by').fill('2001-01-03T09:00')
+            page.get_by_role('button', name='Find complete trips').click()
+            playwright.expect(page.locator('#return-by')).to_be_focused()
+            playwright.expect(page.locator('#return-by-error')).to_contain_text('future UK arrival')
+            assert not page.locator('#trip-airports').evaluate('e => e.open')
+            assert not page.locator('#trip-limits').evaluate('e => e.open')
+            page.get_by_role('button', name='Clear dates').click()
+            assert not page.locator('#return-by-error').count()
+            assert page.locator('#destination').input_value() == 'Budapest'
             assert not errors
             browser.close()
     finally:
@@ -479,3 +508,24 @@ def test_weekend_beyond_inventory_skips_pairing_and_offers_scanned_dates(web, db
         'leave_after': f'{after}T16:00', 'return_by': f'{after + timedelta(days=3)}T09:00'})
     assert '0 of 4 days covered' in response.text and 'Use scanned dates' in response.text
     assert 'No complete trip' not in response.text
+
+
+def test_invalid_deadlines_are_explained_without_search_or_preferences(web, db, monkeypatch):
+    from datetime import timedelta
+    import short_trips_blueprint as module
+    app, _ = web
+    outward(db)
+    monkeypatch.setattr(module, 'released_short_trips', lambda *a, **kw: pytest.fail('Invalid times'))
+    monkeypatch.setattr(module, 'save_trip_preferences', lambda *a, **kw: pytest.fail('Invalid search'))
+    after = datetime.now(UK_ZONE).date() + timedelta(days=5)
+    for leave, back, field, message in (
+        ('2000-01-01T15:00', '2000-01-02T15:00', 'return-by', 'future UK arrival'),
+        (f'{after}T15:00', f'{after}T13:00', 'return-by', 'after your departure'),
+        ('2027-03-28T01:10', '', 'leave-after', 'unambiguous'),
+    ):
+        response = app.test_client().post('/short-trips', data={
+            'csrf_token': 'csrf', 'origins': 'London Luton', 'returns': 'Liverpool',
+            'leave_after': leave, 'return_by': back})
+        assert response.status_code == 400
+        assert f'id="{field}-error"' in response.text and message in response.text
+        assert 'aria-invalid="true" autofocus' in response.text

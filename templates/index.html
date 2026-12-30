@@ -1,12 +1,13 @@
 {% extends "base.html" %}
 {% block title %}Plan a trip · AYCF{% endblock %}
 {% block body_class %}planner-home{% endblock %}
-{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='planner-home.css', v='20261230-airports') }}">{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='planner-home.css', v='20261230-guided') }}">{% endblock %}
 {% block content %}
 {% set system = navigation_items|default([])|selectattr('endpoint', 'equalto', 'system_health.page')|first %}
 {% set short_trips = navigation_items|default([])|selectattr('endpoint', 'equalto', 'short_trips.page')|first %}
 {% set flights_page = navigation_items|default([])|selectattr('endpoint', 'equalto', 'all_flights')|first %}
 {% set feeders = navigation_items|default([])|selectattr('endpoint', 'equalto', 'feeders.page')|first %}
+{% set watches = navigation_items|default([])|selectattr('endpoint', 'equalto', 'watches.watchlist')|first %}
 {% set tracking = scan_progress and not login_notice %}
 {% set busy = tracking and (scan_progress.active or scan_progress.blocked) %}
 {% from "_illustrations.html" import icon, landscapes %}
@@ -75,8 +76,11 @@
         </details>
       </div>
 
-      <div class="route-restore" id="return-context" hidden>
+      <div class="route-restore" id="return-context" hidden
+           data-earliest="{{ earliest_return.date().isoformat() if earliest_return else '' }}"
+           data-local="{{ earliest_return.strftime('%d %b at %H:%M') if earliest_return else '' }}">
         <span role="status"></span> <button type="button" class="home-text-button">Clear arrival limit</button>
+        {% if watches %}<a href="{{ watches.href }}" hidden id="watch-return">Create a watch</a>{% endif %}
         <input type="hidden" name="after" disabled>
       </div>
       <div class="journey-field">
@@ -94,13 +98,20 @@
           <button type="button" class="home-text-button" id="keep-return">Keep return</button>
         </div>
         <div id="destination-selected" class="destination-chips" aria-live="polite"></div>
-        <p class="field-help" id="destination-mode-text" role="status">Choose a start or destination. Leave the other open.</p>
+        <button type="button" class="home-text-button" id="suggest-airport" hidden></button>
+        <p class="field-help" id="destination-mode-text" role="status">Choose a start, destination or both.</p>
       </div>
 
       <div class="journey-dates journey-field">
         <div><label for="start-date">Travel from</label><input class="form-control" type="date" id="start-date" name="start_date" value="{{ default_start }}" min="{{ default_start }}" required></div>
         <div><label for="search-days">Search window</label><select class="form-select" name="days" id="search-days"><option value="1">1 day</option><option value="2">2 days</option><option value="3">3 days</option><option value="4" selected>4 days</option></select></div>
       </div>
+      {% if scope_ctx.usable and scope_ctx.run and scope_ctx.run.departure_end %}
+      <div class="route-restore" id="date-guide" data-last="{{ (scope_ctx.run.departure_end|string)[:10] }}" hidden>
+        <span role="status"></span>
+        <button type="button" class="home-text-button">Use scanned dates</button>
+      </div>
+      {% endif %}
 
       <details class="journey-options" id="journey-options">
         <summary><span><strong>Stops &amp; return</strong><span class="field-help" id="options-summary">Up to 2 stops · one way</span></span><span class="picker-chevron" aria-hidden="true"></span></summary>
@@ -173,6 +184,6 @@
 </div>
 {% endblock %}
 {% block scripts %}
-<script src="{{ url_for('static', filename='journey-form.js', v='20261230-airports') }}" defer></script>
+<script src="{{ url_for('static', filename='journey-form.js', v='20261230-guided') }}" defer></script>
 {% if progress_url and not login_notice %}<script src="{{ url_for('static', filename='scan-progress.js', v='20261229') }}" defer></script>{% endif %}
 {% endblock %}
