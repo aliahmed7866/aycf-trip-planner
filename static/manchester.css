@@ -162,6 +162,8 @@
 .fare-tools input { min-height:44px; }
 .daily-fares { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,23rem),1fr)); gap:.75rem; }
 .fare-day { margin:0; padding:.9rem 1rem; background:var(--panel); border-radius:var(--radius-lg); border:1px solid var(--line); align-self:start; }
+/* Reserve space for the first three fares while long lists are off screen. */
+.fare-day:has([data-show-fares]) { content-visibility:auto; contain-intrinsic-block-size:auto 460px; }
 .fare-day h3 { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:.5rem; font-weight:700; }
 .fare-day h3 span, .fare-day p { font-size:.82rem; font-weight:400; color:var(--muted); }
 .fare-line { font-size:.98rem; padding:.7rem 0 .25rem; }
