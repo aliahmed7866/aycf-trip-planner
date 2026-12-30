@@ -8,6 +8,7 @@ import os
 import re
 import unicodedata
 import tempfile
+from copy import deepcopy
 from functools import lru_cache
 from pathlib import Path
 from typing import Iterable
@@ -513,11 +514,13 @@ def expand_scan_routes(route_pairs: Iterable[tuple[str, str]], scope: dict) -> t
     # proves an edge exists, scan both directional AYCF availability queries.
     preferred = [item for item in scope.get("preferred_destinations") or [] if not endpoint_excluded(item, scope)]
 
+    @lru_cache(maxsize=None)
     def is_uk_endpoint(name: str) -> bool:
         return bool(origin_variants(name, scope))
 
     def is_preferred_endpoint(name: str, other: str) -> bool:
-        return any(endpoint_matches(airport, item) for airport, _ in route_requests(name, other, scope) for item in preferred)
+        return bool(preferred) and any(endpoint_matches(airport, item)
+                                       for airport, _ in route_requests(name, other, scope) for item in preferred)
 
     uk_connected_hubs, preferred_connected_hubs = set(), set()
     for first, second in all_pairs:
@@ -526,9 +529,9 @@ def expand_scan_routes(route_pairs: Iterable[tuple[str, str]], scope: dict) -> t
             uk_connected_hubs.add(second_key)
         if is_uk_endpoint(second) and first_key in configured:
             uk_connected_hubs.add(first_key)
-        if is_preferred_endpoint(first, second) and second_key in configured:
+        if second_key in configured and is_preferred_endpoint(first, second):
             preferred_connected_hubs.add(second_key)
-        if is_preferred_endpoint(second, first) and first_key in configured:
+        if first_key in configured and is_preferred_endpoint(second, first):
             preferred_connected_hubs.add(first_key)
     preferred_hubs = uk_connected_hubs & preferred_connected_hubs
 
@@ -544,8 +547,8 @@ def expand_scan_routes(route_pairs: Iterable[tuple[str, str]], scope: dict) -> t
     })
     preferred_hub_legs = _topology_backed_two_way({
         (first, second) for first, second in all_pairs
-        if (is_preferred_endpoint(first, second) and normalize_name(second) in preferred_hubs)
-        or (is_preferred_endpoint(second, first) and normalize_name(first) in preferred_hubs)
+        if (normalize_name(second) in preferred_hubs and is_preferred_endpoint(first, second))
+        or (normalize_name(first) in preferred_hubs and is_preferred_endpoint(second, first))
     })
 
     # An enabled route watch is also a promise that the morning scan will cover
@@ -603,18 +606,36 @@ def expand_scan_routes(route_pairs: Iterable[tuple[str, str]], scope: dict) -> t
             sorted((a, b) for a, b in hubs if route_allowed(a, b, scope)))
 
 
-def scan_plan(route_pairs: Iterable[tuple[str, str]], scope: dict, days: int = 4, seconds_per_request: float = 1.25) -> dict:
-    route_pairs = list(route_pairs)
-    scope.pop('_connection_requests', None)
-    primary, hubs = expand_scan_routes(route_pairs, scope)
-    day_count = max(1, int(days))
+def _plan_routes(route_pairs, scope, day_count):
     from connection_coverage import extend_plan
-    connection_report = extend_plan(route_pairs, scope, primary, hubs, day_count)
+    primary, hubs = expand_scan_routes(route_pairs, scope)
+    coverage = extend_plan(route_pairs, scope, primary, hubs, day_count)
+    units = sum(len(route_requests(a, b, scope)) for a, b in primary + hubs)
+    return primary, hubs, coverage, units * day_count
+
+
+@lru_cache(maxsize=2)
+def _web_routes(pairs, settings, days):
+    # Only reuse the route calculation. The full directory, watches, exclusions
+    # and preferences are inputs. Availability and rate limits stay live.
+    scope = json.loads(settings)
+    return _plan_routes(pairs, scope, days), scope.get('_connection_requests')
+
+
+def scan_plan(route_pairs: Iterable[tuple[str, str]], scope: dict, days: int = 4,
+              seconds_per_request: float = 1.25, *, reuse_routes: bool = False) -> dict:
+    scope.pop('_connection_requests', None)
+    day_count = max(1, int(days))
+    if reuse_routes:
+        # Callers annotate their own plans and need the expanded physical legs.
+        settings = json.dumps(scope, sort_keys=True, separators=(',', ':'))
+        routes, requests = deepcopy(_web_routes(tuple(route_pairs), settings, day_count))
+        if requests is not None:
+            scope['_connection_requests'] = requests
+    else:
+        routes = _plan_routes(list(route_pairs), scope, day_count)
+    primary, hubs, connection_report, request_units = routes
     checks = (len(primary) + len(hubs)) * day_count
-    request_units = 0
-    for origin, destination in primary + hubs:
-        request_units += len(route_requests(origin, destination, scope))
-    request_units *= day_count
     workers = configured_workers(scope)
     global_interval = max(0.2, float(os.environ.get("AYCF_GLOBAL_REQUEST_INTERVAL", "1.0")))
     serial_seconds = request_units * max(0.2, float(seconds_per_request))

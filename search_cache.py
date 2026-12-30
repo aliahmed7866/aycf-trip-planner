@@ -11,6 +11,7 @@ class SearchCache:
         self.db, self.run_id = db, run_id
         self.missing = set()
         self._flights = {}
+        self._snapshot_lookup = None
         self._graph = self._scope = self._checked_routes = None
         self._adjacency = {}
         self._allowed = {}
@@ -37,7 +38,9 @@ class SearchCache:
             self._allowed.clear()
         if day not in self._adjacency:
             if self._checked_routes is None:
-                if hasattr(self.db, 'searchable_routes'):
+                if hasattr(self.db, 'search_snapshot'):
+                    self._checked_routes, self._snapshot_lookup = self.db.search_snapshot(self.run_id)
+                elif hasattr(self.db, 'searchable_routes'):
                     self._checked_routes = self.db.searchable_routes(self.run_id)
                 elif hasattr(self.db, 'checked_routes'):
                     self._checked_routes = self.db.checked_routes(self.run_id)
@@ -60,7 +63,10 @@ class SearchCache:
             return []
         key = (pdf_run_id or self.run_id, origin, destination, travel_day)
         if key not in self._flights:
-            self._flights[key] = self.db.get_flights(origin, destination, travel_day, key[0])
+            if self._snapshot_lookup is not None and key[0] == self.run_id:
+                self._flights[key] = self._snapshot_lookup(origin, destination, travel_day)
+            else:
+                self._flights[key] = self.db.get_flights(origin, destination, travel_day, key[0])
         result = self._flights[key]
         if result is None:
             self.missing.add((origin, destination, travel_day.isoformat()))

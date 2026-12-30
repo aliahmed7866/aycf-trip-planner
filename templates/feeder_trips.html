@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Manchester connections · AYCF{% endblock %}
-{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='manchester.css', v='20261229-lookup') }}">{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='manchester.css', v='20261230-responsive') }}">{% endblock %}
 {% block content %}
 {% from "_illustrations.html" import postcard %}
 {{ postcard('manchester', 'Manchester connections', 'MAN · One way · 1 adult') }}
@@ -189,7 +189,36 @@
   {% for search in free_feed.searches[:6] %}<p class="manchester-small">{{ search.day }} · {{ search.message }}{% if search.checked_at %}<br><span class="muted">{{ search.checked_at[:16]|replace('T',' ') }} UTC</span>{% endif %}</p>{% endfor %}</div></details>
   <details class="surface manchester-source" id="serpapi-source"><summary><strong>SerpApi · optional comparison</strong><span>{{ 'Connected' if connected else 'Optional free account' }}</span></summary><div><p>Google Flights results for individual airports or a group on the same date. Your existing saved key is reused.</p><p>{{ usage.usage_24h }}/{{ usage.limit_24h }} searches in 24 hours · {{ usage.usage_31d }}/{{ usage.limit_31d }} in 31 days. This app never buys credits or upgrades your plan.</p>{% if connected %}<form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="test_connection"><button class="btn btn-outline-light btn-sm">Test SerpApi connection</button></form>{% else %}<p class="manchester-small muted">SerpApi is not connected. Free Ryanair checks still work. To add broader searches, set AYCF_SERPAPI_KEY in your AYCF environment and restart.</p>{% endif %}<p class="manchester-small mt-3" role="status">{{ automation.message }}{% if automation.last_batch_at %}<br>Last batch {{ automation.last_batch_at[:16]|replace('T',' ') }} UTC.{% endif %}{% if automation.next_due and automation.enabled and connected %}<br>Next eligible {{ automation.next_due[:16]|replace('T',' ') }} UTC.{% endif %}</p><form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="{{ 'auto_pause' if automation.enabled else 'auto_resume' }}"><button class="btn btn-outline-light btn-sm">{{ 'Pause automatic checks' if automation.enabled else 'Resume automatic checks' }}</button></form><p class="manchester-small muted mt-2">SerpApi can check up to four departure dates per six-hour batch, with five airports per date. It uses up to six automatic searches per rolling day. Page filters do not change that schedule.</p></div></details>
 </div></section>
-<div id="fare-observations">{% if offers %}<details class="surface manchester-manual"><summary>{{ offers|length }} saved fare observations</summary><p class="muted mt-3">Expired observations stay here for reference. Only recent fares can form connections. The default budget is under £40.</p>{% for offer in offers %}<div class="manchester-observation"><div><strong>{{ offer.airline }} · MAN to {{ offer.destination }} · £{{ offer.price_gbp }}</strong><p>{{ offer.departure_local[:16]|replace('T',' ') }} Manchester time · {{ offer.source }}</p><small class="muted">Received {{ offer.observed_at[:16]|replace('T',' ') }} UTC</small></div><form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="delete"><input type="hidden" name="offer_id" value="{{ offer.id }}"><button class="btn btn-outline-light btn-sm">Remove</button></form></div>{% endfor %}</details>{% endif %}</div>
+<div id="fare-observations">
+{% if offers %}
+  <details class="surface manchester-manual"{% if 'observations' in request.args %} open{% endif %}>
+    <summary>{{ observation_count }} saved fare observation{{ '' if observation_count == 1 else 's' }}</summary>
+    <p class="muted mt-3">Newest observations first. Only recent fares can form connections. The default budget is under £40.</p>
+    {% for offer in offers %}
+    <div class="manchester-observation">
+      <div>
+        <strong>{{ offer.airline }} · MAN to {{ offer.destination }} · £{{ offer.price_gbp }}</strong>
+        <p>{{ offer.departure_local[:16]|replace('T',' ') }} Manchester time · {{ offer.source }}</p>
+        <small class="muted">Received {{ offer.observed_at[:16]|replace('T',' ') }} UTC</small>
+      </div>
+      <form method="post">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <input type="hidden" name="action" value="delete">
+        <input type="hidden" name="offer_id" value="{{ offer.id }}">
+        <button class="btn btn-outline-light btn-sm">Remove</button>
+      </form>
+    </div>
+    {% endfor %}
+    {% if observation_pages > 1 %}
+    <nav class="manchester-actions mt-3" aria-label="Saved fare pages">
+      {% if observation_page > 1 %}<a class="btn btn-outline-light btn-sm" href="{{ url_for('feeders.page', page=page_number, observations=observation_page-1, **values) }}#fare-observations">Newer fares</a>{% endif %}
+      <span>Page {{ observation_page }} of {{ observation_pages }}</span>
+      {% if observation_page < observation_pages %}<a class="btn btn-outline-light btn-sm" href="{{ url_for('feeders.page', page=page_number, observations=observation_page+1, **values) }}#fare-observations">Older fares</a>{% endif %}
+    </nav>
+    {% endif %}
+  </details>
+{% endif %}
+</div>
 <p class="manchester-small muted mt-4">{{ report.stale_flights }} old AYCF records and {{ report.omitted_times }} records without reliable airport/time details omitted. <a href="{{ url_for('short_trips.page') }}">Plan your way home</a>.</p>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='manchester.js', v='20261229-lookup') }}" defer></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='manchester.js', v='20261230-responsive') }}" defer></script>{% endblock %}

@@ -278,14 +278,19 @@ def current_fares(offers, now=None):
     age_limit = timedelta(hours=_hours_setting('AYCF_FEEDER_FARE_MAX_AGE_HOURS', 6))
     latest, agency = {}, {}
     for raw in offers:
+        if not isinstance(raw, dict):
+            continue
         try:
+            # The review list also contains older manual observations. Skip
+            # expired quotes before parsing clocks, prices and booking links.
+            age = current - _timestamp(raw.get('observed_at'))
+            if age > age_limit:
+                continue
             offer = normalize_offer(raw, now=current)
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, OverflowError):
             continue
         is_agency = offer['source'] == KIWI_SOURCE
-        age = current - _timestamp(offer['observed_at'])
-        if (_timestamp(offer['departure']) <= current or age > age_limit
-                or (is_agency and age >= KIWI_TTL)):
+        if _timestamp(offer['departure']) <= current or (is_agency and age >= KIWI_TTL):
             continue
         key = (offer['destination'], offer['airline'], ''.join(offer['flight_number'].split()),
                offer['departure'], offer['arrival'])
@@ -308,6 +313,15 @@ def match_feeders(opportunities, offers, max_price_gbp=40, min_transfer_minutes=
                   max_layover_minutes=1440, now=None):
     """Return priced outbound journeys; fees in different currencies stay separate."""
     current = _now(now)
+    return match_current_fares(opportunities, current_fares(offers, now=current), now=current,
+                               max_price_gbp=max_price_gbp, min_transfer_minutes=min_transfer_minutes,
+                               max_layover_minutes=max_layover_minutes)
+
+
+def match_current_fares(opportunities, fares, *, now, max_price_gbp, min_transfer_minutes,
+                        max_layover_minutes):
+    """Match one validated current_fares snapshot, shared with the fare board."""
+    current = _now(now)
     # An explicit unfiltered view may include higher prices for comparison.
     # Scheduled searches and the default view keep the strict £40 ceiling.
     ceiling = None if max_price_gbp is None else Decimal(str(max_price_gbp))
@@ -318,7 +332,7 @@ def match_feeders(opportunities, offers, max_price_gbp=40, min_transfer_minutes=
     max_layover_minutes = max(0, int(max_layover_minutes))
     wizz_age_limit = timedelta(hours=_hours_setting('AYCF_FEEDER_WIZZ_MAX_AGE_HOURS', 24))
     by_hub = defaultdict(list)
-    for offer in current_fares(offers, now=current):
+    for offer in fares:
         if ceiling is None or Decimal(offer['price_gbp']) < ceiling:
             by_hub[offer['destination']].append(offer)
     results, seen = [], set()

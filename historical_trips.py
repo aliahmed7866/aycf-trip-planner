@@ -124,54 +124,65 @@ def historical_trip_patterns(scope, origins, returns, *, destinations=(), min_st
                 # Same actual trip seen in multiple scans counts only once.
                 occurrence = (out['dep'].date().isoformat(), back['dep'].date().isoformat())
                 key = (out['origin'], out['destination'], back['destination'], out['code'], back['code'],
-                       out['dep'].weekday(), out['dep'].strftime('%H:%M'), out['arr'].strftime('%H:%M'),
+                       out['dep'].weekday(), out['dep'].hour, out['dep'].minute, out['arr'].hour, out['arr'].minute,
                        (out['arr'].date()-out['dep'].date()).days, (back['arr'].date()-back['dep'].date()).days,
-                       (back['dep'].date()-out['dep'].date()).days, back['dep'].strftime('%H:%M'), back['arr'].strftime('%H:%M'))
+                       (back['dep'].date()-out['dep'].date()).days,
+                       back['dep'].hour, back['dep'].minute, back['arr'].hour, back['arr'].minute)
                 entry = patterns.setdefault(key, {'out': out, 'back': back, 'occurrences': set(), 'snapshot_weeks': set()})
                 entry['occurrences'].add(occurrence)
                 entry['snapshot_weeks'].add(snapshot_weeks[snapshot_id])
-    for entry in patterns.values():
-        out, back = entry['out'], entry['back']
-        # Only show recurring patterns; one observed trip is weak evidence.
-        weeks = {datetime.fromisoformat(day).isocalendar()[:2] for day, _ in entry['occurrences']}
-        if len(weeks) < 2 or len(entry['snapshot_weeks']) < 2:
+    # Rank both possible departure dates before doing clock conversions. Keep
+    # insertion order for ties and take only the first valid date per pattern.
+    earliest = max(now, leave_after.astimezone(UTC)) if leave_after else now
+    day = earliest.astimezone(UK_ZONE).date()
+    projections = []
+    for order, entry in enumerate(patterns.values()):
+        weeks = {datetime.fromisoformat(d).isocalendar()[:2] for d, _ in entry['occurrences']}
+        score = min(len(weeks), len(entry['snapshot_weeks']))
+        if score < 2:
             continue
-        earliest = max(now, leave_after.astimezone(UTC)) if leave_after else now
-        day = earliest.astimezone(UK_ZONE).date()
+        out = entry['out']
         offset = (out['dep'].weekday() - day.weekday()) % 7
         for extra in (offset, offset + 7):
-            projected = day + timedelta(days=extra)
-            try:
-                shift = projected - out['dep'].date()
-                departure, outbound_arrival, return_departure, uk_arrival = (
-                    local_datetime(f"{stamp.date() + shift}T{stamp:%H:%M}", stamp.tzinfo)
-                    for stamp in (out['dep'], out['arr'], back['dep'], back['arr'])
-                )
-                if departure.astimezone(UTC) < earliest:
-                    continue
-                if return_by and uk_arrival.astimezone(UTC) > return_by.astimezone(UTC):
-                    continue
-                out_utc, arrived_utc, return_utc, home_utc = (
-                    stamp.astimezone(UTC) for stamp in (departure, outbound_arrival, return_departure, uk_arrival)
-                )
-                stay = return_utc - arrived_utc
-                if stay <= timedelta(hours=24) or not timedelta(hours=min_stay_hours) <= stay <= timedelta(days=7):
-                    continue
-                durations = (arrived_utc - out_utc, home_utc - return_utc)
-                max_duration = timedelta(minutes=min(max_journey_minutes or 1080, 1080))
-                if any(not timedelta(0) < duration <= max_duration for duration in durations):
-                    continue
-                if _daytime_minutes(outbound_arrival, return_departure) < min_daytime_hours * 60:
-                    continue
-            except ValueError:
+            projections.append((-score, day + timedelta(days=extra), out['destination'], order, entry))
+
+    selected = set()
+    for negative_weeks, projected, _, order, entry in sorted(projections):
+        if order in selected:
+            continue
+        out, back = entry['out'], entry['back']
+        try:
+            shift = projected - out['dep'].date()
+            departure, outbound_arrival, return_departure, uk_arrival = (
+                local_datetime(f"{stamp.date() + shift}T{stamp:%H:%M}", stamp.tzinfo)
+                for stamp in (out['dep'], out['arr'], back['dep'], back['arr'])
+            )
+            if departure.astimezone(UTC) < earliest:
                 continue
-            report['patterns'].append({'origin': out['origin'], 'destination': out['destination'], 'return_airport': back['destination'],
-                'outbound_code': out['code'], 'return_code': back['code'], 'outbound_day': departure.strftime('%a %d %b'),
-                'outbound_time': out['dep'].strftime('%H:%M'), 'outbound_arrival': outbound_arrival.strftime('%a %d %b %H:%M'),
-                'return_day': return_departure.strftime('%a %d %b'), 'return_time': back['dep'].strftime('%H:%M'),
-                'return_arrival': uk_arrival.strftime('%a %d %b %H:%M'), 'weeks': min(len(weeks), len(entry['snapshot_weeks'])),
-                'last_observed': max(d for d, _ in entry['occurrences']), 'sort_date': projected.isoformat()})
+            if return_by and uk_arrival.astimezone(UTC) > return_by.astimezone(UTC):
+                continue
+            out_utc, arrived_utc, return_utc, home_utc = (
+                stamp.astimezone(UTC) for stamp in (departure, outbound_arrival, return_departure, uk_arrival)
+            )
+            stay = return_utc - arrived_utc
+            if stay <= timedelta(hours=24) or not timedelta(hours=min_stay_hours) <= stay <= timedelta(days=7):
+                continue
+            durations = (arrived_utc - out_utc, home_utc - return_utc)
+            max_duration = timedelta(minutes=min(max_journey_minutes or 1080, 1080))
+            if any(not timedelta(0) < duration <= max_duration for duration in durations):
+                continue
+            if _daytime_minutes(outbound_arrival, return_departure) < min_daytime_hours * 60:
+                continue
+        except ValueError:
+            continue
+        report['patterns'].append({'origin': out['origin'], 'destination': out['destination'], 'return_airport': back['destination'],
+            'outbound_code': out['code'], 'return_code': back['code'], 'outbound_day': departure.strftime('%a %d %b'),
+            'outbound_time': out['dep'].strftime('%H:%M'), 'outbound_arrival': outbound_arrival.strftime('%a %d %b %H:%M'),
+            'return_day': return_departure.strftime('%a %d %b'), 'return_time': back['dep'].strftime('%H:%M'),
+            'return_arrival': uk_arrival.strftime('%a %d %b %H:%M'), 'weeks': -negative_weeks,
+            'last_observed': max(d for d, _ in entry['occurrences']), 'sort_date': projected.isoformat()})
+        selected.add(order)
+        if len(report['patterns']) == limit:
             break
-    report['patterns'].sort(key=lambda p: (-p['weeks'], p['sort_date'], p['destination']))
     report['patterns'] = report['patterns'][:limit]
     return report

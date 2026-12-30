@@ -335,3 +335,16 @@ def test_store_enforces_longer_automatic_cache_even_without_controller(tmp_path,
     assert store.usage(now=NOW)['automatic_24h'] == 0
     assert not store.refresh('WAW', DAY, 'key', now=NOW + timedelta(hours=hours), fetcher=fetch, automatic=True)['cached']
     assert fetch.call_count == 2
+
+
+def test_current_offer_query_keeps_previous_manual_fares_only_for_review(tmp_path):
+    store = FeederStore(tmp_path / 'fares.sqlite3')
+    past = store.save_offer(quote(departure='2026-01-15T09:00Z', arrival='2026-01-15T12:00Z'))
+    current = store.save_offer(quote())
+    with store._connection() as db:
+        store._put_offer(db, past, 'past')
+        provider = store._put_offer(db, current, 'current')
+    recent = sorted([current, provider], key=lambda item: item['id'])
+    assert store.list_offers(from_day=DAY) == [past, *recent]
+    assert store.list_offers(from_day=DAY, include_past_manual=False) == recent
+    assert len(store.list_offers()) == 4

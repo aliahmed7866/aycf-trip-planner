@@ -243,7 +243,7 @@ class GooglePageChecks:
         row = db.execute('SELECT enabled AND google_enabled FROM free_fare_settings WHERE id=1').fetchone()
         return bool(row and row[0])
 
-    def _due_groups(self, report, ranked, days, current):
+    def _due_groups(self, report, ranked, days, current, *, covered=None):
         with self.store._connection() as db:
             if not self._automatic_enabled(db):
                 return []
@@ -251,11 +251,15 @@ class GooglePageChecks:
         slots = min(self.LIMIT - status['usage'], self.AUTOMATIC_LIMIT - status['automatic'])
         if not days or status['pause'] or slots <= 0:
             return []
-        saved = self.store.list_offers(from_day=current.astimezone(UK_ZONE).date().isoformat())
-        matches = match_feeders(report, saved, now=current,
-                                min_transfer_minutes=report.get('min_transfer_minutes', 180),
-                                max_layover_minutes=report.get('max_layover_minutes', 1440))
-        covered = {(m['hub'], _departure_date(m['feeder'])) for m in matches}
+        # The status page already matched its entire saved snapshot. A live
+        # check always recomputes coverage independently before reservation.
+        if covered is None:
+            saved = self.store.list_offers(from_day=current.astimezone(UK_ZONE).date().isoformat(),
+                                           include_past_manual=False)
+            matches = match_feeders(report, saved, now=current,
+                                    min_transfer_minutes=report.get('min_transfer_minutes', 180),
+                                    max_layover_minutes=report.get('max_layover_minutes', 1440))
+            covered = {(m['hub'], _departure_date(m['feeder'])) for m in matches}
         groups = {}
         for target in ranked:
             pair = hub, day = target['hub'], target['date']
@@ -265,16 +269,16 @@ class GooglePageChecks:
         ordered = sorted(groups, key=lambda d: min(groups[d].values()))
         return [(day, sorted(groups[day], key=groups[day].get)[:5]) for day in ordered[:slots]]
 
-    def due_days(self, report, ranked, days, *, now=None):
+    def due_days(self, report, ranked, days, *, now=None, covered=None):
         """List eligible automatic checks in priority order without reserving them."""
         current = now or datetime.now(timezone.utc)
-        return [day for day, _ in self._due_groups(report, ranked, days, current)]
+        return [day for day, _ in self._due_groups(report, ranked, days, current, covered=covered)]
 
-    def fill_gaps(self, report, ranked, days, *, now=None, fetcher=None, cancelled=None):
+    def fill_gaps(self, report, ranked, days, *, now=None, fetcher=None, cancelled=None, limit=None):
         """Try one page per missing day, rotating airports before repeating a group."""
         current = now or datetime.now(timezone.utc)
         results = []
-        for day, hubs in self._due_groups(report, ranked, days, current):
+        for day, hubs in self._due_groups(report, ranked, days, current)[:limit]:
             if cancelled and cancelled():
                 break
             result = self._check(hubs, day, now=now, fetcher=fetcher, automatic=True)

@@ -12,6 +12,12 @@ from short_trips import airport_zone, UK_ZONE, leg_evidence
 
 def fare_board(days, targets, offers, matches, plan, now=None, *, all_prices=False, higher=()):
     """Keep every distinct departure, with a connecting flight first at each hub."""
+    return current_fare_board(days, targets, current_fares(offers, now=now), matches, plan,
+                              all_prices=all_prices, higher=higher)
+
+
+def current_fare_board(days, targets, fares, matches, plan, *, all_prices=False, higher=()):
+    """Build the board from the same validated fares as the priced connections."""
     labels = fare_airports()
     def flight(item):
         return (item['destination'], item['airline'], ''.join(item['flight_number'].split()),
@@ -23,7 +29,7 @@ def fare_board(days, targets, offers, matches, plan, now=None, *, all_prices=Fal
     for row in matches:
         departures[row['feeder']['departure_local'][:10]] += 1
     by_day = defaultdict(list)
-    for item in current_fares(offers, now=now):
+    for item in fares:
         local = datetime.fromisoformat(item['departure']).astimezone(UK_ZONE)
         day, hub = local.date().isoformat(), item['destination']
         if day not in days:

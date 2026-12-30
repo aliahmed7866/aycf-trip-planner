@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 import sqlite3
 
 import pytest
@@ -169,3 +170,43 @@ def test_group_hubs_non_target_countries_and_malformed_paths_not_queried(tmp_pat
     items = [opportunity('Warsaw'), opportunity(country='Hungary'),
              opportunity(departure='invalid'), {'hub': 'BUD'}]
     assert rank(items, tmp_path / 'missing') == []
+
+
+def test_repeated_reads_follow_new_snapshots_in_uncheckpointed_wal(tmp_path, monkeypatch):
+    from contextlib import closing
+    from unittest.mock import Mock
+    path = tmp_path / 'history.sqlite3'
+    with closing(_connect(str(path))) as writer:
+        writer.execute('PRAGMA wal_autocheckpoint=0')
+        history(path, days=(-1, -2))
+        reader = Mock(wraps=sqlite3.connect)
+        monkeypatch.setattr(sqlite3, 'connect', reader)
+        before = rank([opportunity()], path)
+        assert before[0]['checked_days'] == 2 and not before[0]['stable']
+        assert rank([opportunity()], path) == before
+        assert reader.call_count == 1
+        history(path, days=(-3,))
+        assert Path(str(path) + '-wal').stat().st_size > 0
+        after = rank([opportunity()], path)[0]
+        assert after['checked_days'] == 3 and after['stable']
+        # An airport selected later needs its own exact history.
+        history(path, origin='Warsaw Chopin', days=(-1,))
+        assert rank([opportunity()], path)[0]['checked_days'] == 3
+        assert rank([opportunity('WAW')], path)[0]['checked_days'] == 1
+
+
+def test_reused_archive_rechecks_future_cutoff_and_utc_day(tmp_path):
+    path = tmp_path / 'history.sqlite3'
+    history(path, days=(-59, 0))
+    report = {'opportunities': [opportunity()]}
+    def checked(now):
+        return rank_feeder_targets(report, history_path=path, now=now)[0]['checked_days']
+    assert checked(NOW - timedelta(minutes=6)) == 1
+    assert checked(NOW - timedelta(minutes=5)) == 2
+    assert checked(NOW + timedelta(days=1)) == 1
+
+
+def test_no_eligible_path_skips_archived_history(monkeypatch, tmp_path):
+    monkeypatch.setattr('feeder_ranking._history_evidence', lambda *a: pytest.fail('Unexpected archive read'))
+    assert rank([], tmp_path / 'empty') == []
+    assert rank([opportunity(departure='2026-09-16T09:00Z')], tmp_path / 'expired') == []

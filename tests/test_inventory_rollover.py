@@ -120,3 +120,14 @@ def test_repeat_page_preparation_does_not_wait_for_scanner_writer(tmp_path, monk
         run = prepare_inventory(db, 'current', 'today', pd.DataFrame(), [route], scope, 'scope')
         assert run['run_id'] == 'current'
         assert db.get_flights(*route, day, 'current') == ([flight] if existing == 'copied' else None)
+
+
+def test_reading_partial_scan_resolves_only_routes_with_prior_records(tmp_path, monkeypatch):
+    import scan_inventory
+    db = ScanCacheDB(str(tmp_path / 'cache.sqlite'))
+    day = date.today().isoformat()
+    db.upsert_pdf_run('new', day, day, day, 100)
+    routes = [('London Luton', f'Station {i}') for i in range(100)]
+    monkeypatch.setattr(scan_inventory, 'route_requests',
+                        lambda *_: pytest.fail('No previous flights to resolve'))
+    preserve_inventory(db, 'new', routes, {})

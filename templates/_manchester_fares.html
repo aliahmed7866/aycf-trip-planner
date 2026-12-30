@@ -15,7 +15,7 @@
       <h3>{{ day.label }} <span>{% if via %}{{ day.rows|length }} fare{{ '' if day.rows|length == 1 else 's' }}{% else %}Ryanair · {{ day.state|lower }}{% endif %}</span></h3>
       {% if day.wanted and not via %}<p>{{ day.priced }} of {{ day.wanted }} transfer airports priced</p>{% endif %}
       {% for row in day.rows %}
-      <div class="fare-line" data-flight="{{ row.hub }} {{ row.name }} {{ row.airline }} {{ row.number }}">
+      <div class="fare-line" data-hub="{{ row.hub }}" data-flight="{{ row.hub }} {{ row.name }} {{ row.airline }} {{ row.number }}">
         <div>{% if via %}<strong>{{ row.airline }}</strong> {{ row.number }}
           <small>{{ row.dep }} MAN → {{ row.arr }}{{ ' +1' if row.next_day }} {{ row.hub }}</small>
           {% else %}<strong>{{ row.hub }}</strong> {{ row.name }}

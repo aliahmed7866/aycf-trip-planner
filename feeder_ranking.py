@@ -7,6 +7,7 @@ establish a physical airport's availability rate.
 from collections import defaultdict
 from contextlib import closing
 from datetime import date, datetime, time, timedelta
+from functools import lru_cache
 from pathlib import Path
 import sqlite3
 
@@ -15,61 +16,81 @@ from route_history import history_db_path
 from short_trips import UK_ZONE
 
 
-def _history_evidence(path, now):
-    """Read at most 60 days without creating or modifying a history database."""
-    start = now.date() - timedelta(days=59)
-    evidence = defaultdict(lambda: {'checked': set(), 'seen': set()})
+def _history_evidence(path, now, pairs):
+    """Reuse historical counts only while the archive and UTC day are unchanged."""
     try:
         target = Path(path or history_db_path()).expanduser().resolve()
-        if not target.is_file():
-            return {}
-        with closing(sqlite3.connect(target.as_uri() + '?mode=ro', uri=True, timeout=.25)) as conn:
-            conn.row_factory = sqlite3.Row
-            # Snapshot dates bound the work. fetched_at below prevents cache reuse
-            # on a newer snapshot from becoming a new observation.
-            params = ((start - timedelta(days=1)).isoformat(),
-                      (now.date() + timedelta(days=1)).isoformat())
-            checks = conn.execute('''
-                SELECT r.origin, r.destination, r.flight_count, r.fetched_at, s.scanned_at
-                  FROM route_appearances r JOIN snapshots s USING(snapshot_id)
-                 WHERE substr(s.scanned_at,1,10) BETWEEN ? AND ?
-            ''', params)
-            for index, row in enumerate(checks):
-                if index >= 250000:
-                    return {}  # A truncated denominator must never inflate a rate.
-                pair = (_physical_code(row['origin']), _physical_code(row['destination']))
-                day = _observation_day(row['fetched_at'], row['scanned_at'], now, start)
-                if all(pair) and day:
-                    evidence[pair]['checked'].add(day)
-                    if int(row['flight_count'] or 0) > 0:
-                        evidence[pair]['seen'].add(day)
-            flights = conn.execute('''
-                SELECT f.origin, f.destination, f.physical_origin, f.physical_destination,
-                       f.fetched_at, s.scanned_at
-                  FROM flight_appearances f JOIN snapshots s USING(snapshot_id)
-                 WHERE substr(s.scanned_at,1,10) BETWEEN ? AND ?
-            ''', params)
-            for index, row in enumerate(flights):
-                if index >= 250000:
-                    return {}
-                pair = (_physical_code(row['physical_origin'] or row['origin']),
-                        _physical_code(row['physical_destination'] or row['destination']))
-                day = _observation_day(row['fetched_at'], row['scanned_at'], now, start)
-                if all(pair) and day:
-                    evidence[pair]['seen'].add(day)
+        stat = target.stat()
+        version = (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
+        # A scanner may have committed a new snapshot without checkpointing it.
+        try:
+            wal = Path(str(target) + '-wal').stat()
+            if wal.st_size:
+                version += (wal.st_ino, wal.st_size, wal.st_mtime_ns)
+        except FileNotFoundError:
+            pass
+        return _read_history(target, now.date(), version, pairs)
     except (OSError, sqlite3.Error, ValueError, TypeError):
+        # Transient locks and failed reads must not poison the next request.
         return {}
+
+
+@lru_cache(maxsize=2)
+def _read_history(target, today, version, pairs):
+    """Keep the first observation of each kind per physical route and UTC day."""
+    start = today - timedelta(days=59)
+    evidence = defaultdict(lambda: {'checked': {}, 'seen': {}})
+    code = lru_cache(maxsize=4096)(_physical_code)
+
+    @lru_cache(maxsize=4096)
+    def relevant(origin, destination):
+        return (code(origin), code(destination)) in pairs
+
+    def record(pair, timestamp, checked, positive):
+        try:
+            observed = _timestamp(timestamp)
+        except (ValueError, TypeError, OverflowError):
+            return
+        day = observed.date()
+        if day < start:
+            return
+        bucket = evidence[pair]
+        if checked:
+            bucket['checked'][day] = min(observed, bucket['checked'].get(day, observed))
+        if positive:
+            bucket['seen'][day] = min(observed, bucket['seen'].get(day, observed))
+
+    with closing(sqlite3.connect(target.as_uri() + '?mode=ro', uri=True, timeout=.25)) as conn:
+        # Select the small set of recent snapshots first. The primary keys of
+        # both appearance tables start with snapshot_id. Use one read transaction
+        # so a concurrent archive write cannot skew the rate.
+        conn.create_function('relevant', 2, relevant)
+        conn.execute('BEGIN')
+        params = ((start - timedelta(days=1)).isoformat(),
+                  (today + timedelta(days=1)).isoformat())
+        checks = conn.execute('''
+            SELECT r.origin, r.destination, r.flight_count, r.fetched_at, s.scanned_at
+              FROM snapshots s CROSS JOIN route_appearances r USING(snapshot_id)
+             WHERE substr(s.scanned_at,1,10) BETWEEN ? AND ?
+               AND relevant(r.origin, r.destination)
+        ''', params)
+        for index, (origin, destination, count, fetched, scanned) in enumerate(checks):
+            if index >= 250000:
+                return {}  # A truncated denominator must never inflate a rate.
+            record((code(origin), code(destination)), fetched or scanned, True, int(count or 0) > 0)
+        flights = conn.execute('''
+            SELECT COALESCE(NULLIF(f.physical_origin, ''), f.origin) AS physical_from,
+                   COALESCE(NULLIF(f.physical_destination, ''), f.destination) AS physical_to,
+                   f.fetched_at, s.scanned_at
+              FROM snapshots s CROSS JOIN flight_appearances f USING(snapshot_id)
+             WHERE substr(s.scanned_at,1,10) BETWEEN ? AND ?
+               AND relevant(physical_from, physical_to)
+        ''', params)
+        for index, (origin, destination, fetched, scanned) in enumerate(flights):
+            if index >= 250000:
+                return {}
+            record((code(origin), code(destination)), fetched or scanned, False, True)
     return dict(evidence)
-
-
-def _observation_day(fetched, scanned, now, start):
-    try:
-        observed = _timestamp(fetched or scanned)
-    except (ValueError, TypeError, OverflowError):
-        return None
-    if observed > now + timedelta(minutes=5) or observed.date() < start:
-        return None
-    return observed.date()
 
 
 def _path_history(legs, evidence, now):
@@ -78,7 +99,11 @@ def _path_history(legs, evidence, now):
     recent = now.date() - timedelta(days=29)
     for leg in legs:
         raw = evidence.get((leg['origin'], leg['destination']), {})
-        checked, seen = raw.get('checked', set()), raw.get('seen', set())
+        # A future timestamp becomes eligible as time advances, even when
+        # the archive file itself has not changed.
+        cutoff = now + timedelta(minutes=5)
+        checked = {day for day, first in raw.get('checked', {}).items() if first <= cutoff}
+        seen = {day for day, first in raw.get('seen', {}).items() if first <= cutoff}
         recent_checked = {day for day in checked if day >= recent}
         window = 30 if len(recent_checked) >= 3 else 60
         if window == 30:
@@ -146,8 +171,8 @@ def rank_feeder_targets(report, history_path=None, now=None):
     a timetable, or a probability of making a self-transfer.
     """
     now = _now(now)
-    evidence = _history_evidence(history_path, now)
-    grouped = defaultdict(dict)
+    eligible = []
+    pairs = set()
     for opportunity in report.get('opportunities', []):
         try:
             hub = _physical_code(opportunity.get('hub'))
@@ -160,13 +185,23 @@ def rank_feeder_targets(report, history_path=None, now=None):
                            or _physical_code(leg['destination']) != leg['destination']
                            for leg in legs)):
                 continue
-            history = _path_history(legs, evidence, now)
+            days = _eligible_dates(opportunity, report, now)
+            if not days:
+                continue
             signature = tuple((leg['origin'], leg['destination'], leg['departure'],
                                leg.get('flight_number', '')) for leg in legs)
-            for day in _eligible_dates(opportunity, report, now):
-                grouped[(hub, day)][signature] = (opportunity, history)
+            pairs.update((leg['origin'], leg['destination']) for leg in legs)
+            eligible.append((hub, days, signature, opportunity))
         except (ValueError, TypeError, KeyError, OverflowError):
             continue
+    if not eligible:
+        return []
+    evidence = _history_evidence(history_path, now, frozenset(pairs))
+    grouped = defaultdict(dict)
+    for hub, days, signature, opportunity in eligible:
+        history = _path_history(opportunity['legs'], evidence, now)
+        for day in days:
+            grouped[(hub, day)][signature] = (opportunity, history)
     targets = []
     for (hub, day), unique in grouped.items():
         items = list(unique.values())

@@ -185,7 +185,11 @@
 .lookup-form input, .lookup-form select, .lookup-form button { min-width:0; width:100%; min-height:44px; font-size:1rem; }
 .lookup-form [role=status] { grid-column:1 / -1; margin:0; }
 #cash-lookup .fare-caption { margin:.55rem 0 0; }
-#lookup-results { scroll-margin-top:5.5rem; padding-top:.55rem; }
+#lookup-progress { margin-top:.75rem; padding:.6rem .8rem; border-radius:.7rem; background:var(--tint); }
+#lookup-progress [role=status] { margin:0; color:var(--accent); font-weight:650; }
+#lookup-progress .fare-line { padding-top:.35rem; }
+#lookup-progress, #lookup-results { scroll-margin-top:5.5rem; }
+#lookup-results { padding-top:.55rem; }
 #lookup-results .manchester-heading { gap:.5rem; flex-wrap:wrap; margin:0; }
 #lookup-results a, .fare-other a { font-size:.87rem; font-weight:650; }
 .lookup-links { display:flex; gap:.55rem 1rem; flex-wrap:wrap; }

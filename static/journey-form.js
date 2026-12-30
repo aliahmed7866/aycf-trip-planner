@@ -14,11 +14,12 @@
   const cities = new Map(Array.from(input.list.options, opt => [opt.value.toLowerCase(), opt.value]));
   const selected = new Set();
   const typedCity = () => cities.get(input.value.trim().toLowerCase());
+  let hasDestination = false;
 
   function sync() {
     const origins = originChoices.filter(choice => choice.checked).map(choice => choice.value);
     const from = origins.length > 0;
-    const hasDestination = selected.size > 0 || Boolean(typedCity());
+    hasDestination = selected.size > 0 || Boolean(typedCity());
     legacy.value = selected.values().next().value || '';
     returnTrip.disabled = !from || !hasDestination;
     if (returnTrip.disabled) returnTrip.checked = false;
@@ -40,13 +41,7 @@
       : (from ? 'Explore anywhere, or add a destination.' : 'Choose a starting airport to explore anywhere.');
   }
 
-  function addTyped() {
-    const name = typedCity();
-    if (!name) {
-      input.setCustomValidity('Choose a destination from the list.');
-      input.reportValidity();
-      return false;
-    }
+  function addCity(name) {
     if (!selected.has(name)) {
       selected.add(name);
       const chip = document.createElement('button');
@@ -67,13 +62,27 @@
       });
       chips.append(chip, value);
     }
+  }
+
+  function addTyped() {
+    const name = typedCity();
+    if (!name) {
+      input.setCustomValidity('Choose a destination from the list.');
+      input.reportValidity();
+      return false;
+    }
+    addCity(name);
     input.value = '';
     input.setCustomValidity('');
     sync();
     return true;
   }
 
-  input.addEventListener('input', () => { input.setCustomValidity(''); sync(); });
+  input.addEventListener('input', () => {
+    input.setCustomValidity('');
+    // Only an exact city match changes the options while typing.
+    if (!selected.size && hasDestination !== Boolean(typedCity())) sync();
+  });
   form.querySelector('#add-destination').addEventListener('click', () => {
     if (addTyped()) input.focus();
   });
@@ -92,14 +101,24 @@
   });
   const originFilter = form.querySelector('#origin-filter');
   const fold = text => text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ł/g, 'l');
-  const airportText = originChoices.map(choice => fold([choice.value, choice.dataset.code, choice.dataset.country].join(' ')));
+  const options = form.querySelector('.origin-options');
+  const empty = form.querySelector('#origin-filter-empty');
+  const airports = originChoices.map(choice => ({
+    label: choice.closest('label'),
+    text: fold([choice.value, choice.dataset.code, choice.dataset.country].join(' ')),
+  }));
+  let matches = originChoices;
   function filterOrigins(query) {
     const words = fold(query.trim()).split(/\s+/);
-    originChoices.forEach((choice, i) => {
-      choice.closest('label').hidden = !words.every(word => airportText[i].includes(word));
+    // Reset scroll before changing row visibility to avoid forcing layout of the new list.
+    options.scrollTop = 0;
+    matches = originChoices.filter((choice, i) => {
+      const {label, text} = airports[i];
+      const hidden = !words.every(word => text.includes(word));
+      if (label.hidden !== hidden) label.hidden = hidden;
+      return !hidden;
     });
-    form.querySelector('.origin-options').scrollTop = 0;
-    form.querySelector('#origin-filter-empty').hidden = originChoices.some(choice => !choice.closest('label').hidden);
+    if (empty.hidden !== Boolean(matches.length)) empty.hidden = Boolean(matches.length);
   }
   function resetFilter() {
     if (!originFilter) return;
@@ -111,7 +130,6 @@
     originFilter.addEventListener('keydown', event => {
       if (event.key !== 'Enter' || event.isComposing) return;
       event.preventDefault();
-      const matches = originChoices.filter(choice => !choice.closest('label').hidden);
       if (matches.length === 1 && !matches[0].checked) matches[0].click();
     });
   }
@@ -195,13 +213,14 @@
       originChoices.forEach(choice => { choice.checked = profile.origins.includes(choice.value); });
       resetFilter();
       selected.clear(); chips.replaceChildren(); input.value = ''; input.setCustomValidity('');
-      for (const destination of profile.destinations) { input.value = destination; addTyped(); }
+      for (const destination of profile.destinations) addCity(cities.get(destination.toLowerCase()));
       startDate.value = dateValue(dayValue(startDate.min) + profile.offset * day);
       returnDate.value = dateValue(dayValue(startDate.value) + profile.returnGap * day);
       form.querySelector('#search-days').value = profile.days;
       form.querySelector('#max-stops').value = profile.stops;
       form.querySelector('#min-transfer').value = profile.transfer;
-      sync(); returnTrip.checked = profile.returnTrip; sync();
+      returnTrip.checked = profile.returnTrip;
+      sync();
       status.textContent = 'Search restored. Review the dates and airports, then choose Find routes.';
       form.scrollIntoView({block:'start'});
       startDate.focus({preventScroll:true});
