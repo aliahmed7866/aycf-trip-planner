@@ -151,6 +151,8 @@ def test_connections_with_same_airport_and_approved_hubs(db):
     result = search(db, destinations=['Rome'], max_stops=1, scope={'connection_hubs': ['Budapest']})
     assert result['trips'][0]['stops'] == 1
     assert result['trips'][0]['stay_hours'] == 49
+    assert not search(db, country='Italy', max_stops=1, scope={'connection_hubs': ['Budapest']},
+                      avoid_via='Budapest')['total']
     assert search(db, destinations=['Rome'], max_stops=1, scope={'connection_hubs': ['Budapest']}, max_layover_minutes=150)['total'] == 0
     assert search(db, destinations=['Rome'], max_stops=1, scope={'connection_hubs': ['Budapest']}, max_journey_minutes=300)['total'] == 0
 
@@ -538,6 +540,8 @@ def test_day_trip_and_local_time_bands_keep_longer_default(db):
     trip, = search(db, nights=0, depart_band='6', arrive_band='18')['trips']
     assert (trip['stay_hours'], trip['daytime_hours'], trip['nights']) == (12, 8.5, 0)
     assert not search(db, nights=1)['total']
+    assert search(db, nights=0, country='Hungary')['total'] == 1
+    assert not search(db, nights=0, country='Italy')['total']
     assert not search(db, nights=0, overnight_mode='only')['total']
     assert not search(db, nights=0, arrive_band='12')['total']
     assert not search(db, nights=0, min_daytime_hours=10)['total']
@@ -574,9 +578,10 @@ def test_different_foreign_airport_requires_distance_and_ground_time(db):
     home(db, destination='Warsaw Chopin')
     assert not search(db, nearby_km=50)['total']
     assert not search(db, change_minutes=120)['total']
-    trip, = search(db, nearby_km=50, change_minutes=120)['trips']
+    trip, = search(db, nearby_km=50, change_minutes=120, change_cost='17.80')['trips']
     assert trip['change_km'] < 50 and trip['change_minutes'] == 120
-    assert 'Warsaw Chopin' in snapshot_for_result(trip, 'roundtrip')['change_note']
+    note = snapshot_for_result(trip, 'roundtrip')['change_note']
+    assert 'Warsaw Chopin' in note and '£17.80' in note
     assert not search(db, nearby_km=50, change_minutes=240)['total']
 
 

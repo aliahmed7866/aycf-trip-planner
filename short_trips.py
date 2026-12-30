@@ -399,15 +399,19 @@ def released_short_trips(db, run_id, scope, origins, returns, *, leave_after=Non
     # Keep one best pair per physical airport before the display cap. Even a
     # very frequent route uses just one slot on the discovery screen.
     best, counts = {}, defaultdict(int)
-    def ranked():
+
+    def record(trip):
+        key = endpoint_key(trip['destination'])
+        counts[key] += 1
+        if key not in best or trip['_rank'] < best[key]['_rank']:
+            best[key] = trip
+        return trip
+
+    if grouped:
         for trip in candidates():
-            key = endpoint_key(trip['destination'])
-            counts[key] += 1
-            if key not in best or trip['_rank'] < best[key]['_rank']:
-                best[key] = trip
-            yield trip
-    # Consume the generator once. Only the expanded view needs a second heap.
-    ranked_rows = nsmallest(max(1, limit) if not grouped else 1, ranked(), key=lambda r: r['_rank'])
+            record(trip)
+    else:
+        ranked_rows = nsmallest(max(1, limit), map(record, candidates()), key=lambda r: r['_rank'])
     leaders = sorted(best.values(), key=lambda r: r['_rank'])
     if grouped:
         ranked_rows = leaders[:max(1, limit)]

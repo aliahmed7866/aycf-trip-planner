@@ -8,7 +8,7 @@ from flask import abort, make_response, render_template, request
 
 from airport_catalog import airport_code, country_for
 from feeder_catalog import AIRLINES, fare_zone
-from feeder_trips import MANCHESTER_DAYS, normalize_offer
+from feeder_trips import MANCHESTER_DAYS, _hours_setting, normalize_offer
 from flight_eligibility import now_utc
 from scan_scope import endpoint_excluded
 from short_trips import UK_ZONE, _daytime_minutes, cached_legs, leg_evidence, local_datetime
@@ -122,6 +122,10 @@ def register_home(bp, current_scope_run, db, csrf_ok, kiwi):
         values = request.form
         action = values.get('action')
         error, note, options = '', '', []
+        # Editing a deadline must not refresh the age of a manual observation.
+        observed = now.isoformat() if action == 'manual' else values.get('manual_checked', '')
+        if action == 'clear':
+            observed = ''
         ctx = current_scope_run()
         uk_airports = sorted({airport_code(name) for name in ctx.get('origins', []) + ctx.get('destinations', [])
                               if country_for(name) == 'United Kingdom' and airport_code(name)
@@ -148,16 +152,22 @@ def register_home(bp, current_scope_run, db, csrf_ok, kiwi):
                 note = kiwi.check(hub, [day], inbound=True)
                 now = now_utc()
             offers = kiwi.home_fares(hub, day, now=now) if day in days else []
-            if action == 'manual':
-                offers.insert(0, normalize_offer(dict(origin=hub, destination='MAN', airline=values.get('airline'),
+            if observed:
+                manual = normalize_offer(dict(origin=hub, destination='MAN', airline=values.get('airline'),
                     flight_number=values.get('number'), departure=values.get('dep'), arrival=values.get('arr'),
-                    price_gbp=values.get('fare'), observed_at=now.isoformat()), now=now, inbound=True))
+                    price_gbp=values.get('fare'), observed_at=observed), now=now, inbound=True)
+                age = now - datetime.fromisoformat(manual['observed_at'])
+                if age <= timedelta(hours=_hours_setting('AYCF_FEEDER_FARE_MAX_AGE_HOURS', 6)):
+                    offers.insert(0, manual)
+                else:
+                    observed = ''
+                    note += ' Your manual fare has expired. Recheck it before comparing.'
             options = home_options(outbound, db, ctx, offers, now, deadline=deadline, ground=ground, extras=extras,
                                    minimum=float(minimum), cap=cap, home_airport=values.get('home_airport', ''))
         except (ValueError, OverflowError) as exc:
             error = str(exc) if isinstance(exc, ValueError) else 'Check your dates and times.'
         response = make_response(render_template('manchester_home.html', outbound=outbound, hub=hub, days=days,
-            day=day, airlines=AIRLINES, options=options, values=values, note=note, error=error,
+            day=day, manual_checked=observed, airlines=AIRLINES, options=options, values=values, note=note, error=error,
             has_scan=bool(ctx.get('run_id')), uk_airports=uk_airports, sites=AIRLINE_SITES))
         response.headers['Cache-Control'] = 'no-store'
         return response

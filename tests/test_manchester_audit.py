@@ -358,10 +358,21 @@ def test_manchester_home_page_prices_both_directions_and_exports(planner):
     saved = unescape(re.findall(r'name="snapshot" value="([^"]+)"', page)[-1])
     assert client.post('/saved-trips', data=dict(snapshot=saved), headers={'Accept':'application/json'}).status_code == 200
     trip, = list_trips()
+    from trip_alerts import _fares_ok
+    now = datetime.now(timezone.utc)
+    assert _fares_ok(trip, store, now)
+    assert not _fares_ok(trip, store, now + timedelta(hours=7))
+    fare('FR101', 28)
+    assert not _fares_ok(trip, store, datetime.now(timezone.utc))
     assert trip['total_gbp'] == '61.00' and trip['return_gbp'] == '34.00' and trip['has_return']
     assert 'FR245' in itinerary_text(trip) and 'No return included' not in itinerary_text(trip)
     assert calendar_text(trip).count('BEGIN:VEVENT') == 3
     assert 'No return included' not in client.get('/saved-trips').text
+    observed = unescape(re.search(r'name="manual_checked" value="([^"]+)"', page)[1])
+    edited = dict(data, action='filter', manual_checked=observed, extras='1')
+    refreshed = client.post(endpoint, data=edited).text
+    assert observed in refreshed and 'Round trip £62.00' in refreshed
+    assert 'Round trip £' not in client.post(endpoint, data=dict(edited, action='clear')).text
     assert 'Round trip £' not in client.post(endpoint, data=dict(data, cap='33.99')).text
     deadline = (dep+timedelta(hours=3)).isoformat()
     assert 'Round trip £' not in client.post(endpoint, data=dict(data, ground='61', deadline=deadline)).text

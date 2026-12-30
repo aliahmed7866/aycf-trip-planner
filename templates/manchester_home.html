@@ -18,6 +18,7 @@ Arrive {{ outbound.legs[-1].arrival }} local. Recheck your outbound seats and fa
 </details>
 <form method="post" class="surface p-3 mb-3">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  {% if manual_checked %}<input type="hidden" name="manual_checked" value="{{ manual_checked }}">{% endif %}
   <input type="hidden" name="snapshot" value="{{ outbound|tojson|forceescape }}">
   <div class="row g-3">
     <label class="col-md-6">Home by (UK time, optional)<input class="form-control" type="datetime-local" name="deadline" value="{{ values.deadline }}"></label>
@@ -51,6 +52,7 @@ Arrive {{ outbound.legs[-1].arrival }} local. Recheck your outbound seats and fa
       <label class="col-md-6">Fare (£)<input class="form-control" type="number" min="0.01" step=".01" name="fare" value="{{ values.fare }}"></label>
     </div>
     <button class="btn btn-outline-light mt-3" name="action" value="manual">Compare my fare</button>
+    {% if manual_checked %}<button class="btn btn-outline-light mt-3" name="action" value="clear">Remove my fare</button>{% endif %}
   </details>
 </form>
 <h2 class="h4">Direct returns</h2>
@@ -64,7 +66,7 @@ Arrive {{ outbound.legs[-1].arrival }} local. Recheck your outbound seats and fa
   {{ snapshot.stay_hours }}h stay · ≈ {{ snapshot.daytime_hours }}h useful daytime{% if values.get('ground',0)|int %} · Home {{ option.home_at }} UK{% endif %}</p>
   <p><strong>Round trip £{{ snapshot.total_gbp }} + €{{ snapshot.aycf_total_eur }}</strong><br>
   <span class="small">Outbound £{{ snapshot.price_gbp }}{% if snapshot.return_gbp %} · Return £{{ snapshot.return_gbp }}{% else %} · Return included in AYCF fees{% endif %} · Added £{{ snapshot.extras_gbp }}</span></p>
-  <p class="small">{{ option.status }}{% if leg.checked_utc %} · Checked {{ leg.checked_utc[:16]|replace('T',' ') }} UTC{% endif %}</p>
+  <p class="small">{{ 'Manual fare' if option.status == 'manual' else option.status }}{% if leg.checked_utc %} · Checked {{ leg.checked_utc[:16]|replace('T',' ') }} UTC{% endif %}</p>
   <p class="small muted">Oldest check across this trip · {{ (option.oldest[:16]|replace('T',' ') ~ ' UTC') if option.oldest else 'unknown' }}</p>
   {% if snapshot.return_airline in sites %}<a href="{{ sites[snapshot.return_airline] }}" rel="noreferrer" target="_blank">Check {{ snapshot.return_airline }} ↗</a>{% endif %}
   {% if option.offer and option.offer.booking_url %}<a href="{{ option.offer.booking_url }}" target="_blank" rel="noopener noreferrer">Recheck return fare ↗</a>{% endif %}
