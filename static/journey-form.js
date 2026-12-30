@@ -12,7 +12,8 @@
   const originPicker = form.querySelector('#origin-picker');
   const originChoices = Array.from(form.querySelectorAll('.origin-choice'));
   const swap = form.querySelector('#swap-route');
-  const originsByName = new Map(originChoices.map(choice => [choice.value, choice]));
+  const originNames = new Set(originChoices.map(choice => choice.value));
+  const groups = JSON.parse(input.list.dataset.groups || '{}');
   const fold = text => text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ł/g, 'l');
   const cities = new Map();
   const foldedCities = new Map();
@@ -66,20 +67,32 @@
     startDate.focus();
   });
   let hasDestination = false;
-  function reversePair() {
-    if (selected.size > 1 || (selected.size && input.value.trim())) return null;
-    const end = selected.size ? selected.values().next().value : typedCity();
-    if (!originsByName.has(end)) return null;
-    const starts = originChoices.filter(choice => choice.checked);
-    if (starts.length !== 1 || starts[0].value === end || !cities.has(starts[0].value.toLowerCase())) return null;
-    return {start:starts[0], end:originsByName.get(end)};
+  let swappedFrom = null;
+  const selectedOrigins = () => originChoices.filter(choice => choice.checked).map(choice => choice.value);
+  function destinations() {
+    const ends = new Set(selected);
+    const typed = typedCity();
+    if (typed) ends.add(typed);
+    return ends;
+  }
+  function updateSwap(starts, ends) {
+    // An empty side means Anywhere. Unfinished text must never be discarded.
+    if (input.value.trim() && !typedCity()) {
+      swap.disabled = true;
+      return;
+    }
+    starts ??= selectedOrigins();
+    ends ??= destinations();
+    swap.disabled = (starts.length === ends.size && starts.every(name => ends.has(name))) ||
+      (returnTrip.checked && (!starts.length || !ends.size));
   }
 
   function sync() {
-    const origins = originChoices.filter(choice => choice.checked).map(choice => choice.value);
+    const origins = selectedOrigins();
+    const ends = destinations();
     const from = origins.length > 0;
-    hasDestination = selected.size > 0 || Boolean(typedCity());
-    swap.hidden = !reversePair();
+    hasDestination = ends.size > 0;
+    updateSwap(origins, ends);
     legacy.value = selected.values().next().value || '';
     // An intermediate keystroke or removed chip must not change the trip type.
     returnTrip.disabled = !returnTrip.checked && (!from || !hasDestination);
@@ -175,7 +188,7 @@
     input.setCustomValidity('');
     // Only an exact city match changes the options while typing.
     if (invalid || (!selected.size && hasDestination !== Boolean(typedCity()))) sync();
-    else swap.hidden = !reversePair();
+    else updateSwap();
   });
   form.querySelector('#add-destination').addEventListener('click', () => {
     if (addTyped()) input.focus();
@@ -186,17 +199,48 @@
       addTyped();
     }
   });
-  swap.addEventListener('click', () => {
-    const pair = reversePair();
-    if (!pair) return;
-    pair.start.checked = false;
-    pair.end.checked = true;
+  function setAirports(origins, ends) {
+    clearArrival();
+    resetFilter();
+    originPicker.open = false;
+    swappedFrom = null;
+    originChoices.forEach(choice => { choice.checked = origins.has(choice.value); });
+    decision.hidden = true;
+    setDestinations(ends);
+  }
+  function setDestinations(ends) {
+    hint.hidden = true;
     selected.clear();
     chips.replaceChildren();
     input.value = '';
     input.setCustomValidity('');
-    addCity(cities.get(pair.start.value.toLowerCase()));
-    resetFilter();
+    for (const name of ends) addCity(cities.get(name.toLowerCase()));
+  }
+  swap.hidden = false;
+  swap.addEventListener('click', () => {
+    const ends = destinations();
+    const nextStarts = new Set();
+    // A city such as Warsaw can have several scanned departure airports.
+    // Keep the original city for a second tap until the user edits the starts.
+    const nextEnds = swappedFrom || selectedOrigins();
+    // Partial scans can offer an airport in only one direction. Validate
+    // the entire swap before changing any choices or the arrival limit.
+    for (const name of ends) {
+      const options = originNames.has(name) ? [name]
+        : (groups[name.toLowerCase()] || []).filter(member => originNames.has(member));
+      if (!options.length) {
+        message.textContent = `Can’t swap. No departures from ${name} in this scan.`;
+        return;
+      }
+      options.forEach(start => nextStarts.add(start));
+    }
+    const missingEnd = nextEnds.find(name => !cities.has(name.toLowerCase()));
+    if (missingEnd) {
+      message.textContent = `Can’t swap. No arrivals at ${missingEnd} in this scan.`;
+      return;
+    }
+    setAirports(nextStarts, nextEnds);
+    swappedFrom = [...ends];
     sync();
   });
   anywhere.addEventListener('click', () => {
@@ -214,11 +258,7 @@
     anywhere.focus();
   });
   function clearDestinations() {
-    hint.hidden = true;
-    selected.clear();
-    chips.replaceChildren();
-    input.value = '';
-    input.setCustomValidity('');
+    setDestinations([]);
     sync();
   }
   const originFilter = form.querySelector('#origin-filter');
@@ -281,8 +321,7 @@
       originPicker.querySelector('summary').focus();
       return;
     }
-    const endpoints = new Set(selected);
-    if (typedCity()) endpoints.add(typedCity());
+    const endpoints = destinations();
     const starts = originChoices.filter(choice => choice.checked);
     if (starts.length === 1 && endpoints.size === 1 && endpoints.has(starts[0].value) &&
         (!input.value.trim() || typedCity())) {
@@ -312,8 +351,11 @@
     datesInScan();
   }
   context.querySelector('button').addEventListener('click', clearArrival);
-  for (const control of [...originChoices, swap, form.querySelector('#clear-origins')]) {
-    control.addEventListener('click', clearArrival);
+  for (const control of [...originChoices, form.querySelector('#clear-origins')]) {
+    control.addEventListener('click', () => {
+      swappedFrom = null;
+      clearArrival();
+    });
   }
   // Keep small, explicit search preferences in this browser, never credentials.
   const savedPanel = document.getElementById('saved-searches');
@@ -322,7 +364,6 @@
     const status = document.getElementById('saved-search-status');
     const list = document.getElementById('saved-search-list');
     const nameField = document.getElementById('saved-search-name');
-    const originNames = new Set(originChoices.map(choice => choice.value));
     const integer = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
     const names = (value, limit) => Array.isArray(value) && value.length <= limit && value.every(name => typeof name === 'string' && name.length <= 120);
     function validProfile(value, limit = 16) {
@@ -356,7 +397,7 @@
       if (!context.hidden) throw new Error('This return depends on a specific arrival. Save the Manchester outbound, then use Find a return from Saved trips.');
       if (input.value.trim() && !addTyped()) throw new Error('Choose a destination from the list first.');
       if (!form.reportValidity()) throw new Error('Check the dates and search options above.');
-      const profile = {origins:originChoices.filter(choice => choice.checked).map(choice => choice.value), destinations:[...selected],
+      const profile = {origins:selectedOrigins(), destinations:[...selected],
         offset:Math.round((dayValue(startDate.value) - dayValue(startDate.min)) / day),
         returnGap:returnTrip.checked ? Math.round((dayValue(returnDate.value) - dayValue(startDate.value)) / day) : 0,
         returnTrip:returnTrip.checked, days:form.querySelector('#search-days').value,
@@ -369,12 +410,7 @@
         notice.textContent = 'An airport in this search is no longer in your scan. Update scan coverage or make a new search.';
         return false;
       }
-      clearArrival();
-      hint.hidden = true;
-      originChoices.forEach(choice => { choice.checked = profile.origins.includes(choice.value); });
-      resetFilter();
-      selected.clear(); chips.replaceChildren(); input.value = ''; input.setCustomValidity('');
-      for (const destination of profile.destinations) addCity(cities.get(destination.toLowerCase()));
+      setAirports(new Set(profile.origins), profile.destinations);
       startDate.value = dateValue(dayValue(startDate.min) + profile.offset * day);
       returnDate.value = dateValue(dayValue(startDate.value) + profile.returnGap * day);
       form.querySelector('#search-days').value = profile.days;

@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Plan a trip · AYCF{% endblock %}
 {% block body_class %}planner-home{% endblock %}
-{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='planner-home.css', v='20261230-guided') }}">{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='planner-home.css', v='20261230-swap') }}">{% endblock %}
 {% block content %}
 {% set system = navigation_items|default([])|selectattr('endpoint', 'equalto', 'system_health.page')|first %}
 {% set short_trips = navigation_items|default([])|selectattr('endpoint', 'equalto', 'short_trips.page')|first %}
@@ -10,7 +10,7 @@
 {% set watches = navigation_items|default([])|selectattr('endpoint', 'equalto', 'watches.watchlist')|first %}
 {% set tracking = scan_progress and not login_notice %}
 {% set busy = tracking and (scan_progress.active or scan_progress.blocked) %}
-{% from "_illustrations.html" import icon, landscapes %}
+{% from "_illustrations.html" import icon, landscapes, swap_button %}
 <header class="postcard planner-welcome">
   <img class="postcard-art" id="home-landscape" src="{{ url_for('static', filename='landscapes/lucerne.svg') }}" alt="{{ landscapes.lucerne[2] }}" fetchpriority="high">
   <div>
@@ -84,9 +84,13 @@
         <input type="hidden" name="after" disabled>
       </div>
       <div class="journey-field">
-        <div class="field-label-row"><label for="destination-search">Go to</label><button type="button" class="home-text-button" id="swap-route" hidden><span aria-hidden="true">⇅</span> Swap airports</button><button type="button" class="home-text-button" id="anywhere-btn" aria-pressed="true">Anywhere</button></div>
+        <div class="field-label-row">
+          <label for="destination-search">Go to</label>
+          {{ swap_button() }}
+          <button type="button" class="home-text-button" id="anywhere-btn" aria-pressed="true">Anywhere</button>
+        </div>
         <div class="destination-entry"><input class="form-control" list="journey-destinations" id="destination-search" placeholder="City, airport or code" autocomplete="off" aria-describedby="destination-mode-text"><button type="button" class="btn btn-outline-light" id="add-destination" aria-label="Add destination">Add <span aria-hidden="true">+</span></button></div>
-        <datalist id="journey-destinations">
+        <datalist id="journey-destinations" data-groups='{{ airport_groups|default({})|tojson }}'>
           {% for city in search_destinations|default(scope_ctx.pairs|map(attribute=1)|unique|sort) %}
           {% set info = search_destinations[city] if search_destinations is defined else {} %}
           <option value="{{ city }}" data-code="{{ info.code }}">{{ info.code }}{% if info.code and info.country %} · {% endif %}{{ info.country }}</option>
@@ -184,6 +188,6 @@
 </div>
 {% endblock %}
 {% block scripts %}
-<script src="{{ url_for('static', filename='journey-form.js', v='20261230-guided') }}" defer></script>
+<script src="{{ url_for('static', filename='journey-form.js', v='20261230-swap') }}" defer></script>
 {% if progress_url and not login_notice %}<script src="{{ url_for('static', filename='scan-progress.js', v='20261229') }}" defer></script>{% endif %}
 {% endblock %}
