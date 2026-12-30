@@ -775,13 +775,48 @@ def test_flight_card_only_labels_recent_checked_seats_in_the_booking_window():
                    fetched_at=(now - timedelta(hours=age)).isoformat())
         return _status(row, now)
 
-    assert status(0)[0] == 'Departure passed'
-    assert status(2)[0] == 'Booking closed'
+    assert status(-1) == status(0) == status(2) == (None, None)
+    assert status(2, complete=False) == status(2, age=25) == (None, None)
     assert status(3)[0] == status(72)[0] == 'Available when checked'
     assert status(73) == ('Opens later', 'Wed 30 Dec 11:00 UK')
     assert status(12, age=25)[0] == 'Recheck needed'
     assert status(12, complete=False)[0] == 'Awaiting refresh'
     assert status(12, local=False)[0] == 'Verify times'
+
+
+def test_flights_hide_closed_departures_before_filters_counts_and_paging(flight_board_app, monkeypatch):
+    from datetime import timezone
+    from zoneinfo import ZoneInfo
+    from scanner import Flight
+
+    app, db, run = flight_board_app
+    client = app.test_client()
+    day = date.today() + timedelta(days=1)
+    now = datetime.combine(day, time(9), ZoneInfo('Europe/London')).astimezone(timezone.utc)
+    monkeypatch.setattr('flight_board._utc_now', lambda: now)
+
+    # At 09:00 UK, noon in Warsaw is only two hours away. Noon in Liverpool
+    # is exactly three hours away, still eligible under the shared rule.
+    start = datetime.combine(day, time(8))
+    db.replace_route_check(run, 'Liverpool', 'Tirana', day, [
+        Flight('Liverpool', 'Tirana', f'W9{i:03d}', start, start + timedelta(hours=3),
+               '08:00', '11:00') for i in range(25)])
+    board = client.get('/flights').text
+    assert '6 flights' in board and 'All dates<strong>6' in board
+    assert 'Tomorrow<strong>2' in board and board.count('<article ') == 6
+    assert 'W9000' not in board and 'Tirana' not in board and 'board-pager' not in board
+    assert 'No matches' in client.get('/flights?flight=W9000').text
+    selected_day = client.get('/flights', query_string={'date': day.isoformat()}).text
+    assert selected_day.count('aria-label="Liverpool to Warsaw') == 2
+    assert 'aria-label="Warsaw Modlin to Liverpool' not in selected_day
+
+    now += timedelta(seconds=1)
+    updated = client.get('/flights').text
+    assert '4 flights' in updated and 'Tomorrow<strong>' not in updated
+    assert 'No matches' in client.get('/flights', query_string={'date': day.isoformat()}).text
+    now += timedelta(days=2)
+    assert 'No upcoming flights' in client.get('/flights').text
+    assert len(db.get_flights('Liverpool', 'Tirana', day, run)) == 25
 
 
 def test_planning_from_a_flight_keeps_exact_airports_date_and_filters(flight_board_app, browser):

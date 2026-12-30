@@ -12,6 +12,10 @@ from short_trips import flight_local_times, leg_evidence
 PAGE_SIZE = 24
 
 
+def _utc_now():
+    return datetime.now(timezone.utc)
+
+
 def _code(name):
     return '' if normalize_name(name) in AIRPORT_GROUPS else airport_code(name)
 
@@ -39,15 +43,13 @@ def _checked(value):
 
 
 def _status(row, now):
-    """Only label booking times when both airport clocks could be validated."""
+    """Return no card for a closed window, including flights already gone."""
     if not row['local']:
         return 'Verify times', None
     departure = row['dep'].astimezone(timezone.utc)
-    if departure <= now:
-        return 'Departure passed', None
     evidence = leg_evidence(departure, row['fetched_at'], now)
     if evidence['window'] == 'closed':
-        return 'Booking closed', None
+        return None, None
     if not row['check_complete']:
         return 'Awaiting refresh', evidence['opens_at']
     if evidence['freshness'] != 'recent':
@@ -62,7 +64,7 @@ def _day_label(day, today):
     return ('Today' if diff == 0 else 'Tomorrow' if diff == 1 else day.strftime('%a %d %b'))
 
 
-def _inventory(db, ctx, today):
+def _inventory(db, ctx, today, now):
     labels = airport_labels()
     bases = {endpoint_key(name): name for name in ctx['scope'].get('origins', [])}
     seen = set()
@@ -94,13 +96,17 @@ def _inventory(db, ctx, today):
                 if dep.date() != day or (dep.tzinfo is None) != (arr.tzinfo is None) or arr <= dep:
                     continue
                 flight['local'] = False
+            flight['dep'] = dep
+            flight['status'], flight['opens_at'] = _status(flight, now)
+            if flight['status'] is None:
+                continue
             signature = (origin, destination, row['flight_code'], row['departure'], row['arrival'])
             if signature in seen:
                 continue
             seen.add(signature)
             for key, name in [('origin', origin), ('destination', destination)]:
                 flight[key] = bases.get(endpoint_key(name), labels.get(name.upper(), name))
-            flight.update(dep=dep, arr=arr, day=day, overnight=(arr.date() - day).days)
+            flight.update(arr=arr, day=day, overnight=(arr.date() - day).days)
             yield flight
 
 
@@ -108,7 +114,8 @@ def flight_board(db, ctx, today, args):
     """Use one read for counts, airport suggestions, filters and pagination."""
     if not ctx['usable']:
         return {}
-    rows = list(_inventory(db, ctx, today))
+    # One cutoff for the cards, airport suggestions, date totals and pages.
+    rows = list(_inventory(db, ctx, today, _utc_now()))
     fields = ('origin', 'destination', 'flight', 'date')
     filters = {key: args.get(key, '').strip() for key in fields}
     options = {key: {row[key]: _code(row[key]) for row in rows}
@@ -126,10 +133,8 @@ def flight_board(db, ctx, today, args):
     page_count = max(1, (len(shown) + PAGE_SIZE - 1) // PAGE_SIZE)
     page = max(1, min(args.get('page', 1, type=int), page_count))
     visible = shown[(page - 1) * PAGE_SIZE:page * PAGE_SIZE]
-    now = datetime.now(timezone.utc)
     for row in visible:
         row['checked'] = _checked(row['fetched_at'])
-        row['status'], row['opens_at'] = _status(row, now)
         row['plan'] = planner_url([row['origin']], [row['destination']], row['travel_date'])
     active = {key: value for key, value in filters.items() if value}
     return dict(flights=visible, filters=filters, active=active, airports=options,
