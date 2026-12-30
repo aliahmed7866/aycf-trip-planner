@@ -10,15 +10,14 @@ from urllib.parse import urlencode
 
 import requests
 
+from feeder_catalog import BY_CODE as CARRIERS, fare_zone
 from feeder_ryanair import _observation, FreeFeedError
 from feeder_store import _departure_date, _query
 from feeder_trips import match_feeders, normalize_offer
-from short_trips import UK_ZONE, airport_zone
+from short_trips import UK_ZONE
 
 SOURCE = 'Google Flights (indicative)'
 MAX_BYTES = 5 * 1024 * 1024
-CARRIERS = {code: 'Ryanair' for code in ('FR', 'RK', 'RR', 'AL', 'OE')}
-CARRIERS.update({code: 'easyJet' for code in ('U2', 'EC', 'DS')})
 MESSAGES = {
     'blocked': 'Google needs a browser or has limited checks. Use the dated links below. Direct Google page checks pause for six hours.',
     'network': 'Google Flights could not be reached. Saved fares are unchanged.',
@@ -161,7 +160,7 @@ def parse_page(html, hub, day, observed, now, *, include_over_budget=False):
 
 def fetch_google(hub, day, *, now=None, session=None):
     now = now or datetime.now(timezone.utc)
-    if not all(airport_zone(code) for code in _airports(hub, day)):
+    if not all(fare_zone(code) for code in _airports(hub, day)):
         raise PageError()
     started = time.monotonic()
     try:
@@ -261,7 +260,7 @@ class GooglePageChecks:
         for target in ranked:
             pair = hub, day = target['hub'], target['date']
             if (day in days and day not in status['checked_days'] and pair not in covered
-                    and pair not in status['recent'] and airport_zone(hub)):
+                    and pair not in status['recent'] and fare_zone(hub)):
                 groups.setdefault(day, {})[hub] = status['attempts'].get(pair, 0)
         ordered = sorted(groups, key=lambda d: min(groups[d].values()))
         return [(day, sorted(groups[day], key=groups[day].get)[:5]) for day in ordered[:slots]]
@@ -315,7 +314,7 @@ class GooglePageChecks:
             label = ' / '.join(hubs)
             cheap = sum(Decimal(item['price_gbp']) < 40 for item in offers)
             note = (f'Google Flights returned {len(offers)} fare(s) for {label}, {cheap} under £40.'
-                    if offers else f'No Ryanair or easyJet fares for {label} in these results. Other times may still be available.')
+                    if offers else f'No supported direct fares for {label} in these results. Other times may still be available.')
         except PageError as exc:
             offers, state, note = [], exc.code, str(exc)
             cooldown = 21600 if exc.code == 'blocked' else 1800

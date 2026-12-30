@@ -104,7 +104,7 @@
 .fare-day h3 {font-size:1rem;margin-bottom:.45rem;}
 .fare-day p {color:var(--muted);margin-bottom:.6rem;}
 .fare-line {display:grid;grid-template-columns:1fr minmax(6rem,34%);gap:.5rem;border-top:1px solid var(--line);padding:.7rem 0;overflow-wrap:anywhere;}
-.fare-line>div:last-child {text-align:right;}
+.fare-line>div:nth-child(2) {text-align:right;}
 .fare-line a {display:inline-block;color:var(--accent);font-size:1.1rem;font-weight:650;min-height:2rem;}
 .fare-miss {margin:.8rem 0 0;color:var(--amber);}
 @media(max-width:460px) {
@@ -144,7 +144,7 @@
 .manchester-trip-title p { margin:0 0 .3rem; }
 .manchester-trip-title h3 { font:700 1.55rem/1.1 var(--display); margin:0; }
 .manchester-price { margin-left:auto; text-align:right; }
-.manchester-price strong, .fare-line div:last-child strong { display:block; color:var(--accent-2); font-weight:700; font-size:1.65rem; line-height:1.15; font-variant-numeric:tabular-nums; }
+.manchester-price strong, .fare-line > div:nth-child(2) strong { display:block; color:var(--accent-2); font-weight:700; font-size:1.65rem; line-height:1.15; font-variant-numeric:tabular-nums; }
 .manchester-price small { color:var(--muted); font-size:.85rem; }
 .manchester-route { margin:.75rem 0 .5rem; color:var(--accent); font-size:.95rem; font-weight:700; }
 .journey-leg { border-top:1px solid var(--line); padding:.55rem 0; font-variant-numeric:tabular-nums; }
@@ -165,7 +165,7 @@
 .fare-day h3 span, .fare-day p { font-size:.82rem; font-weight:400; color:var(--muted); }
 .fare-line { font-size:.98rem; padding:.7rem 0 .25rem; }
 .fare-line small { font-size:.81rem; margin-top:.15rem; }
-.fare-line div:last-child strong { font-size:1.18rem; }
+.fare-line > div:nth-child(2) strong { font-size:1.18rem; }
 .fare-line a { font-size:.82rem; padding:.55rem 0; }
 .fare-line .fare-fit { font-weight:700; }
 [data-show-fares] { width:100%; }
@@ -176,4 +176,30 @@
   .journey-leg strong { font-size:.9rem; }
   .fare-jumps a { font-size:clamp(.76rem,3.5vw,.85rem); }
   #trip-preferences > summary > span { font-size:.8rem; }
+}
+
+/* Direct fare search stays independent of AYCF scan availability. */
+#cash-lookup { padding:.85rem 1rem; border-radius:var(--radius-md); margin-bottom:.65rem; }
+.lookup-form { display:grid; grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) auto; gap:.7rem; align-items:end; }
+.lookup-form label { display:block; font-size:.85rem; font-weight:650; margin-bottom:.3rem; }
+.lookup-form input, .lookup-form select, .lookup-form button { min-width:0; width:100%; min-height:44px; font-size:1rem; }
+.lookup-form [role=status] { grid-column:1 / -1; margin:0; }
+#cash-lookup .fare-caption { margin:.55rem 0 0; }
+#lookup-results { scroll-margin-top:5.5rem; padding-top:.55rem; }
+#lookup-results .manchester-heading { gap:.5rem; flex-wrap:wrap; margin:0; }
+#lookup-results a, .fare-other a { font-size:.87rem; font-weight:650; }
+.lookup-links { display:flex; gap:.55rem 1rem; flex-wrap:wrap; }
+#lookup-results + #fare-results { margin-top:.5rem; }
+.fare-line .fare-other { grid-column:1/-1; background:var(--tint); padding:.45rem .55rem; margin:0 0 .5rem; border-radius:.55rem; }
+.fare-line .fare-other a { padding:.15rem 0; min-height:0; }
+#connections, #fare-results { scroll-margin-top:5rem; }
+@media(max-width:625px) {
+  .lookup-form { grid-template-columns:minmax(0,1fr) minmax(0,1.08fr); gap:.55rem; }
+  .lookup-form button { grid-column:1/-1; }
+  .lookup-form input, .lookup-form select { padding-left:.55rem; }
+  .lookup-form select { padding-right:1.5rem; background-position:right .35rem center; }
+}
+@media(max-width:365px) {
+  .lookup-form select { font-size:.87rem; }
+  #cash-lookup { padding:.8rem; }
 }

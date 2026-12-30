@@ -9,6 +9,8 @@ from decimal import Decimal, InvalidOperation
 from flask import Blueprint, flash, jsonify, redirect, render_template, request, url_for
 
 from feeder_account import check_serpapi_account
+from feeder_catalog import AIRLINES, BOARD_CODES, fare_airports
+from feeder_kiwi import KiwiChecks, lookup_days
 from feeder_google import GooglePageChecks, search_url
 from feeder_provider import ProviderError
 from feeder_store import CACHE_SECONDS, ERROR_COOLDOWN_SECONDS, FeederStore
@@ -25,6 +27,15 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
 
     free_feed = FreeFareFeed(store)
     google = GooglePageChecks(store)
+    kiwi = KiwiChecks(store)
+    airports = fare_airports()
+
+    def lookup_code(value):
+        text = value.strip()
+        if text.upper() in airports:
+            return text.upper()
+        names = [code for code, name in airports.items() if text.casefold() == name.casefold()]
+        return names[0] if len(names) == 1 else ''
 
     @bp.app_template_global()
     def manchester_preview(run):
@@ -44,6 +55,9 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
             'budget': 'under40',
         }.items()}
         errors = []
+        via = lookup_code(request.args.get('via', ''))
+        if via:
+            values['via'] = via
         if values['country'] not in ('', *DEFAULT_COUNTRIES):
             errors.append('Choose a destination country from the list.')
             values['country'] = ''
@@ -87,29 +101,36 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
     def snapshot(report, days, targets, values):
         plan = free_feed.plan(days)
         offers = store.list_offers(from_day=datetime.now(UK_ZONE).date().isoformat())
-        matches = match_feeders(report, offers, max_price_gbp=None,
+        via = values.get('via')
+        displayed = [offer for offer in offers if offer['destination'] == via] if via else offers
+        board_days = lookup_days() if via else days
+        board_targets = {key: item for key, item in targets.items() if not via or key[0] == via}
+        matches = match_feeders(report, displayed, max_price_gbp=None,
                                 min_transfer_minutes=report['min_transfer_minutes'],
                                 max_layover_minutes=report['max_layover_minutes'])
         for trip in matches:
             offer = trip['feeder']
             offer['departure_local'] = datetime.fromisoformat(offer['departure']).astimezone(UK_ZONE).isoformat()
             offer['arrival_local'] = datetime.fromisoformat(offer['arrival']).astimezone(airport_zone(offer['destination'])).isoformat()
-        matches = [trip for trip in matches if trip['feeder']['departure_local'][:10] in days]
+        matches = [trip for trip in matches if trip['feeder']['departure_local'][:10] in board_days]
         higher = [trip for trip in matches if Decimal(trip['feeder_price_gbp']) >= 40]
         if values['budget'] != 'all':
             matches = [trip for trip in matches if Decimal(trip['feeder_price_gbp']) < 40]
-        board = fare_board(days, targets, offers, matches, plan, all_prices=values['budget'] == 'all')
+        board = fare_board(board_days, board_targets, displayed, matches, plan,
+                           all_prices=values['budget'] == 'all', higher=higher)
         for day in board:
             day['higher_count'] = sum(trip['feeder']['departure_local'][:10] == day['date'] for trip in higher)
         plan['fallback_dates'] = fallback_days(report, days, targets, plan)
         google_status = google.status()
+        selected = [values['leave_on']] if values['leave_on'] else board_days
+        lookup_status = kiwi.status(via, selected or lookup_days()) if via else {}
         # A new scan, expiry or a price outside the budget can change the board
         # even with an unchanged airline check time and no priced journeys.
         revision = json.dumps([report, matches, board, plan['state'], plan['fallback_dates'],
                                google_status['pause'], google_status['usage'],
-                               sorted(google_status['recent'].items())], sort_keys=True, separators=(',', ':'))
+                               sorted(google_status['recent'].items()), lookup_status], sort_keys=True, separators=(',', ':'))
         plan['revision'] = hashlib.sha256(revision.encode()).hexdigest()[:24]
-        return plan, offers, matches, board, google_status
+        return plan, offers, matches, board, google_status, lookup_status
 
     @bp.route('/feeder-trips/ryanair', methods=['GET', 'POST'])
     def ryanair():
@@ -145,8 +166,11 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
     @bp.route('/feeder-trips', methods=['GET', 'POST'])
     def page():
         values, errors, report, all_days, all_targets = page_context()
+        via = values.get('via')
+        window = lookup_days()
         targets = {pair:item for pair, item in all_targets.items()
-                   if not values['leave_on'] or pair[1] == values['leave_on']}
+                   if (not values['leave_on'] or pair[1] == values['leave_on'])
+                   and (not via or pair[0] == via)}
         days = all_days if not values['leave_on'] or values['leave_on'] in all_days else []
         api_key = os.environ.get('AYCF_SERPAPI_KEY', '').strip()
         if request.method == 'POST':
@@ -154,7 +178,21 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
                 errors.append('Your form expired. Refresh this page and try again.')
             if not errors:
                 action = request.form.get('action')
-                if action in {'free_pause','free_resume'}:
+                if action == 'lookup':
+                    hub = lookup_code(request.form.get('hub', ''))
+                    day = request.form.get('date')
+                    if not hub or day not in ('all', *window):
+                        errors.append('Choose a listed airport and one of the next four Manchester dates.')
+                    else:
+                        selected = window if day == 'all' else [day]
+                        try:
+                            kiwi.check(hub, selected)
+                        except ValueError as exc:
+                            errors.append(str(exc))
+                        else:
+                            query = dict(values, via=hub, leave_on='' if day == 'all' else day)
+                            return redirect(url_for('feeders.page', **query) + '#lookup-results')
+                elif action in {'free_pause','free_resume'}:
                     free_feed.set_enabled(action == 'free_resume')
                     flash('Free automatic checks enabled.' if action == 'free_resume' else 'Free automatic checks paused.', 'info')
                     return redirect(url_for('feeders.page', **values) + '#ryanair-status')
@@ -230,7 +268,9 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
                         if (hub, departure.date().isoformat()) not in targets:
                             raise ValueError('Choose one of the suggested Manchester departure dates.')
                         price = Decimal(request.form.get('price_gbp', ''))
-                        if not price.is_finite() or not 0 < price < 40:
+                        if not price.is_finite() or not 0 < price <= 10000:
+                            raise ValueError('Enter a positive GBP fare up to £10,000.')
+                        if values['budget'] != 'all' and price >= 40:
                             raise ValueError('Enter a fare below £40 in GBP.')
                         if departure.astimezone(timezone.utc) <= datetime.now(timezone.utc):
                             raise ValueError('The Manchester flight has already departed.')
@@ -242,7 +282,8 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
                             'observed_at': datetime.now(timezone.utc).isoformat(), 'source': 'Manually checked',
                             'booking_url': search_url(hub, departure.date().isoformat()),
                         })
-                        fits = match_feeders(report, [saved], min_transfer_minutes=report['min_transfer_minutes'],
+                        fits = match_feeders(report, [saved], max_price_gbp=None,
+                                             min_transfer_minutes=report['min_transfer_minutes'],
                                              max_layover_minutes=report['max_layover_minutes'])
                         if fits:
                             flash('Fare saved. Check the matching journeys below.', 'success')
@@ -259,7 +300,7 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
                     return redirect(url_for('feeders.page', **values))
                 else:
                     errors.append('Choose a valid action.')
-        current_free_plan, offers, matches, board, google_status = snapshot(report, days, all_targets, values)
+        current_free_plan, offers, matches, board, google_status, lookup_status = snapshot(report, days, all_targets, values)
         for offer in offers:
             offer['departure_local'] = datetime.fromisoformat(offer['departure']).astimezone(UK_ZONE).isoformat()
         matches = present_matches(matches, values['sort'], values['leave_on'])
@@ -308,6 +349,8 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
                                hubs=hubs, countries=DEFAULT_COUNTRIES, connected=bool(api_key),
                                offers=offers, usage=store.usage(), automation=automation_status(store), board=board,
                                free_feed=free_feed.status(), free_plan=current_free_plan,
-                               all_days=all_days, target_count=len(target_items)), (400 if errors else 200)
+                               all_days=window if via else all_days, target_count=len(target_items),
+                               via=via, lookup_days=window, lookup=lookup_status, airports=airports,
+                               airlines=AIRLINES, board_codes=BOARD_CODES, kiwi_limit=kiwi.LIMIT), (400 if errors else 200)
 
     return bp

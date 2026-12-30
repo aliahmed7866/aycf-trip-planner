@@ -26,6 +26,9 @@
   <p class="journey-source">{{ trip.feeder.source }} · {{ trip.feeder.observed_at|manchester_time }} UTC</p>
   <details class="manchester-steps"><summary>Flight details and booking links</summary>
     <p>{{ trip.feeder.flight_number }} · £{{ trip.feeder_price_gbp }} from Manchester to {{ trip.hub_name }}. Allow time to collect bags, clear entry formalities and check in again.{% if trip.overnight %} Check overnight access or accommodation.{% endif %}</p>
+    {% if trip.feeder.alternative %}{% set alt = trip.feeder.alternative %}
+    <p>Same flight with {{ alt.source }} · {% if alt.booking_url %}<a href="{{ alt.booking_url }}" rel="noopener noreferrer" target="_blank">£{{ alt.price_gbp }} ↗</a>{% else %}£{{ alt.price_gbp }}{% endif %} · {{ alt.observed_at|manchester_time }} UTC</p>
+    {% endif %}
     {% for leg in trip.legs %}<p>{{ leg.origin_name }} to {{ leg.destination_name }} · <span>{{ leg.flight_number }} · airport local times</span><br>{{ leg.departure_local|manchester_time }} → {{ leg.arrival_local|manchester_time }}</p>{% endfor %}
     <p>Oldest AYCF check · {{ trip.oldest_checked|manchester_time }} UTC. Self-transfers are unprotected. Bags, hotels, ground travel and returns are extra.</p>
     <div class="manchester-actions">

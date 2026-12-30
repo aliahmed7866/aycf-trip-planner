@@ -3,21 +3,22 @@ from collections import defaultdict
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
 
-from airport_catalog import airport_labels
+from feeder_catalog import fare_airports, fare_zone
 from feeder_google import search_url, skyscanner_url
 from feeder_ranking import rank_feeder_targets, _eligible_dates
 from feeder_trips import current_fares
 from short_trips import airport_zone, UK_ZONE, leg_evidence
 
 
-def fare_board(days, targets, offers, matches, plan, now=None, *, all_prices=False):
+def fare_board(days, targets, offers, matches, plan, now=None, *, all_prices=False, higher=()):
     """Keep every distinct departure, with a connecting flight first at each hub."""
-    labels = airport_labels()
+    labels = fare_airports()
     def flight(item):
         return (item['destination'], item['airline'], ''.join(item['flight_number'].split()),
                 datetime.fromisoformat(item['departure']), datetime.fromisoformat(item['arrival']))
 
     fits = {flight(row['feeder']) for row in matches}
+    over = {flight(row['feeder']) for row in higher}
     departures = defaultdict(int)
     for row in matches:
         departures[row['feeder']['departure_local'][:10]] += 1
@@ -29,13 +30,15 @@ def fare_board(days, targets, offers, matches, plan, now=None, *, all_prices=Fal
             continue
         connects = flight(item) in fits
         amount = Decimal(item['price_gbp'])
-        arrival = datetime.fromisoformat(item['arrival']).astimezone(airport_zone(hub))
-        reason = ('Fits AYCF' if connects else 'Over budget' if amount >= 40 and not all_prices else
-                  'Transfer outside limits' if (hub, day) in targets else 'No onward match')
+        arrival = datetime.fromisoformat(item['arrival']).astimezone(fare_zone(hub))
+        reason = ('Fits AYCF' if connects else 'Over budget · fits AYCF' if flight(item) in over else
+                  'No onward match' if (hub, day) not in targets else
+                  'Over budget' if amount >= 40 and not all_prices else 'Transfer outside limits')
         by_day[day].append(dict(hub=hub, name=labels.get(hub, ''), price=item['price_gbp'],
                                 dep=local.strftime('%H:%M'), arr=arrival.strftime('%H:%M'),
                                 next_day=arrival.date() > local.date(), fits=connects, reason=reason,
                                 airline=item['airline'], source=item['source'], seen=item['observed_at'],
+                                baggage=item.get('baggage'), alternative=item.get('alternative'),
                                 number=item['flight_number'], link=item['booking_url'] or search_url(hub, day)))
     board = []
     for day in days:

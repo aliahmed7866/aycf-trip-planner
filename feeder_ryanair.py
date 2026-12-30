@@ -13,7 +13,8 @@ import requests
 
 from feeder_provider import _local_clock
 from feeder_trips import normalize_offer
-from short_trips import UK_ZONE, airport_zone
+from feeder_catalog import fare_zone
+from short_trips import UK_ZONE
 
 UTC = timezone.utc
 SOURCE = 'Ryanair fare finder (indicative)'
@@ -99,7 +100,7 @@ def fetch_ryanair_day(travel_date, *, session=None, now=None):
             if amount <= 0:
                 raise ValueError
             dep = _local_clock(flight['departureDate'], UK_ZONE)
-            zone = airport_zone(hub)
+            zone = fare_zone(hub)
             if zone is None:
                 continue
             arr = _local_clock(flight['arrivalDate'], zone)
