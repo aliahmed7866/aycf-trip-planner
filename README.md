@@ -28,7 +28,7 @@ The **Manchester connections** shortcut on Search shows the cheapest current
 one-way cash fare in the four-day window. That price covers just the first
 flight. Open the shortcut to see which flights connect to AYCF.
 
-**Find fares · free** checks one exact airport for one day or all four
+**Find fares** checks one exact airport for one day or all four
 Manchester dates. Type an airport code such as BCN or choose an airport
 from the list. **Compare airlines · free** on a connecting airport fills in
 the date for you. Results appear in AYCF even with no current Wizz scan.
@@ -54,7 +54,8 @@ rules. **All prices** also accepts manual quotes at £40 and above. The automate
 budget and SerpApi allowance stay the same.
 Cards show airport-local times and separate the first flight in pounds from
 AYCF fees in euros. Use **Filters** to change the country, travel date,
-transfer limits, number of AYCF flights or sorting.
+transfer limits, number of AYCF flights or sorting. If a cheaper quote moves
+a journey down the list, its open details stay with the same flights.
 
 **Every current scan covers today and the next three Manchester dates.**
 Once Wizz preflight succeeds, Termux starts a separate no-key Ryanair lookup
@@ -242,7 +243,23 @@ transfer airports. Search by airport name, code or country. A completed
 check can have no seats, so selecting an airport does not guarantee a flight.
 Choose **Anywhere** to explore from an airport, or leave the start empty and
 enter a destination to search all scanned departures. The search reads the
-saved scan without adding routes to the next scan. Set your travel date and search window. **More journey options** contains stops, connection comfort and return search. Short trips and Manchester connections have separate cards, while **Your flight scan** holds refresh controls and coverage settings.
+saved scan without adding routes to the next scan. Set your travel date and
+search window. **Stops & return** contains stops, connection comfort and
+return search. **Swap airports** appears for a single pair when the reverse
+airports are selectable. Open **Your flight scan** for refresh controls and
+coverage settings.
+
+Use **Browse flights** to see how many saved flights match each date.
+Filter by departure, destination or flight number. An airport code such as
+WMI selects Warsaw Modlin specifically. Choose **Plan** to fill in the
+airports and day for a direct search. Flight cards use the same booking
+window and freshness rules as Short trips when the local times are known.
+Always check availability in Wizz before booking.
+
+On route results, type an airport, code or flight number to narrow the
+loaded journeys. **Filters** contains the transfer, duration and stop
+options. **Edit search** reopens that search with its dates and airports
+even after another search in a separate tab.
 
 The shared navigation keeps Search, Short trips, Flights and Watches visible; **More** contains Manchester connections, stability, scan settings, system status and app installation. On phones the form appears before the secondary tools.
 
@@ -550,7 +567,8 @@ errors still take precedence.
 
 The retry time shown on the home page and in System status is the earliest
 time the supervisor can resume. Android may wake it later. System status
-shows the date of the last HTTP 429 separately from a current server error.
+shows the current issue and retry time in UK local time. Open **Diagnostics**
+for the last HTTP 429 and individual logs. Only expanded logs refresh.
 
 Three consecutive HTTP 500 checks allow one check of the saved Wizz wallet.
 Only explicit rejection of the saved session can lead to a new sign-in on

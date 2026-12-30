@@ -6,31 +6,36 @@
       <small>+ €{{ trip.aycf_total_eur }} AYCF</small>
     </div>
   </div>
-  <div class="manchester-route">{{ trip.route|join(' → ') }}</div>
-  <div class="journey-leg">
-    <div><strong>{{ trip.feeder.departure_local[11:16] }} MAN → {{ trip.feeder.arrival_local[11:16] }} {{ trip.hub }}</strong>
-      <small>{{ trip.feeder.airline }} · {{ trip.feeder.flight_number }}{% if trip.feeder.arrival_local[:10] != trip.feeder.departure_local[:10] %} · arrives next day{% endif %}</small></div>
-    <span>{{ (trip.feeder.departure_local|manchester_time)[:10] }}</span>
+  <div class="manchester-route">
+    <strong>{{ trip.route|join(' → ') }}</strong>
+    <span>{{ trip.duration_label }} total</span>
   </div>
-  <div class="journey-wait">{{ trip.transfer_label }} at {{ trip.hub }}{% if trip.overnight %} · Overnight at hub{% endif %}</div>
-  {% for leg in trip.legs %}
-  <div class="journey-leg">
-    <div><strong>{{ leg.departure_local[11:16] }} {{ leg.origin }} → {{ leg.arrival_local[11:16] }} {{ leg.destination }}</strong>
-      <small>AYCF · {{ leg.flight_number }}{% if leg.arrival_local[:10] != leg.departure_local[:10] %} · arrives {{ (leg.arrival_local|manchester_time)[:10] }}{% endif %}</small></div>
-    <span>{{ (leg.departure_local|manchester_time)[:10] }}</span>
+  {% set last = trip.legs[-1] %}
+  <div class="journey-times">
+    {{ (trip.feeder.departure_local|manchester_time)[:10] }} · {{ trip.feeder.departure_local[11:16] }} → {{ last.arrival_local[11:16] }}
+    {% if last.arrival_local[:10] != trip.feeder.departure_local[:10] %} · {{ (last.arrival_local|manchester_time)[:10] }}{% endif %}
   </div>
-  {% if leg.window == 'later' %}<p class="manchester-later">Booking opens {{ leg.opens_at }}</p>{% endif %}
-  {% if leg.next_wait %}<div class="journey-wait">{{ leg.next_wait }} at {{ leg.destination }}{% if leg.overnight %} · Overnight{% endif %}</div>{% endif %}
+  <div class="journey-wait">
+    <span>{{ trip.transfer_label }} at {{ trip.hub }}{% if trip.overnight %} · Overnight at hub{% endif %}</span>
+    {% for leg in trip.legs if leg.next_wait %}
+      <span>{{ leg.next_wait }} at {{ leg.destination }}{% if leg.overnight %} · Overnight{% endif %}</span>
+    {% endfor %}
+  </div>
+  {% for leg in trip.legs if leg.window == 'later' %}
+    <p class="manchester-later">{{ leg.flight_number }} · Booking opens {{ leg.opens_at }}</p>
   {% endfor %}
-  <div class="journey-total"><span>{{ trip.duration_label }} total</span><span>{{ trip.wizz_legs }} AYCF flight{{ '' if trip.wizz_legs == 1 else 's' }}</span></div>
-  <p class="journey-source">{{ trip.feeder.source }} · {{ trip.feeder.observed_at|manchester_time }} UTC</p>
-  <details class="manchester-steps"><summary>Flight details and booking links</summary>
-    <p>{{ trip.feeder.flight_number }} · £{{ trip.feeder_price_gbp }} from Manchester to {{ trip.hub_name }}. Allow time to collect bags, clear entry formalities and check in again.{% if trip.overnight %} Check overnight access or accommodation.{% endif %}</p>
+  <details class="manchester-steps" data-journey="{{ trip.id }}|{{ trip.feeder.airline }}|{{ trip.feeder.flight_number }}|{{ trip.feeder.departure }}|{{ trip.feeder.arrival }}">
+    <summary>Flight details and booking links</summary>
+    <p>{{ trip.feeder.airline }} · {{ trip.feeder.flight_number }} · Manchester to {{ trip.hub_name }}<br>
+    {{ trip.feeder.departure_local|manchester_time }} → {{ trip.feeder.arrival_local|manchester_time }}</p>
+    <p class="journey-source">£{{ trip.feeder_price_gbp }} · {{ trip.feeder.source }} · {{ trip.feeder.observed_at|manchester_time }} UTC</p>
     {% if trip.feeder.alternative %}{% set alt = trip.feeder.alternative %}
     <p>Same flight with {{ alt.source }} · {% if alt.booking_url %}<a href="{{ alt.booking_url }}" rel="noopener noreferrer" target="_blank">£{{ alt.price_gbp }} ↗</a>{% else %}£{{ alt.price_gbp }}{% endif %} · {{ alt.observed_at|manchester_time }} UTC</p>
     {% endif %}
+    <p>{{ trip.wizz_legs }} AYCF flight{{ '' if trip.wizz_legs == 1 else 's' }} · €{{ trip.aycf_total_eur }} total</p>
     {% for leg in trip.legs %}<p>{{ leg.origin_name }} to {{ leg.destination_name }} · <span>{{ leg.flight_number }} · airport local times</span><br>{{ leg.departure_local|manchester_time }} → {{ leg.arrival_local|manchester_time }}</p>{% endfor %}
-    <p>Oldest AYCF check · {{ trip.oldest_checked|manchester_time }} UTC. Self-transfers are unprotected. Bags, hotels, ground travel and returns are extra.</p>
+    <p>Your transfer window is {{ values.min_transfer|int // 60 }}–{{ values.max_layover|int // 60 }}h. Allow time to collect bags, clear entry formalities and check in again.{% if trip.overnight or trip.legs|selectattr('overnight')|list %} Check overnight access or accommodation.{% endif %}</p>
+    <p>Oldest AYCF check · {{ trip.oldest_checked|manchester_time }} UTC. Check seats and fares before paying. Self-transfers are unprotected. Bags, hotels, ground travel and returns are extra.</p>
     <div class="manchester-actions">
       <a class="btn btn-outline-light" href="{{ trip.fare_url }}" rel="noopener noreferrer" target="_blank">Recheck fare ↗</a>
       <a class="btn btn-outline-light" href="{{ trip.skyscanner_url }}" rel="noopener noreferrer" target="_blank">Skyscanner ↗</a>

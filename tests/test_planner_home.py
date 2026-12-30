@@ -704,3 +704,136 @@ def test_retry_pause_shows_verified_counts_and_waiting_for_wake(scan_home):
     assert payload['label'] == 'Paused' and not payload['active']
     assert 'You can search saved flights' in payload['message']
     assert 'Rate limit reached' not in payload['message']
+
+
+@pytest.fixture
+def flight_board_app(tmp_path, monkeypatch):
+    from app import create_app
+    from cache_db import ScanCacheDB
+    from scanner import Flight
+    from termux.multi_search import bp
+    monkeypatch.setenv('AYCF_CACHE_DIR', str(tmp_path))
+    direct = tmp_path / 'direct-data'
+    direct.mkdir()
+    today = date.today()
+    (direct / 'routes.csv').write_text(
+        'departure_from,departure_to,data_generated\n'
+        f'Liverpool,Warsaw,{today}T07:00:00\nLiverpool,Tirana,{today}T07:00:00\n')
+    app = create_app(local_catalogue=True)
+    app.register_blueprint(bp)
+    app.jinja_env.globals['multi_search_enabled'] = True
+    app.testing = True
+    assert app.test_client().get('/').status_code == 200
+    db = ScanCacheDB()
+    run = db.latest_pdf_run()['run_id']
+    for offset in (1, 2):
+        day = today + timedelta(days=offset)
+        start = datetime.combine(day, time(12))
+        for a, b in [('Liverpool', 'Warsaw'), ('Warsaw', 'Liverpool')]:
+            flights = []
+            for code, name in [('W701', 'Warsaw Modlin'), ('W802', 'Warsaw Chopin')]:
+                origin, destination = (a, name) if a == 'Liverpool' else (name, b)
+                flights.append(Flight(origin, destination, code, start, start + timedelta(hours=3),
+                                      '12:00', '15:00'))
+            db.replace_route_check(run, a, b, day, flights, complete=False)
+    return app, db, run
+
+
+def test_inventory_accepts_physical_departures_and_never_drops_unknown_filters(flight_board_app):
+    from scanner import Flight
+    app, db, run = flight_board_app
+    day = date.today() + timedelta(days=1)
+    client = app.test_client()
+    for origin, count in [('Warsaw', 4), ('modlin', 2), ('wmi', 2), ('Warsaw Chopin', 2), ('waw', 2)]:
+        response = client.get('/flights', query_string={'origin': origin}).text
+        assert response.count('<article ') == count
+        if origin == 'wmi':
+            assert 'W701' in response and 'W802' not in response
+    for filters in [{'origin': 'Never checked'}, {'date': 'garbage'}, {'flight': '%'},
+                    {'date': (day + timedelta(days=15)).isoformat()}, {'destination': '!!!'}]:
+        response = client.get('/flights', query_string=filters).text
+        assert 'No matches' in response and '<article ' not in response
+    start = datetime.combine(day, time(12))
+    db.replace_route_check(run, 'Liverpool', 'Tirana', day, [
+        Flight('Liverpool', 'Tirana', f'W{i:04d}', start, start + timedelta(hours=3),
+               '12:00', '15:00') for i in range(27)])
+    first = client.get('/flights?origin=LPL&destination=TIA&flight=W0').text
+    assert first.count('<article ') == 24 and '27 flights' in first
+    assert 'W0026' not in first and 'W0000' in first
+    second = client.get('/flights?origin=LPL&destination=TIA&flight=W0&page=2').text
+    assert second.count('<article ') == 3 and 'W0026' in second and 'W0000' not in second
+    assert not db.get_pdf_run(run)['scanned_at']
+
+
+def test_flight_card_only_labels_recent_checked_seats_in_the_booking_window():
+    from datetime import timezone
+    from flight_board import _status
+    now = datetime(2026, 12, 30, 10, tzinfo=timezone.utc)
+
+    def status(hours, age=1, complete=True, local=True):
+        row = dict(dep=now + timedelta(hours=hours), local=local, check_complete=complete,
+                   fetched_at=(now - timedelta(hours=age)).isoformat())
+        return _status(row, now)
+
+    assert status(0)[0] == 'Departure passed'
+    assert status(2)[0] == 'Booking closed'
+    assert status(3)[0] == status(72)[0] == 'Available when checked'
+    assert status(73) == ('Opens later', 'Wed 30 Dec 11:00 UK')
+    assert status(12, age=25)[0] == 'Recheck needed'
+    assert status(12, complete=False)[0] == 'Awaiting refresh'
+    assert status(12, local=False)[0] == 'Verify times'
+
+
+def test_planning_from_a_flight_keeps_exact_airports_date_and_filters(flight_board_app, browser):
+    from playwright.sync_api import expect
+    app, _, _ = flight_board_app
+    day = (date.today() + timedelta(days=1)).isoformat()
+    with _serve_home(app) as port:
+        page = browser.new_page(viewport={'width': 355, 'height': 770})
+        errors = []
+        page.on('pageerror', lambda err: errors.append(str(err)))
+        base = f'http://127.0.0.1:{port}'
+        page.goto(base)
+        page.get_by_role('link', name='Browse flights').click()
+        expect(page.locator('.flight-card')).to_have_count(8)
+        page.locator('#flight-filters summary').click()
+        page.get_by_label('Departure', exact=True).fill('lpl')
+        page.get_by_label('Destination', exact=True).fill('wmi')
+        page.get_by_role('button', name='Apply filters').click()
+        expect(page.locator('.flight-card')).to_have_count(2)
+        page.locator('.board-days a').filter(has_text='Tomorrow').click()
+        expect(page.locator('.flight-card')).to_have_count(1)
+        expect(page.locator('.flight-card')).to_contain_text('W701')
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.locator('.flight-card a').click()
+        expect(page.locator('#origin-summary')).to_have_text('Liverpool')
+        expect(page.locator('input[name=destinations]')).to_have_value('Warsaw Modlin')
+        expect(page.locator('#start-date')).to_have_value(day)
+        expect(page.locator('#max-stops')).to_have_value('0')
+        expect(page.locator('#search-days')).to_have_value('1')
+        page.locator('#swap-route').click()
+        expect(page.locator('#origin-summary')).to_have_text('Warsaw Modlin')
+        expect(page.locator('input[name=destinations]')).to_have_value('Liverpool')
+        page.locator('#journey-options summary').click()
+        page.locator('#return_trip').check()
+        page.locator('#min-transfer').select_option('180')
+        page.locator('#find-routes').click()
+        expect(page.locator('#outbound-results')).to_contain_text('W701')
+        expect(page.locator('#return-results')).to_contain_text('W701')
+        expect(page.locator('main')).not_to_contain_text('W802')
+        # Edit this particular search even if browser history is unavailable.
+        page.evaluate('localStorage.clear()')
+        edit = page.get_by_role('link', name='Edit search').first
+        assert 'csrf' not in edit.get_attribute('href')
+        edit.click()
+        expect(page.locator('#origin-summary')).to_have_text('Warsaw Modlin')
+        expect(page.locator('#start-date')).to_have_value(day)
+        expect(page.locator('#return_trip')).to_be_checked()
+        expect(page.locator('#min-transfer')).to_have_value('180')
+        page.goto(base)
+        page.get_by_label('Go to', exact=True).fill('wmi')
+        page.locator('#find-routes').click()
+        expect(page.locator('#outbound-results')).to_contain_text('W701')
+        expect(page.locator('main')).not_to_contain_text('W802')
+        assert not errors
+        page.close()

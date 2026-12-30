@@ -161,7 +161,7 @@
 
   function renderPlan(plan) {
     lastPlan = plan;
-    reportStatus(plan.message, plan.state === 'ready');
+    reportStatus(plan.message, ['ready', 'paused', 'waiting'].includes(plan.state));
     const badge = panel.querySelector('[data-auto-badge]');
     badge.textContent = plan.enabled ? 'Automatic · free' : 'Automatic checks paused';
     badge.classList.toggle('success', plan.enabled);
@@ -205,15 +205,39 @@
       if (!current || !replacement) continue;
       const active = document.activeElement;
       const keepFilter = id === 'fare-results' && active?.id === 'fare-filter';
-      if (!keepFilter && current.contains(active)) { complete = false; continue; }
+      const focusedTrip = id === 'connections' && active?.matches('.manchester-steps > summary')
+        ? active.parentElement.dataset.journey : null;
+      if (!focusedTrip && !keepFilter && current.contains(active)) { complete = false; continue; }
+      let nextSummary;
       const details = [current, ...current.querySelectorAll('details')];
-      const newDetails = [replacement, ...replacement.querySelectorAll('details')];
+      // A cheaper quote can move a journey down the page. Keep its evidence
+      // open on the same flights, never on whichever card takes its place.
+      const key = (item, index) => item.dataset.journey || item.closest('.manchester-hub')?.id ||
+        (item.classList.contains('more-connections') ? 'more' : index);
+      const open = new Set();
       details.forEach((item, index) => {
-        if (item instanceof HTMLDetailsElement && newDetails[index] instanceof HTMLDetailsElement) {
-          newDetails[index].open = item.open;
+        if (item instanceof HTMLDetailsElement && item.open) open.add(key(item, index));
+      });
+      [replacement, ...replacement.querySelectorAll('details')].forEach((item, index) => {
+        if (!(item instanceof HTMLDetailsElement)) return;
+        item.open = open.has(key(item, index));
+        if (!item.dataset.journey) return;
+        const focused = item.dataset.journey === focusedTrip;
+        if (focused) nextSummary = item.querySelector('summary');
+        if (item.open || focused) {
+          const more = item.closest('.more-connections');
+          if (more) more.open = true;
         }
       });
+      // Keep the disclosure in place when new fares sort above the reader.
+      const oldTop = nextSummary && active.getBoundingClientRect().top;
       current.replaceWith(replacement);
+      if (nextSummary) {
+        nextSummary.focus({preventScroll:true});
+        if (oldTop >= 0 && oldTop < innerHeight) {
+          window.scrollBy({top:nextSummary.getBoundingClientRect().top - oldTop, behavior:'instant'});
+        }
+      }
       if (id === 'fare-results') {
         filterFares();
         if (keepFilter) {

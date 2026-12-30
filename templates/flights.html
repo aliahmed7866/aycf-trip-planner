@@ -1,111 +1,118 @@
 {% extends "base.html" %}
-{% block title %}Flights · AYCF Flight OS{% endblock %}
+{% block title %}Flights · AYCF{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='flights.css', v='20261230') }}">{% endblock %}
+{% block body_class %}flight-board{% endblock %}
 {% block content %}
 {% from "_illustrations.html" import postcard %}
 {{ postcard('warsaw', 'Found flights', 'Saved scan') }}
-<div class="d-flex justify-content-between align-items-center gap-2 flex-wrap mb-3">
-  <div class="muted">Last known AYCF availability, refreshed as each route is checked.</div>
-  <a class="btn btn-outline-light" href="{{ url_for('index') }}">← Planner</a>
-</div>
-
-{% if scope_ctx.run and scope_ctx.run.departure_end %}
-<p class="small muted mb-3">This scan’s departure window ends on <strong><time datetime="{{ scope_ctx.run.departure_end[:10] }}">{{ scope_ctx.run.departure_end[:10] }}</time></strong>. Later dates are outside this scan’s live search window.</p>
-{% endif %}
-
-{% if scope_ctx.partial %}<div class="alert alert-warning">Refresh pending: previously found flights remain visible until their route is checked again. Availability may have changed.</div>{% endif %}
 {% if not scope_ctx.usable %}
-<div class="alert alert-warning"><strong>No completed cache for this scope.</strong><div class="small mt-1">Run the morning scan from Planner first.</div></div>
-{% else %}
-<div class="row g-2 g-md-3 mb-4">
-  <div class="col-6"><div class="surface-flat metric"><div class="metric-kicker">Matching</div><div><div class="metric-value">{{ flights|length }}</div><div class="metric-label">flights</div></div></div></div>
-  <div class="col-6"><div class="surface-flat metric"><div class="metric-kicker">Scope</div><div><div class="metric-value">{{ scope_ctx.pairs|length }}</div><div class="metric-label">routes</div></div></div></div>
-</div>
-
-<section class="surface p-3 p-md-4 mb-4">
-  <div class="d-flex justify-content-between align-items-center gap-3 mb-3"><div><div class="eyebrow mb-1">Filter</div><h2 class="h5 route mb-0">Narrow the inventory</h2></div>{% if filters.get('origin') or filters.get('destination') or filters.get('date') or filters.get('flight') %}<a class="pill" href="{{ url_for('all_flights') }}">× Reset</a>{% endif %}</div>
-  <form method="get" class="row g-3" id="flight-filter-form">
-    <div class="col-md-6">
-      <label class="form-label">Departure</label>
-      <div class="position-relative">
-        <input class="form-control" id="flight-origin-search" value="{{ filters.get('origin','') }}" placeholder="Search departure airports…" autocomplete="off">
-        <input type="hidden" name="origin" id="flight-origin-value" value="{{ filters.get('origin','') }}">
-        <div id="flight-origin-options" class="surface-inset position-absolute w-100 mt-1 p-2" style="z-index:20;max-height:260px;overflow:auto;display:none"></div>
-      </div>
-      <div class="form-text muted">Search and select an airport, or leave blank for any departure.</div>
-    </div>
-    <div class="col-md-6">
-      <label class="form-label" for="flight-destination-search">Destination</label>
-      <div class="position-relative">
-        <input class="form-control" name="destination" id="flight-destination-search" list="flight-destination-options" value="{{ filters.get('destination','') }}" placeholder="Place or airport code, e.g. London or LTN" autocomplete="off">
-        <datalist id="flight-destination-options">{% for name in destinations %}<option value="{{ name }}">{{ airport_code(name) }}</option>{% endfor %}</datalist>
-      </div>
-      <div class="form-text muted">Type a place or airport code. Leave Departure blank to see flights from every origin in this scan.</div>
-    </div>
-    <div class="col-7 col-md-5"><label class="form-label">Travel date</label><input class="form-control" type="date" name="date" value="{{ filters.get('date','') }}" {% if available_dates %}min="{{ available_dates[0] }}" max="{{ available_dates[-1] }}"{% endif %}></div>
-    <div class="col-5 col-md-4"><label class="form-label">Flight no.</label><input class="form-control" name="flight" value="{{ filters.get('flight','') }}" placeholder="W6..." autocomplete="off"></div>
-    <div class="col-md-3 d-grid align-self-end"><button class="btn btn-primary" type="submit">Apply →</button></div>
-  </form>
-  {% if available_dates %}<div class="small muted mt-3">Cached dates: {{ available_dates[0] }} → {{ available_dates[-1] }}. Filters are matched only against this scan.</div>{% endif %}
+<section class="surface board-empty">
+  <h2>No saved flights yet</h2>
+  <p>Start a scan to check your selected routes.</p>
+  <a class="btn btn-primary" href="{{ url_for('index', _anchor='scan-overview') }}">Open scan controls</a>
 </section>
-
-{% if flights %}
-<div class="d-grid gap-2">
-{% for f in flights %}
-{% set shown_origin = f.physical_origin or f.origin %}
-{% set shown_destination = f.physical_destination or f.destination %}
-{% set shown_origin_code = 'LGW' if shown_origin == 'London Gatwick' else ('LTN' if shown_origin == 'London Luton' else ('STN' if shown_origin == 'London Stansted' else airport_code(shown_origin))) %}
-{% set shown_destination_code = 'LGW' if shown_destination == 'London Gatwick' else ('LTN' if shown_destination == 'London Luton' else ('STN' if shown_destination == 'London Stansted' else airport_code(shown_destination))) %}
-<article class="surface-flat flight-card p-3 p-md-4">
-  <div class="d-flex justify-content-between align-items-start gap-3">
-    <div class="min-w-0 flex-grow-1">
-      <div class="d-flex flex-wrap align-items-center gap-2 mb-2"><span class="pill {% if f.check_complete %}success{% endif %}">{% if f.check_complete %}Available when checked{% else %}Awaiting refresh{% endif %}</span><span class="pill mono">{{ f.flight_code or 'Flight' }}</span></div>
-      <div class="route fs-5">
-        {{ shown_origin }}{% if shown_origin == 'London' %} <span class="muted fw-normal">· grouped airports</span>{% elif shown_origin_code %} <span class="muted fw-normal">{{ shown_origin_code }}</span>{% endif %}
-        <span class="muted">→</span>
-        {{ shown_destination }}{% if shown_destination == 'London' %} <span class="muted fw-normal">· grouped airports</span>{% elif shown_destination_code %} <span class="muted fw-normal">{{ shown_destination_code }}</span>{% endif %}
-      </div>
-      <div class="d-flex align-items-baseline gap-2 mt-2"><span class="time">{{ f.departure[11:16] }}</span><span class="muted">→</span><span class="time">{{ f.arrival[11:16] }}</span></div>
-      <div class="small muted mt-1">{{ f.travel_date }}{% if f.duration %} · {{ f.duration }}{% endif %}</div><div class="small muted mt-1">Last checked: {{ f.fetched_at }} UTC</div>
-    </div>
-    <a class="btn btn-outline-light btn-sm px-3" href="{{ url_for('index') }}">Plan</a>
-  </div>
-</article>
-{% endfor %}
-</div>
 {% else %}
-<div class="surface-flat p-5 text-center"><div class="icon-box mx-auto mb-3">⌕</div><h3 class="h5 route">No matches</h3><div class="small muted mt-1">Widen the filters to see more cached availability.</div><a class="btn btn-outline-light mt-3" href="{{ url_for('all_flights') }}">Clear filters</a></div>
+{% set labels = dict(origin='From', destination='To', date='Date', flight='Flight') %}
+<section class="board-tools" aria-label="Find saved flights">
+  <details class="surface board-filters" id="flight-filters">
+    <summary>Filter flights <span>Airport, date or flight number</span></summary>
+    <form method="get" id="flight-filter-form">
+      {% for key in ('origin', 'destination') %}
+      <div>
+        <label for="flight-{{ key }}-search">{{ 'Departure' if key == 'origin' else 'Destination' }}</label>
+        <input class="form-control" type="search" name="{{ key }}" id="flight-{{ key }}-search"
+               list="flight-{{ key }}-options" value="{{ filters[key] }}" placeholder="{{ 'e.g. LPL' if key == 'origin' else 'e.g. WMI' }}" autocomplete="off">
+        <datalist id="flight-{{ key }}-options">
+        {% for city,code in airports[key]|dictsort %}<option value="{{ city }}">{{ code }}</option>{% endfor %}
+        </datalist>
+      </div>
+      {% endfor %}
+      <div>
+        <label for="flight-day">Travel date</label>
+        <input type="date" class="form-control" name="date" id="flight-day" value="{{ filters.date }}">
+      </div>
+      <div>
+        <label for="flight-number">Flight number</label>
+        <input class="form-control" type="search" name="flight" id="flight-number" placeholder="e.g. W6" value="{{ filters.flight }}" autocomplete="off">
+      </div>
+      <button class="btn btn-primary" type="submit">Apply filters</button>
+    </form>
+  </details>
+  {% if active %}
+  <div class="board-active">
+    {% for key,value in active.items() %}
+    <a href="{{ url_for('all_flights', **dict(active, **{key: ''})) }}" aria-label="Remove {{ labels[key]|lower }} filter {{ value }}">{{ labels[key] }} {{ value }} <span aria-hidden="true">×</span></a>
+    {% endfor %}
+    {% if active|length > 1 %}<a class="board-reset" href="{{ url_for('all_flights') }}">Clear all</a>{% endif %}
+  </div>
+  {% endif %}
+  {% if day_options %}
+  <nav class="board-days" aria-label="Flights by departure date">
+    <a href="{{ url_for('all_flights', **dict(active, date='')) }}" {% if not filters.date %}aria-current="page"{% endif %}>All dates<strong>{{ all_dates }}</strong></a>
+    {% for date, label, count in day_options %}
+    <a href="{{ url_for('all_flights', **dict(active, date=date)) }}" {% if filters.date == date %}aria-current="date"{% endif %}>{{ label }}<strong>{{ count }}</strong></a>
+    {% endfor %}
+  </nav>
+  {% endif %}
+</section>
+{% if scope_ctx.partial %}
+<p class="board-pending">Refresh pending · Some seats may have changed. <a href="{{ url_for('index', _anchor='scan-overview') }}">Scan progress</a></p>
+{% endif %}
+{% if flights %}
+<section aria-label="Flight results" id="flight-results">
+  <div class="board-heading">
+    <h2>{{ total }} flight{{ '' if total == 1 else 's' }}</h2>
+    <span>Check seats in Wizz before booking.</span>
+  </div>
+  <div class="board-list">
+  {% for f in flights %}
+    <article class="surface-flat flight-card" aria-label="{{ f.origin }} to {{ f.destination }}, {{ f.flight_code }}">
+      <div class="flight-meta">
+        <strong>{{ f.day.strftime('%a %d %b') }}</strong>
+        <span>{{ f.flight_code or 'Flight' }}</span>
+        <span class="{{ 'verified' if f.status == 'Available when checked' else 'pending' }}">{{ f.status }}</span>
+      </div>
+      <div class="flight-route">
+        {% for endpoint, stamp in [('origin', f.dep), ('destination', f.arr)] %}
+        {% if not loop.first %}<span aria-hidden="true">→</span>{% endif %}
+        <div>
+          <strong>{{ stamp.strftime('%H:%M') }}{% if loop.last and f.overnight %}<sup>{{ '%+d'|format(f.overnight) }}d</sup>{% endif %}</strong>
+          <p>{{ f[endpoint] }}{% set code = airports[endpoint][f[endpoint]] %}{% if code and code != f[endpoint] %} <span>{{ code }}</span>{% endif %}</p>
+        </div>
+        {% endfor %}
+      </div>
+      <footer>
+        <div>{{ 'Local times' if f.local else 'Scan times · verify locally' }}{% if f.duration %} · {{ f.duration }}{% endif %}<br>Last checked: {{ f.checked }}
+          {% if f.opens_at %}<br>Booking opens {{ f.opens_at }}{% endif %}
+        </div>
+        <a class="btn btn-outline-light" href="{{ f.plan }}" aria-label="Plan {{ f.origin }} to {{ f.destination }} on {{ f.travel_date }}">Plan <span aria-hidden="true">→</span></a>
+      </footer>
+    </article>
+  {% endfor %}
+  </div>
+  {% if page_count > 1 %}
+  <nav class="board-pager" aria-label="Flight pages">
+    {% if page > 1 %}<a class="btn btn-outline-light" href="{{ url_for('all_flights', page=page-1, _anchor='flight-results', **active) }}">← Previous</a>{% endif %}
+    <span>{{ page }} of {{ page_count }}</span>
+    {% if page < page_count %}<a class="btn btn-primary" href="{{ url_for('all_flights', page=page+1, _anchor='flight-results', **active) }}">Next →</a>{% endif %}
+  </nav>
+  {% endif %}
+</section>
+{% else %}
+<section class="surface board-empty">
+  {% if active %}
+    <h2>No matches</h2>
+    <p>Try another date or remove a filter to see more flights from this scan.</p>
+    <a class="btn btn-primary" href="{{ url_for('all_flights') }}">Clear filters</a>
+  {% else %}
+    <h2>No upcoming flights in this scan</h2>
+    <p>Check scan progress and which routes are included.</p>
+    <a class="btn btn-primary" href="{{ url_for('index', _anchor='scan-overview') }}">View scan</a>
+  {% endif %}
+</section>
+{% endif %}
+{% if scope_ctx.run and scope_ctx.run.departure_end %}
+<p class="board-foot">Scan covers {{ scope_ctx.pairs|length }} routes through {{ scope_ctx.run.departure_end[:10] }}.</p>
 {% endif %}
 {% endif %}
-{% endblock %}
-{% block scripts %}
-<script>
-(()=>{
-  const origins={{ origins|tojson }}, destinations={{ destinations|tojson }};
-  function searchableSelect(searchId,valueId,boxId,items){
-    const search=document.getElementById(searchId), value=document.getElementById(valueId), box=document.getElementById(boxId);
-    function render(){
-      const q=search.value.trim().toLowerCase();
-      const matches=items.filter(x=>!q||x.toLowerCase().includes(q)).slice(0,50);
-      box.innerHTML='';
-      matches.forEach(x=>{
-        const b=document.createElement('button');
-        b.type='button'; b.className='btn btn-sm btn-outline-light text-start w-100 mb-1'; b.textContent=x;
-        b.addEventListener('click',()=>{search.value=x;value.value=x;box.style.display='none'});
-        box.appendChild(b);
-      });
-      box.style.display=matches.length?'block':'none';
-    }
-    search.addEventListener('input',()=>{value.value='';render()});
-    search.addEventListener('focus',render);
-    document.addEventListener('click',e=>{if(!box.contains(e.target)&&e.target!==search)box.style.display='none'});
-    return {search,value,items};
-  }
-  const origin=searchableSelect('flight-origin-search','flight-origin-value','flight-origin-options',origins);
-  document.getElementById('flight-filter-form').addEventListener('submit',e=>{
-    for(const field of [origin]){
-      if(field.search.value.trim()&&!field.value.value){e.preventDefault();alert('Select an airport from the available options, or clear the field for Any.');return;}
-    }
-  });
-})();
-</script>
 {% endblock %}

@@ -3,7 +3,7 @@ import json
 import os
 from datetime import datetime
 
-from flask import request
+from flask import current_app, request, url_for
 from airport_catalog import airport_code, airport_labels
 from scan_scope import (AIRPORT_GROUPS, normalize_name, journey_hubs, endpoint_matches,
                         endpoint_excluded, endpoint_key, concrete_route_allowed)
@@ -31,21 +31,21 @@ def env_int(name, default, minimum, maximum):
     return bounded_int(os.environ.get(name), default, minimum, maximum)
 
 
-def scanned_departures(db, run_id, scope, today):
+def scanned_airports(db, run_id, scope, today):
     """Map selectable airports to the route keys actually used by this scan.
 
     A completed check covers its requested airports even when no seats
-    appeared. For partial groups only the saved flights identify departures.
+    appeared. For partial groups only the saved flights identify airports.
     """
     if not run_id:
-        return {}
+        return {}, {}
     params = (run_id, today.isoformat())
     with db.connect() as conn:
         flights = conn.execute("""
-            SELECT DISTINCT origin, COALESCE(NULLIF(physical_origin, ''), origin),
+            SELECT DISTINCT origin, destination, COALESCE(NULLIF(physical_origin, ''), origin),
                             COALESCE(NULLIF(physical_destination, ''), destination)
             FROM route_flights WHERE pdf_run_id=? AND travel_date>=?
-            ORDER BY origin, 2, 3""", params).fetchall()
+            ORDER BY origin, destination, 3, 4""", params).fetchall()
         checks = conn.execute("""
             SELECT DISTINCT origin, destination, request_pairs_json, flight_count=0
             FROM route_checks WHERE pdf_run_id=? AND travel_date>=? AND complete=1
@@ -53,33 +53,47 @@ def scanned_departures(db, run_id, scope, today):
 
     bases = {endpoint_key(name): name for name in scope.get('origins', [])}
     labels = airport_labels()
-    departures = {}
+    departures, arrivals = {}, {}
 
-    def add(logical, physical, destination):
+    def add(logical, target, physical, destination):
         if not concrete_route_allowed(physical, destination, scope):
             return
-        key = endpoint_key(physical)
-        # Keep configured names stable for saved searches. Older checks may
-        # contain IATA codes where recent scans use readable names.
-        label = bases.get(key, labels.get(physical.upper(), physical))
-        departures.setdefault(key, (label, logical))
+        # Some older checks use IATA codes. Never assign a city's default
+        # airport to a group such as Warsaw or Rome.
+        for name, route_key, choices in ((physical, logical, departures), (destination, target, arrivals)):
+            key = endpoint_key(name)
+            label = bases.get(key, labels.get(name.upper(), name))
+            choices.setdefault(key, (label, route_key))
 
-    for logical, physical, destination in flights:
-        add(logical, physical, destination)
+    for logical, target, physical, destination in flights:
+        add(logical, target, physical, destination)
     for logical, destination, raw_pairs, empty in checks:
         try:
             pairs = json.loads(raw_pairs) if raw_pairs else []
         except (ValueError, TypeError):
             pairs = []
         if not pairs and empty:
-            add(logical, logical, destination)
+            add(logical, destination, logical, destination)
         if isinstance(pairs, list):
             for pair in pairs:
                 if isinstance(pair, list) and len(pair) == 2 and all(isinstance(s, str) and s for s in pair):
-                    add(logical, *pair)
+                    add(logical, destination, *pair)
 
     order = sorted(departures, key=lambda key: (key not in bases, normalize_name(departures[key][0])))
-    return dict(departures[key] for key in order)
+    return dict(departures[key] for key in order), dict(arrivals.values())
+
+
+def scanned_departures(db, run_id, scope, today):
+    return scanned_airports(db, run_id, scope, today)[0]
+
+
+def planner_url(origins, destinations, start_date, days=1, stops=0, transfer=120, return_date=None):
+    """Link to an editable search without copying the POST or a session token."""
+    if 'index' not in current_app.view_functions:
+        return None
+    return url_for('index', edit='route', origins=origins, destinations=destinations,
+                   start_date=start_date, days=days, max_stops=stops, min_transfer_minutes=transfer,
+                   return_start_date=return_date, _anchor='scan-form')
 
 
 def discovery_origins(departures):
