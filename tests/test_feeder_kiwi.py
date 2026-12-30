@@ -209,3 +209,29 @@ def test_more_carriers_supported_across_google_serpapi_and_manual_entry(code,bra
     with pytest.raises(ValueError):
         normalize_offer(dict(quote, flight_number='U2345'), now=NOW)
     assert fare_airports()['DUB']=='Dublin' and fare_zone('DUB')
+
+
+def test_direct_home_query_uses_foreign_clock_and_isolated_expiring_cache(tmp_path):
+    row = itinerary()
+    leg = row['outbound']
+    leg['route'].reverse()
+    for part in (leg, leg['segments'][0]):
+        part.update({'from': 'BCN', 'to': 'MAN', 'arrivalTime': DAY+'T07:45:00'})
+    client = session(response(dict(structuredContent=data(row)), 2))
+    store = FeederStore(tmp_path / 'cash.db')
+    checks = KiwiChecks(store)
+    def lookup(*a, **kw):
+        return fetch_kiwi(*a, **kw, session=client)
+    assert '1 direct fare' in checks.check('BCN', [DAY], now=NOW, inbound=True, fetcher=lookup)
+    args = client.post.call_args.kwargs['json']['params']['arguments']
+    assert (args['flyFrom'], args['flyTo']) == ('BCN', 'MAN')
+    assert checks.status('BCN', [DAY], now=NOW)['usage'] == 1
+    assert not checks.status('BCN', [DAY], now=NOW)['cached']
+    assert not store.list_offers()
+    fare, = KiwiChecks(store).home_fares('BCN', DAY, now=NOW)
+    assert fare['departure'] == DAY+'T04:25:00+00:00' and fare['arrival'] == DAY+'T06:45:00+00:00'
+    assert not checks.home_fares('BCN', DAY, now=NOW+KIWI_TTL)
+    with pytest.raises(ValueError):
+        checks.check('BCN', WINDOW, now=NOW, inbound=True)
+    with pytest.raises(LookupError):
+        parse_results(data(itinerary()), 'BCN', [DAY], NOW.isoformat(), NOW, inbound=True)

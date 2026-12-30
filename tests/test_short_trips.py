@@ -529,3 +529,88 @@ def test_invalid_deadlines_are_explained_without_search_or_preferences(web, db, 
         assert response.status_code == 400
         assert f'id="{field}-error"' in response.text and message in response.text
         assert 'aria-invalid="true" autofocus' in response.text
+
+
+def test_day_trip_and_local_time_bands_keep_longer_default(db):
+    outward(db, arrival='2026-09-11T09:30')
+    home(db, departure='2026-09-11T21:30', arrival='2026-09-11T23:00')
+    assert not search(db)['total']
+    trip, = search(db, nights=0, depart_band='6', arrive_band='18')['trips']
+    assert (trip['stay_hours'], trip['daytime_hours'], trip['nights']) == (12, 8.5, 0)
+    assert not search(db, nights=1)['total']
+    assert not search(db, nights=0, overnight_mode='only')['total']
+    assert not search(db, nights=0, arrive_band='12')['total']
+    assert not search(db, nights=0, min_daytime_hours=10)['total']
+
+
+@pytest.mark.parametrize('day,nights', [(12, 1), (13, 2), (14, 3)])
+def test_count_local_nights(db, day, nights):
+    outward(db)
+    home(db, departure=f'2026-09-{day}T07:00', arrival=f'2026-09-{day}T09:00')
+    assert search(db, nights=nights)['total'] == 1
+    assert not search(db, nights=0)['total']
+
+
+def test_one_leader_per_destination_before_limit_and_full_expansion(db):
+    for origin, dest, stamp in [('London Luton', 'Budapest', '2026-09-11T06:00'),
+                                ('Budapest', 'Liverpool', '2026-09-13T15:00')]:
+        from datetime import timedelta
+        dep = datetime.fromisoformat(stamp)
+        db.replace_route_check('current', origin, dest, dep.date(), [
+            Flight(origin, dest, f'W6{i:03}', dep + timedelta(minutes=i),
+                   dep + timedelta(hours=3, minutes=i), '', '') for i in range(10)])
+    outward(db, destination='Warsaw Chopin')
+    home(db, destination='Warsaw Chopin')
+    report = search(db, grouped=True)
+    assert report['total'] == 101
+    assert {t['destination']: t['choices'] for t in report['trips']} == {'Budapest': 100, 'Warsaw Chopin': 1}
+    assert len(search(db, focus='Budapest')['trips']) == 100
+    assert len({t['destination'] for t in search(db)['trips']}) == 2
+
+
+def test_different_foreign_airport_requires_distance_and_ground_time(db):
+    from trip_notebook import snapshot_for_result
+    outward(db, destination='Warsaw Modlin')
+    home(db, destination='Warsaw Chopin')
+    assert not search(db, nearby_km=50)['total']
+    assert not search(db, change_minutes=120)['total']
+    trip, = search(db, nearby_km=50, change_minutes=120)['trips']
+    assert trip['change_km'] < 50 and trip['change_minutes'] == 120
+    assert 'Warsaw Chopin' in snapshot_for_result(trip, 'roundtrip')['change_note']
+    assert not search(db, nearby_km=50, change_minutes=240)['total']
+
+
+def test_trip_alert_needs_all_exact_open_observations_and_deduplicates(db, monkeypatch):
+    import watch_service
+    from trip_notebook import save_trip, snapshot_for_result, list_trips, remove_trip
+    from unittest.mock import Mock
+    monkeypatch.setattr('flight_eligibility.now_utc', lambda: NOW)
+    monkeypatch.setattr('trip_alerts.now_utc', lambda: NOW)
+    monkeypatch.setattr(watch_service, 'load_scope', lambda: {})
+    send = Mock(return_value=(True, ''))
+    monkeypatch.setattr(watch_service, '_run_notification', send)
+    outward(db)
+    home(db)
+    with db.connect() as conn:
+        conn.execute("UPDATE route_flights SET fetched_at=?", (NOW.isoformat(),))
+        conn.execute("UPDATE route_checks SET complete=1")
+    plan = snapshot_for_result(search(db)['trips'][0], 'roundtrip')
+    identity, _ = save_trip(plan, watch=True)
+    assert list_trips()[0]['watching']
+    with db.connect() as conn:
+        conn.execute("UPDATE route_checks SET complete=0 WHERE destination='Liverpool'")
+    assert not watch_service.check_watches(db)['notifications']
+    with db.connect() as conn:
+        conn.execute("UPDATE route_checks SET complete=1")
+        conn.execute("UPDATE route_flights SET flight_code='W9' WHERE destination='Liverpool'")
+    assert not watch_service.check_watches(db)['notifications']
+    with db.connect() as conn:
+        conn.execute("UPDATE route_flights SET flight_code='W2' WHERE destination='Liverpool'")
+    assert watch_service.check_watches(db, notify=False)['new_matches'] == 1
+    assert watch_service.check_watches(db)['notifications'] == 1
+    save_trip(plan)
+    assert not watch_service.check_watches(db)['notifications']
+    assert send.call_count == 1
+    remove_trip(identity)
+    save_trip(plan)
+    assert not list_trips()[0]['watching']

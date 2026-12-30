@@ -8,7 +8,7 @@ from flask import Blueprint, abort, flash, redirect, render_template, request, s
 from cache_db import ScanCacheDB
 from airport_resolution import CITY_AIRPORTS, archive_name, is_airport_specific, route_archive_fallback
 from historical_stability import route_intelligence
-from route_history import snapshot_latest_run, stability_rows
+from route_history import flight_history, snapshot_latest_run, stability_rows
 from recommendation_preferences import load_preferred_destinations, save_preferred_destinations
 from scan_scope import DEFAULT_ORIGINS, load_scope, normalize_name, route_allowed, endpoint_excluded, exclusions_fingerprint
 from stability_cache import refresh_stability_cache, upgrade_stability_cache
@@ -151,8 +151,13 @@ def page():
     else:
         rows.sort(key=lambda r: (preferred_key(r), -_score(r), r.get("origin", ""), r.get("destination", "")))
 
+    flight = request.args.get('flight', '').strip()[:16]
+    recent = request.args.get('recent') == '1'
+    sightings = flight_history(flight) if flight or recent else []
+    if not show_excluded:
+        sightings = [row for row in sightings if route_allowed(row['from_airport'], row['to_airport'], scope)]
     return render_template(
-        "stability.html",
+        "stability.html", flight=flight, recent=recent, sightings=sightings,
         has_history=bool(all_rows), rows=rows[:500], stats=cache.get("stats", {}), external=cache.get("external", {}),
         origins=sorted({r["origin"] for r in all_rows} | set(scope.get("origins") or []) | {"London"}),
         destinations=sorted({r["destination"] for r in all_rows} | {"London Gatwick", "London Luton", "London"}),

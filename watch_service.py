@@ -521,6 +521,11 @@ def check_watches(scan_db: Optional[ScanCacheDB] = None, notify: bool = True, pa
             conn.execute("UPDATE flight_watch_matches SET valid_until=NULL WHERE watch_id=?", (watch['id'],))
             conn.execute("UPDATE flight_watches SET last_checked_at=?,last_error=? WHERE id=?",
                          (_now(), message[:500], watch["id"]))
+    try:
+        from trip_alerts import check_trip_alerts
+        check_trip_alerts(scan_db, load_scope(), notify, _run_notification, summary)
+    except (OSError, sqlite3.Error, TypeError, ValueError, KeyError):
+        summary['errors'] += 1
     return summary
 
 

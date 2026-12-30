@@ -1,9 +1,12 @@
 """Read-only short-trip search using the app's current scan identity."""
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
+from decimal import Decimal
+import re
 from journey_coverage import date_coverage
 from flask import Blueprint, render_template, request
 
 from airport_catalog import country_for
+from trip_filters import STAYS, BANDS
 from inbound_coverage import inbound_coverage
 from historical_trips import historical_trip_patterns
 from scan_scope import endpoint_excluded, origin_options, endpoint_matches
@@ -39,16 +42,34 @@ def create_short_trips_blueprint(current_scope_run, db, csrf_ok):
                           if country_for(name) == 'United Kingdom' and not endpoint_excluded(name, scope)})
         defaults = [name for name in options if any(endpoint_matches(name, selected) for selected in scope['origins'])]
         submitted = request.method == 'POST'
-        saved = {} if submitted else load_trip_preferences(options)
+        discover = submitted and request.form.get('discover') == '1'
+        saved = {} if submitted and not discover else load_trip_preferences(options)
         selected_origins = request.form.getlist('origins') if submitted else saved.get('origins', defaults)
         selected_returns = request.form.getlist('returns') if submitted else saved.get('returns', defaults)
-        values = {key: request.form.get(key, default) if submitted else saved.get(key, default) for key, default in {
+        if discover:
+            selected_returns = list(selected_origins)
+        source = request.form if submitted else saved
+        values = {key: source.get(key, saved.get(key, default)) for key, default in {
+            'country': '', 'change_cost': '',
+            'leave_until': '', 'depart_band': '', 'arrive_band': '', 'overnight_mode': '',
+            'avoid_via': '', 'nearby_km': '0', 'change_minutes': '0',
             'leave_after': '', 'return_by': '', 'destination': '', 'min_stay_hours': '24',
             'min_daytime_hours': '8', 'max_stops': '0', 'min_transfer_minutes': '150',
             'max_layover_minutes': '720', 'max_journey_minutes': '0', 'sort_by': 'daytime',
         }.items()}
         destinations = sorted({name for pair in ctx['pairs'] for name in pair
                                if country_for(name) != 'United Kingdom' and not endpoint_excluded(name, scope)})
+        countries = sorted({country_for(name) for name in destinations} - {'Other / unmapped', ''})
+        if discover:
+            values['leave_after'] = request.form.get('start_date', '') + 'T00:00'
+            try:
+                days = int(request.form.get('days', '4'))
+                if not 1 <= days <= 4:
+                    raise ValueError
+                values['leave_until'] = (date.fromisoformat(request.form['start_date']) +
+                                         timedelta(days=days - 1)).isoformat()
+            except (KeyError, ValueError, OverflowError):
+                values['leave_until'] = 'invalid'
         # This is a one-off return from an uncovered search. A normal new visit
         # must still reset the destination and dates.
         if not submitted and request.args.get('destination') in destinations:
@@ -71,8 +92,23 @@ def create_short_trips_blueprint(current_scope_run, db, csrf_ok):
                 errors.append('Choose UK airports from the list.')
             if values['destination'] and values['destination'] not in destinations:
                 errors.append('Choose a destination from the list, or Anywhere.')
-            if values['sort_by'] not in ('daytime', 'travel'):
+            if values['country'] and values['country'] not in countries:
+                errors.append('Choose a country from the list.')
+            if values['change_cost']:
+                if re.fullmatch(r'[0-9]{1,4}(?:[.][0-9]{1,2})?', values['change_cost']):
+                    values['change_cost'] = format(Decimal(values['change_cost']), '.2f')
+                else:
+                    errors.append('Enter the ground transfer estimate in pounds.')
+            if values['sort_by'] not in ('daytime', 'travel', 'fees'):
                 errors.append('Choose a sort order from the list.')
+            if (values['depart_band'] not in BANDS or values['arrive_band'] not in BANDS
+                    or values['overnight_mode'] not in ('', 'hide', 'only')
+                    or values['nearby_km'] not in ('0', '50', '100', '150', '200')
+                    or values['change_minutes'] not in ('0', '120', '180', '240', '360')
+                    or (values['avoid_via'] and values['avoid_via'] not in destinations)):
+                errors.append('Choose one of the listed travel filters.')
+            if values['change_minutes'] != '0' and values['nearby_km'] == '0':
+                errors.append('Choose a nearby airport radius to allow a different airport abroad.')
             if not search_ready:
                 errors.append('Run the current scan before searching for complete trips.')
             def uk_time(field):
@@ -92,11 +128,18 @@ def create_short_trips_blueprint(current_scope_run, db, csrf_ok):
             elif latest and earliest and latest <= earliest:
                 date_errors['return_by'] = 'Choose a UK arrival after your departure or clear the deadline.'
             try:
+                until = date.fromisoformat(values['leave_until']) if values['leave_until'] else None
+                if until and until < (earliest or now).date():
+                    raise ValueError
+            except ValueError:
+                date_errors['leave_until'] = 'Choose a last departure date on or after the first.'
+            nights = STAYS.get(values['min_stay_hours'])
+            try:
                 settings = {}
                 for key, minimum, maximum in [('min_stay_hours', 24, 168), ('min_daytime_hours', 0, 72),
                                               ('max_stops', 0, 2), ('min_transfer_minutes', 120, 600),
                                               ('max_layover_minutes', 0, 2880), ('max_journey_minutes', 0, 5760)]:
-                    value = int(values[key])
+                    value = 24 if key == 'min_stay_hours' and nights is not None else int(values[key])
                     if not minimum <= value <= maximum:
                         raise ValueError('Please choose valid stay and journey limits.')
                     settings[key] = value
@@ -106,8 +149,9 @@ def create_short_trips_blueprint(current_scope_run, db, csrf_ok):
                 errors.append(str(exc) if str(exc).startswith(('Please', 'Maximum')) else 'Please enter valid whole-number limits.')
             if not errors and not date_errors:
                 try:
-                    save_trip_preferences(selected_origins, selected_returns, values)
-                    preferences_saved = True
+                    if not discover and 'focus' not in request.form:
+                        save_trip_preferences(selected_origins, selected_returns, values)
+                        preferences_saved = True
                 except OSError:
                     # A full disk must not prevent searching existing flights.
                     preferences_saved = False
@@ -116,15 +160,28 @@ def create_short_trips_blueprint(current_scope_run, db, csrf_ok):
                     finish = latest.date() if latest else max(start, last or start)
                     window = date_coverage(first, last, start, finish)
             if not errors and not date_errors and (not window or window['covered']):
+                # Focus is a new local search, so the result cap of the overview never
+                # restricts the number of combinations we evaluate for a destination.
+                focus = request.form.get('focus', '')
+                filters = {k: values[k] for k in ('depart_band', 'arrive_band', 'overnight_mode', 'avoid_via')}
                 result = released_short_trips(db, ctx['run_id'], scope, selected_origins, selected_returns,
-                                             leave_after=earliest, return_by=latest, sort_by=values['sort_by'],
-                                             destinations=[values['destination']] if values['destination'] else [], **settings)
-                historical = historical_trip_patterns(scope, selected_origins, selected_returns,
+                    leave_after=earliest, return_by=latest, sort_by=values['sort_by'],
                     destinations=[values['destination']] if values['destination'] else [],
-                    min_stay_hours=settings['min_stay_hours'], min_daytime_hours=settings['min_daytime_hours'],
-                    max_journey_minutes=settings['max_journey_minutes'], leave_after=earliest, return_by=latest)
+                    country=values['country'], change_cost=values['change_cost'],
+                    nights=nights, leave_until=until, grouped=not focus, focus=focus,
+                    nearby_km=int(values['nearby_km']), change_minutes=int(values['change_minutes']),
+                    **filters, **settings)
+                result['focus'] = focus
+                if focus or values['country'] or nights is not None or until or any(filters.values()) or int(values['nearby_km']):
+                    # Old schedule suggestions cannot guarantee these constraints.
+                    historical = None
+                else:
+                    historical = historical_trip_patterns(scope, selected_origins, selected_returns,
+                        destinations=[values['destination']] if values['destination'] else [],
+                        min_stay_hours=settings['min_stay_hours'], min_daytime_hours=settings['min_daytime_hours'],
+                        max_journey_minutes=settings['max_journey_minutes'], leave_after=earliest, return_by=latest)
         coverage = inbound_coverage(db, ctx['run_id'], ctx['pairs'], scope, selected_returns, today=datetime.now(UK_ZONE).date()) if ctx.get('run_id') else None
-        return render_template('short_trips.html', window=window, scan_end=last, presets=weekend_presets(), preferences_saved=preferences_saved, coverage=coverage, search_ready=search_ready, scope_ctx=ctx, uk_options=options,
+        return render_template('short_trips.html', bands=BANDS, country_items=[(c,c) for c in countries], airport_items=[(a,a) for a in destinations], window=window, scan_end=last, presets=weekend_presets(), preferences_saved=preferences_saved, coverage=coverage, search_ready=search_ready, scope_ctx=ctx, uk_options=options,
                                selected_origins=selected_origins, selected_returns=selected_returns,
                                destinations=destinations, values=values, errors=errors, date_errors=date_errors,
                                result=result, historical=historical), (400 if errors or date_errors else 200)

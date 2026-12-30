@@ -84,7 +84,7 @@ def _offer_airport(value):
     return code, zone
 
 
-def normalize_offer(offer, now=None):
+def normalize_offer(offer, now=None, *, inbound=False):
     """Validate a cash observation; prices remain decimal strings in GBP.
 
     Offset-free timestamps are interpreted in the named airport's timezone.
@@ -96,7 +96,10 @@ def normalize_offer(offer, now=None):
     current = _now(now)
     origin, origin_zone = _offer_airport(offer.get('origin'))
     destination, destination_zone = _offer_airport(offer.get('destination'))
-    if origin != 'MAN' or destination == origin:
+    if inbound:
+        if destination != 'MAN' or origin == destination:
+            raise ValueError('Paid returns must fly to Manchester from another airport.')
+    elif origin != 'MAN' or destination == origin:
         raise ValueError('Feeder flights must depart Manchester (MAN) for another airport.')
     try:
         departure = _timestamp(offer.get('departure'), zone=origin_zone)

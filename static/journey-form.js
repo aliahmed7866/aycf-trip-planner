@@ -93,6 +93,10 @@
     const from = origins.length > 0;
     hasDestination = ends.size > 0;
     updateSwap(origins, ends);
+    const discover = form.querySelector('#discover-return');
+    if (discover) discover.hidden = !from || hasDestination || returnTrip.checked ||
+      Boolean(input.value.trim()) || !context.hidden ||
+      originChoices.some(choice => choice.checked && !choice.dataset.country.startsWith('United Kingdom'));
     legacy.value = selected.values().next().value || '';
     // An intermediate keystroke or removed chip must not change the trip type.
     returnTrip.disabled = !returnTrip.checked && (!from || !hasDestination);

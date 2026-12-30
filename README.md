@@ -1,5 +1,42 @@
 # AYCF Live Trip Scanner
 
+## Find a trip with a way home
+
+In **Search**, choose UK departure airports and dates, leave the destination
+empty and tap **Anywhere with a return**. The dates bound the outbound search.
+**Change search** lets you set a separate UK arrival deadline and return
+airports. This reads the current scan. It never starts a new provider search.
+
+**Short trips** defaults to more than 24 hours unless you have saved another
+preference. Select a day trip, one night, two nights or three or more nights.
+Nights count local dates at the arrival airport. Useful daylight counts
+09:00–21:00 after allowing 90 minutes to get out and two hours before flying
+back. For shorter stays, adjust the daytime minimum under **Edit limits**.
+Each destination gets a lead trip before the display limit. Open alternatives
+to search that airport again. A calculation limit or partial scan is flagged.
+
+**Edit limits → Flight times and nearby airports** filters UK start and end
+times, country, overnight travel and one connection airport to avoid.
+A radius expands the selected airports within the scan. Switching airports
+abroad is a separate choice and requires a ground time allowance. Check
+the actual journey and enter its cost if known. Distances are straight-line
+estimates from the bundled [airport coordinates](airport_positions.csv)
+([airportsdata licence](airportsdata-LICENSE)). Air connections always stay
+at the same airport. No airport pair is inferred from an unknown distance.
+
+Open **Route history → Flight number history and recent sightings**, or
+select a flight number on **Flights**, to see first and last observations.
+A reused check counts once. Partial scans can miss flights.
+
+**Save and watch** adds a single Android alert for the exact round trip.
+Use **Saved trips** to start or remove it. The existing watch check compares
+both directions with the latest completed scan. A flight number, airports,
+departure and arrival must all match, and each pass flight needs a recent,
+complete check in its booking window. Manchester fares must still be fresh
+and at or below their saved prices. Manual return fares use the existing
+manual fare lifetime. A sent alert stays recorded across restarts. No new
+background requests, bookings or notification services are enabled.
+
 ## Saved searches and trips
 
 Open **Search → Saved searches** to keep up to eight reusable searches in your
@@ -102,6 +139,15 @@ For a £40 fare, select **All prices** to include it.
 self-transfer details. New quotes appear separately in Saved trips.
 **Find a return** starts a separate search from the final airport at least
 two hours after arrival. The saved outbound does not include a return.
+
+**Plan the journey home** compares direct AYCF returns from that exact airport
+with paid flights to Manchester. Set a UK home-by time, onward ground minutes,
+an optional paid return cap and other expenses in pounds. Use a manual quote or
+request one Kiwi.com check for one foreign airport and local day. This shares
+the existing search quota and cooldown. Quotes expire after 15 minutes and
+are kept separate from Manchester departures. **Save round trip** keeps the
+whole plan and its prices for comparison and export. Check every airline
+before buying. No combination protects a self-transfer.
 
 - A new scan can refresh a Ryanair day after an hour. Routine checks use a
   six-hour cache. Up to 12 requests per rolling day are shared across the

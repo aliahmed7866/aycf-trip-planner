@@ -3,7 +3,7 @@ import json
 import sqlite3
 
 from flask import Blueprint, Response, abort, flash, jsonify, redirect, render_template, request, url_for
-from trip_notebook import PAIR_MIN_HOURS, attach_current_fares, pair_routes, calendar_text, itinerary_text, list_trips, remove_trip, save_trip, snapshot_for_result
+from trip_notebook import PAIR_MIN_HOURS, attach_current_fares, pair_routes, calendar_text, itinerary_text, list_trips, remove_trip, save_trip, set_trip_alert, snapshot_for_result
 
 
 def create_notebook_blueprint(csrf_ok, fare_store=None):
@@ -41,13 +41,22 @@ def create_notebook_blueprint(csrf_ok, fare_store=None):
         compare = [trip for identity in requested for trip in trips if trip['id'] == identity]
         return render_template('saved_trips.html', trips=trips, compare=compare, error=error), (503 if error else 200)
 
+    @bp.post('/saved-trips/<identity>/watch')
+    def watch_trip(identity):
+        try:
+            set_trip_alert(identity, request.form.get('enabled') == '1')
+        except (ValueError, sqlite3.Error, OSError):
+            flash('Could not update this trip alert.', 'warning')
+        return redirect(url_for('notebook.page') + '#trip-' + identity)
+
     @bp.post('/saved-trips')
     def save():
         try:
             value = json.loads(request.form.get('snapshot', ''))
             if 'paired_outbound' in request.form:
                 value = pair_routes(json.loads(request.form['paired_outbound']), value)
-            identity, existed = save_trip(value)
+            watch = request.form.get('watch') == '1'
+            identity, existed = save_trip(value, watch=True) if watch else save_trip(value)
         except (ValueError, TypeError) as exc:
             if request.accept_mimetypes.best == 'application/json':
                 return jsonify(error=str(exc)), 400
@@ -59,6 +68,8 @@ def create_notebook_blueprint(csrf_ok, fare_store=None):
             flash('Could not save this trip. Check free space and try again.', 'warning')
             return redirect(url_for('notebook.page'))
         message = 'Saved trip updated.' if existed else 'Trip saved to your shortlist.'
+        if watch:
+            message += ' Watching the whole trip on this device.'
         if request.accept_mimetypes.best == 'application/json':
             return jsonify(id=identity, message=message, url=url_for('notebook.page'))
         flash(message, 'success')

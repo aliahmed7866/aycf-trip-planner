@@ -232,3 +232,30 @@ def history_stats(path: Optional[str] = None) -> Dict[str, Any]:
             "flights": int(conn.execute("SELECT COUNT(*) c FROM flight_appearances").fetchone()["c"]),
             "db_path": history_db_path(),
         }
+
+
+def flight_history(number='', path=None, limit=60):
+    """Show sightings per physical flight, collapsing reused checks across scans."""
+    import re
+    code = ''.join(number.upper().split())
+    if code and not re.fullmatch(r'[A-Z0-9]{2,8}', code):
+        return []
+    with _connect(path) as conn:
+        where = "AND upper(replace(flight_code,' ',''))=?" if code else ''
+        rows = conn.execute(f"""
+            WITH recent AS (SELECT snapshot_id FROM snapshots ORDER BY snapshot_id DESC LIMIT 2)
+            SELECT upper(replace(flight_code,' ','')) AS number,
+                   coalesce(nullif(physical_origin,''),origin) AS from_airport,
+                   coalesce(nullif(physical_destination,''),destination) AS to_airport,
+                   travel_date, departure_utc,
+                   min(datetime(fetched_at)) AS first_seen, max(datetime(fetched_at)) AS last_seen,
+                   count(DISTINCT datetime(fetched_at)) AS observations,
+                   max(snapshot_id=(SELECT max(snapshot_id) FROM recent)) AS latest,
+                   max(snapshot_id=(SELECT min(snapshot_id) FROM recent)) AS previous
+            FROM flight_appearances
+            WHERE trim(flight_code)<>'' AND datetime(fetched_at) IS NOT NULL {where}
+            GROUP BY number, from_airport, to_airport, travel_date,
+                     coalesce(nullif(departure_utc,''),departure)
+            ORDER BY last_seen DESC, travel_date, number, from_airport, to_airport LIMIT ?
+        """, ([code] if code else []) + [limit]).fetchall()
+    return [dict(row) for row in rows]

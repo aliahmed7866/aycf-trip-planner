@@ -11,7 +11,7 @@
 <p class="small muted">Saved on this device. Confirm availability with the airline before booking.</p>
 {% if error %}<div class="alert alert-warning" role="alert">{{ error }}</div>{% endif %}
 {% macro cost(trip) -%}
-  {% if trip.kind == 'manchester' %}£{{ trip.price_gbp }} + €{{ trip.aycf_total_eur }}{% else %}€{{ trip.aycf_total_eur }} AYCF{% endif %}
+  {% if trip.kind == 'manchester' %}£{{ trip.total_gbp or trip.price_gbp }} + €{{ trip.aycf_total_eur }}{% else %}€{{ trip.aycf_total_eur }} AYCF{% if trip.change_cost %} + £{{ trip.change_cost }} transfer{% endif %}{% endif %}
 {%- endmacro %}
 {% macro flight_codes(trip) -%}
   {{ trip.legs|selectattr('flight_code')|map(attribute='flight_code')|join(' · ') or 'Flight number unknown' }}
@@ -41,9 +41,9 @@
       </tr></thead>
       <tbody role="rowgroup">
         {% call(trip) detail('Leaves') %}{{ trip.legs[0].departure }}<br><span class="muted">{{ trip.legs[0].origin }}</span>{% endcall %}
-        {% if compare|selectattr('kind','equalto','roundtrip')|list %}
+        {% if compare|selectattr('has_return')|list %}
         {% call(trip) detail('Return departure') %}
-          {% if trip.kind == 'roundtrip' %}{{ trip.legs[trip.outbound_count].departure }}<br><span class="muted">{{ trip.legs[trip.outbound_count].origin }}</span>
+          {% if trip.has_return %}{{ trip.legs[trip.outbound_count].departure }}<br><span class="muted">{{ trip.legs[trip.outbound_count].origin }}</span>
           {% else %}No return included{% endif %}
         {% endcall %}
         {% endif %}
@@ -51,7 +51,7 @@
         {% call(trip) detail('Travel time') %}{{ (trip.travel_hours|string ~ 'h') if trip.travel_hours is not none else 'Not established' }} · {{ trip.legs|length }} flight{{ 's' if trip.legs|length != 1 }}{% endcall %}
         {% call(trip) detail('Estimated flight cost') %}
           {{ cost(trip) }}
-          {% if trip.kind == 'manchester' %}<span class="d-block muted">Saved outbound</span>
+          {% if trip.kind == 'manchester' %}<span class="d-block muted">{{ 'Return included' if trip.has_return else 'Saved outbound' }}</span>
           {% if trip.current_fare %}<span class="d-block">Latest fare £{{ trip.current_fare.price_gbp }}</span>{% else %}<span class="d-block">No current matching fare</span>{% endif %}
           {% endif %}
         {% endcall %}
@@ -75,26 +75,41 @@
 <article class="surface-flat p-3 p-md-4 saved-trip-card" id="trip-{{ trip.id }}">
   <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3"><span class="pill {{ 'warning' if trip.past else 'violet' }}">{{ 'Past plan' if trip.past else 'Saved plan' }}</span><label class="small d-flex align-items-center gap-2"><input class="form-check-input m-0" type="checkbox" name="compare" value="{{ trip.id }}" form="compare-trips-form" {% if trip.id in compare|map(attribute='id')|list %}checked{% endif %}>Compare<span class="visually-hidden"> {{ trip.title }} · {{ trip.legs[0].departure }} · {{ flight_codes(trip) }}</span></label></div>
   <h2 class="h4 route">{{ trip.title }}</h2>
-  <p class="small muted">{% if trip.kind == 'roundtrip' %}From {{ trip.legs[0].origin }} · {% endif %}{{ trip.legs|length }} flight{{ 's' if trip.legs|length != 1 }}{% if trip.travel_hours is not none %} · {{ trip.travel_hours }}h travelling{% endif %}</p>
+  <p class="small muted">{% if trip.has_return %}From {{ trip.legs[0].origin }} · {% endif %}{{ trip.legs|length }} flight{{ 's' if trip.legs|length != 1 }}{% if trip.travel_hours is not none %} · {{ trip.travel_hours }}h travelling{% endif %}</p>
   <p class="small fw-bold">{{ trip.status }}</p>
   <p class="mb-2"><strong>{{ trip.legs[0].departure }}</strong><span class="d-block small muted">{{ flight_codes(trip) }} · {{ 'airport local times' if trip.calendar_ready else 'confirm local times' }}</span></p>
-  {% if trip.kind == 'roundtrip' %}<p class="small mb-2">Return from {{ trip.legs[trip.outbound_count].origin }} · <strong>{{ trip.legs[trip.outbound_count].departure }}</strong></p>{% endif %}
+  {% if trip.has_return %}<p class="small mb-2">Return from {{ trip.legs[trip.outbound_count].origin }} · <strong>{{ trip.legs[trip.outbound_count].departure }}</strong></p>{% endif %}
   <p class="small mb-2">Land in {{ trip.legs[-1].destination }} · {{ trip.legs[-1].arrival }}</p>
   {% if trip.kind == 'manchester' %}
-  <p class="small">Saved outbound · {{ trip.airline }} <strong>{{ cost(trip) }}</strong><br>
+  <p class="small">{{ 'Round trip' if trip.has_return else 'Saved outbound' }} · {{ trip.airline }} <strong>{{ cost(trip) }}</strong><br>
   {% if trip.current_fare %}Latest matching fare £{{ trip.current_fare.price_gbp }} · {{ trip.current_fare.observed_at[:16]|replace('T',' ') }} UTC{% else %}No current matching fare{% endif %}</p>
+  {% if trip.has_return %}
+  <p class="small">Outbound £{{ trip.price_gbp }} · {% if trip.return_gbp %}{{ trip.return_airline }} return £{{ trip.return_gbp }}{% else %}AYCF return{% endif %} · Added £{{ trip.extras_gbp }}<br>Separate tickets. Check every seat and fare before paying.</p>
+  {% else %}
+  {% if not trip.past %}{% with snapshot=trip %}{% include '_plan_home.html' %}{% endwith %}{% endif %}
   <p class="small">Separate tickets · Self-transfer · No return included. Check both airlines before paying.</p>
   {% if not trip.past %}<a href="{{ url_for('index', origin=trip.legs[-1].destination, after=trip.legs[-1].arrival_iso, _anchor='route-search-title') }}">Find a return →</a>{% endif %}
+  {% endif %}
   {% else %}
   <p class="small mb-2"><strong>Est. AYCF fees €{{ trip.aycf_total_eur }}</strong> per person, extras excluded</p>
   {% endif %}
+  {% if trip.change_note %}<p class="small">{{ trip.change_note }}</p>{% endif %}
   {% if trip.stay_hours is not none %}<p class="small">{{ trip.stay_hours }}h at destination{% if trip.daytime_hours is not none %} · ≈ {{ trip.daytime_hours }}h useful daytime{% endif %}</p>{% endif %}
   <p class="small muted">Saved <time datetime="{{ trip.updated_at }}">{{ trip.updated_at[:16]|replace('T', ' ') }} UTC</time>. Recheck each seat in Wizz before booking.</p>
   <details class="settings surface-inset p-3 mb-3"><summary aria-label="Flight details · {{ trip.title }} · {{ trip.legs[0].departure }} · {{ trip.legs|map(attribute='flight_code')|join(', ') }}">Flight details <span aria-hidden="true">⌄</span></summary>
-    {% for leg in trip.legs %}<div class="saved-leg"><h3 class="h6">{% if trip.kind == 'roundtrip' and loop.index0 == trip.outbound_count %}Return · {% endif %}{{ leg.origin }} → {{ leg.destination }}</h3><p class="small mb-1">{{ leg.departure }} → {{ leg.arrival }}</p><p class="small muted mb-0">{{ leg.flight_code or 'Flight' }} · airport local times{% if not leg.departure_iso %} · timezone not established{% endif %}</p>{% if leg.checked_utc %}<p class="small muted mb-0">Last check {{ leg.checked_utc[:16]|replace('T', ' ') }} UTC</p>{% endif %}<p class="small mb-0">{{ leg.status }}</p></div>{% endfor %}
+    {% for leg in trip.legs %}<div class="saved-leg"><h3 class="h6">{% if trip.has_return and loop.index0 == trip.outbound_count %}Return · {% endif %}{{ leg.origin }} → {{ leg.destination }}</h3><p class="small mb-1">{{ leg.departure }} → {{ leg.arrival }}</p><p class="small muted mb-0">{{ leg.flight_code or 'Flight' }} · airport local times{% if not leg.departure_iso %} · timezone not established{% endif %}</p>{% if leg.checked_utc %}<p class="small muted mb-0">Last check {{ leg.checked_utc[:16]|replace('T', ' ') }} UTC</p>{% endif %}<p class="small mb-0">{{ leg.status }}</p></div>{% endfor %}
   </details>
   <div class="saved-trip-actions"><a class="btn btn-outline-light btn-sm" href="{{ url_for('notebook.download', identity=trip.id, kind='txt') }}">Download itinerary</a>{% if trip.calendar_ready %}<a class="btn btn-outline-light btn-sm" href="{{ url_for('notebook.download', identity=trip.id, kind='ics') }}">Add to calendar</a>{% endif %}<a class="btn btn-outline-light btn-sm" href="https://multipass.wizzair.com/en/w6/subscriptions/spa/private-page/wallets" rel="noreferrer">Check in Wizz ↗</a></div>
   {% if trip.calendar_ready %}<p class="small muted mt-2">Calendar entries are tentative and shown in your calendar’s timezone.</p>{% else %}<p class="small muted mt-2">Calendar export needs exact timezones. Use the itinerary download for these legacy flight records.</p>{% endif %}
+  {% if trip.watchable or trip.watching %}
+  <form method="post" action="{{ url_for('notebook.watch_trip', identity=trip.id) }}" class="mb-3">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <button class="btn btn-outline-light btn-sm" type="submit" name="enabled" value="{{ '0' if trip.watching else '1' }}">{{ 'Remove trip alert' if trip.watching else 'Watch whole trip' }}</button>
+    {% if trip.alerted %}<span class="small">Alert sent {{ trip.alerted[:16]|replace('T',' ') }} UTC</span>
+    {% elif trip.watching %}<span class="small">Watching all flights{% if trip.alert_error %} · Last notification failed{% endif %}</span>{% endif %}
+    <p class="small muted mt-2">One Android alert when all flights match on a watch check.{% if trip.kind == 'manchester' %} Paid fares must be fresh and at or below saved prices. Refresh them manually.{% endif %} No extra scans.</p>
+  </form>
+  {% endif %}
   <details class="settings remove-saved-trip"><summary class="small muted">Remove from shortlist</summary><form action="{{ url_for('notebook.remove', identity=trip.id) }}" method="post" class="mt-2"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-outline-light btn-sm" type="submit">Remove this saved trip</button></form></details>
 </article>
 {% endfor %}

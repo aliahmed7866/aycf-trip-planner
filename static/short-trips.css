@@ -25,3 +25,6 @@
   .short-trips .postcard .eyebrow { display:none; }
   .short-trips main { padding-top:6px; }
 }
+#short-trip-form :is(input[type=date], .trip-essentials > div) { min-width:0; max-width:100%; }
+#short-trip-form input[type=date] { min-height:44px; }
+#short-trip-form summary span, .short-trip-result { overflow-wrap:anywhere; }

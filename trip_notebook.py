@@ -1,6 +1,7 @@
 """Local itinerary snapshots and portable exports; no network or extra packages."""
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from hashlib import sha256
 import json
 import math
@@ -9,7 +10,7 @@ import re
 from pathlib import Path
 import sqlite3
 
-from airport_catalog import airport_code
+from airport_catalog import airport_code, country_for
 from short_trips import estimate_aycf_fees, flight_local_times, leg_evidence
 from scan_scope import AIRPORT_GROUPS, normalize_name
 
@@ -99,14 +100,62 @@ def normalize_snapshot(value):
                 'stay_hours': _number(value.get('stay_hours')),
                 'daytime_hours': _number(value.get('daytime_hours')),
                 'travel_hours': _number(value.get('travel_hours'))}
+    snapshot['has_return'] = outbound_count < len(legs)
+    if value['kind'] == 'roundtrip' and value.get('change_minutes'):
+        minutes = value['change_minutes']
+        if type(minutes) is not int or minutes < 1 or minutes > 1440:
+            raise ValueError('Invalid ground transfer time.')
+        snapshot['change_minutes'] = minutes
+        if value.get('change_cost'):
+            snapshot['change_cost'] = _money(value['change_cost'])
+        cost = '£' + snapshot['change_cost'] + ' estimated' if snapshot.get('change_cost') else 'cost unknown'
+        snapshot['change_note'] = (f"Ground transfer from {legs[outbound_count-1]['destination']} to "
+                                   f"{legs[outbound_count]['origin']} · {minutes} min allowed, {cost}. Check your route.")
     if value['kind'] == 'manchester':
-        if (len(legs) < 2 or outbound_count != len(legs) or airport_code(legs[0]['origin']) != 'MAN'
+        if (outbound_count < 2 or len(legs) > outbound_count + 1 or airport_code(legs[0]['origin']) != 'MAN'
                 or not all(leg['departure_iso'] for leg in legs)):
             raise ValueError('Choose a complete Manchester outbound.')
         snapshot.update(airline=_text(value.get('airline', ''), 60),
                         price_gbp=_money(value.get('price_gbp')),
                         aycf_total_eur=_money(value.get('aycf_total_eur')))
+        if snapshot['has_return']:
+            _validate_home(snapshot, value)
     return snapshot
+
+
+def _validate_home(snapshot, value):
+    legs = snapshot['legs']
+    home = legs[-1]
+    if any(not airport_code(a['destination']) or airport_code(a['destination']) != airport_code(b['origin'])
+           for a, b in zip(legs, legs[1:])):
+        raise ValueError('Return flights must use the exact arrival airport.')
+    stay = _aware(home['departure_iso']) - _aware(legs[-2]['arrival_iso'])
+    if stay < timedelta(minutes=210):
+        raise ValueError('Allow 3½ hours or more at your destination.')
+    paid = bool(value.get('return_gbp'))
+    if paid:
+        from feeder_trips import normalize_offer
+        fare = normalize_offer(dict(home, airline=value.get('return_airline'), flight_number=home['flight_code'],
+                                    price_gbp=value['return_gbp'], departure=home['departure_iso'],
+                                    arrival=home['arrival_iso'], observed_at=home['checked_utc']), inbound=True)
+        snapshot.update(return_airline=fare['airline'], return_gbp=fare['price_gbp'],
+                        return_source='manual' if value.get('return_source') == 'manual' else 'agency')
+    elif country_for(home['destination']) != 'United Kingdom':
+        raise ValueError('Choose a return to the UK.')
+    pass_legs = legs[1:-1] if paid else legs[1:]
+    days = [leg['departure_iso'][:10] for leg in pass_legs]
+    if any(days.count(day) > 3 for day in days):
+        raise ValueError('Choose at most three AYCF flights per day.')
+    extras = _money(value.get('extras_gbp') or '0')
+    total = Decimal(snapshot['price_gbp']) + Decimal(snapshot.get('return_gbp', '0')) + Decimal(extras)
+    snapshot.update(title=legs[-2]['destination'] + ' return trip from Manchester',
+                    aycf_total_eur=estimate_aycf_fees(len(pass_legs)), extras_gbp=extras,
+                    total_gbp=format(total, '.2f'), stay_hours=round(stay.total_seconds() / 3600, 1))
+
+
+def is_cash_leg(snapshot, index):
+    return snapshot['kind'] == 'manchester' and (index == 0 or
+            (bool(snapshot.get('return_gbp')) and index == len(snapshot['legs']) - 1))
 
 
 def pair_routes(outbound, inbound):
@@ -169,7 +218,7 @@ def snapshot_for_result(result, kind='route'):
         elif legs and all(leg.get('departure_iso') and leg.get('arrival_iso') for leg in legs):
             duration = (_aware(legs[-1]['arrival_iso']) - _aware(legs[0]['departure_iso'])).total_seconds() / 3600
         return normalize_snapshot({'kind': kind, 'legs': legs, 'outbound_count': len(result['outbound']) if kind == 'roundtrip' else len(legs),
-                                   'stay_hours': result.get('stay_hours'), 'daytime_hours': result.get('daytime_hours'), 'travel_hours': duration})
+                                   'change_minutes': result.get('change_minutes'), 'change_cost': result.get('change_cost'), 'stay_hours': result.get('stay_hours'), 'daytime_hours': result.get('daytime_hours'), 'travel_hours': duration})
     except (ValueError, KeyError, TypeError, OverflowError):
         return None
 
@@ -183,9 +232,13 @@ def trip_id(snapshot):
     return sha256(json.dumps(signature, ensure_ascii=False).encode()).hexdigest()[:24]
 
 
+def _notebook_path():
+    return Path(os.environ.get('AYCF_STATE_DIR', Path.home() / '.local/share/aycf')) / 'saved-trips.sqlite3'
+
+
 @contextmanager
 def _connection():
-    root = Path(os.environ.get('AYCF_STATE_DIR', Path.home() / '.local/share/aycf'))
+    root = _notebook_path().parent
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     path = root / 'saved-trips.sqlite3'
     fd = os.open(path, os.O_CREAT | os.O_WRONLY, 0o600)
@@ -195,6 +248,9 @@ def _connection():
     try:
         with db:
             db.execute('CREATE TABLE IF NOT EXISTS saved_trips (id TEXT PRIMARY KEY, snapshot TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)')
+            db.execute('''CREATE TABLE IF NOT EXISTS trip_alerts (
+                id TEXT PRIMARY KEY, matched_at TEXT, sent_at TEXT,
+                lease_until REAL NOT NULL DEFAULT 0, error TEXT)''')
             yield db
     finally:
         db.close()
@@ -207,7 +263,7 @@ def _plan_status(snapshot, now):
     messages = []
     for i, leg in enumerate(snapshot['legs']):
         dep = _aware(leg['departure_iso']).astimezone(UTC) if leg['departure_iso'] else None
-        cash = i == 0 and snapshot['kind'] == 'manchester'
+        cash = is_cash_leg(snapshot, i)
         notes = []
         if not dep:
             notes.append('Verify times')
@@ -234,8 +290,28 @@ def _plan_status(snapshot, now):
     return ' · '.join(dict.fromkeys(messages)) or 'Available when checked'
 
 
-def save_trip(value):
+def watchable(snapshot):
+    return (snapshot['kind'] in ('roundtrip', 'manchester') and snapshot['has_return']
+            and all(leg['departure_iso'] and leg['flight_code'].strip() and airport_code(leg['origin'])
+                    and airport_code(leg['destination']) for leg in snapshot['legs']))
+
+
+def set_trip_alert(identity, enabled):
+    with _connection() as db:
+        db.execute('BEGIN IMMEDIATE')
+        if enabled:
+            row = db.execute('SELECT snapshot FROM saved_trips WHERE id=?', (identity,)).fetchone()
+            if not row or not watchable(normalize_snapshot(json.loads(row['snapshot']))):
+                raise ValueError('Choose a return trip with exact times and flight numbers.')
+            db.execute('INSERT OR IGNORE INTO trip_alerts(id) VALUES (?)', (identity,))
+        else:
+            db.execute('DELETE FROM trip_alerts WHERE id=?', (identity,))
+
+
+def save_trip(value, *, watch=False):
     snapshot = normalize_snapshot(value)
+    if watch and not watchable(snapshot):
+        raise ValueError('Choose a return trip with exact times and flight numbers.')
     identity = trip_id(snapshot)
     from flight_eligibility import now_utc
     instant = now_utc()
@@ -243,7 +319,7 @@ def save_trip(value):
         if not leg['departure_iso']:
             continue
         dep = _aware(leg['departure_iso']).astimezone(UTC)
-        cash = index == 0 and snapshot['kind'] == 'manchester'
+        cash = is_cash_leg(snapshot, index)
         closed = dep <= instant if cash else leg_evidence(dep, leg['checked_utc'], instant)['window'] == 'closed'
         if closed:
             raise ValueError('A flight has departed or booking has closed. Search again.')
@@ -255,12 +331,15 @@ def save_trip(value):
             raise ValueError('Your shortlist has 100 trips. Remove one before saving another.')
         db.execute('INSERT INTO saved_trips VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET snapshot=excluded.snapshot, updated_at=excluded.updated_at',
                    (identity, json.dumps(snapshot, ensure_ascii=False), now, now))
+        if watch:
+            db.execute('INSERT OR IGNORE INTO trip_alerts(id) VALUES (?)', (identity,))
     return identity, bool(exists)
 
 
 def list_trips():
     with _connection() as db:
-        rows = db.execute('SELECT * FROM saved_trips ORDER BY updated_at DESC, id LIMIT ?', (MAX_TRIPS,)).fetchall()
+        rows = db.execute('''SELECT s.*, a.id AS watched, a.sent_at, a.error FROM saved_trips s
+                             LEFT JOIN trip_alerts a ON a.id=s.id ORDER BY s.updated_at DESC, s.id LIMIT ?''', (MAX_TRIPS,)).fetchall()
     result = []
     from flight_eligibility import now_utc
     now = now_utc()
@@ -273,6 +352,8 @@ def list_trips():
             calendar_ready = all(leg['departure_iso'] and leg['arrival_iso'] for leg in legs)
             past = bool(calendar_ready and _aware(legs[-1]['arrival_iso']) < now)
             result.append(dict(snapshot, id=row['id'], created_at=row['created_at'], updated_at=row['updated_at'],
+                               watchable=watchable(snapshot) and _aware(legs[0]['departure_iso']) > now,
+                               watching=bool(row['watched']), alerted=row['sent_at'], alert_error=row['error'],
                                calendar_ready=calendar_ready, past=past, status=_plan_status(snapshot, now)))
         except (ValueError, TypeError, KeyError):
             continue
@@ -305,6 +386,7 @@ def attach_current_fares(trips, store):
 
 def remove_trip(identity):
     with _connection() as db:
+        db.execute('DELETE FROM trip_alerts WHERE id=?', (identity,))
         return db.execute('DELETE FROM saved_trips WHERE id=?', (identity,)).rowcount > 0
 
 
@@ -313,14 +395,21 @@ def itinerary_text(trip):
                     else 'Recheck each flight in Wizz.')
     rows = [trip['title'], 'Saved plan, not a booking. ' + confirmation,
             'Saved: ' + trip['updated_at'], 'Times below are local to each airport.', '']
-    if trip['kind'] == 'manchester':
+    if trip.get('change_note'):
+        rows.extend([trip['change_note'], ''])
+    if trip.get('total_gbp'):
+        rows.extend([f"Outbound {trip['airline']} £{trip['price_gbp']}",
+                     f"Return {trip['return_airline']} £{trip['return_gbp']}" if trip.get('return_gbp') else 'AYCF return',
+                     f"Added costs £{trip['extras_gbp']} · Combined £{trip['total_gbp']} + €{trip['aycf_total_eur']} AYCF",
+                     'Separate tickets. Self-transfer. Recheck every fare.', ''])
+    elif trip['kind'] == 'manchester':
         rows.extend([f"Saved outbound: {trip['airline']} £{trip['price_gbp']} + €{trip['aycf_total_eur']} AYCF",
                      'Separate tickets. Self-transfer. No return included. Recheck the airline fare.', ''])
     else:
         rows.extend([f"Est. AYCF fees €{estimate_aycf_fees(len(trip['legs']))} per person, extras excluded.", ''])
     for index, leg in enumerate(trip['legs']):
         if index == 0:
-            rows.append('Outbound' if trip['kind'] == 'roundtrip' else 'Route')
+            rows.append('Outbound' if trip.get('has_return') else 'Route')
         elif index == trip['outbound_count']:
             rows.append('Return')
         rows.extend([f"{leg['flight_code'] or 'Flight'} · {leg['origin']} → {leg['destination']}",
@@ -362,7 +451,7 @@ def calendar_text(trip):
                       'DTSTAMP:' + utc(trip['updated_at']), 'DTSTART:' + utc(leg['departure_iso']), 'DTEND:' + utc(leg['arrival_iso']),
                       'SUMMARY:' + _ical_text(f"Planned: {leg['origin']} → {leg['destination']} ({leg['flight_code'] or 'flight'})"),
                       'LOCATION:' + _ical_text(leg['origin']),
-                      'DESCRIPTION:' + _ical_text('Saved AYCF plan, not a booking. Confirm the times and availability with the airline.\n' + leg['departure'] + ' → ' + leg['arrival'] + ' (airport local times)'),
+                      'DESCRIPTION:' + _ical_text('Saved AYCF plan, not a booking. Confirm the times and availability with the airline.\n' + leg['departure'] + ' → ' + leg['arrival'] + ' (airport local times)' + ('\n' + trip['change_note'] if trip.get('change_note') and index == trip['outbound_count'] else '')),
                       'STATUS:TENTATIVE', 'TRANSP:TRANSPARENT', 'END:VEVENT'])
     lines.append('END:VCALENDAR')
     return '\r\n'.join(_fold(line) for line in lines) + '\r\n'

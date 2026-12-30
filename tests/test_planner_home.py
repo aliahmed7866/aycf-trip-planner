@@ -1016,3 +1016,45 @@ def test_planning_from_a_flight_keeps_exact_airports_date_and_filters(flight_boa
         expect(page.locator('main')).not_to_contain_text('W802')
         assert not errors
         page.close()
+
+
+def test_anywhere_return_from_search_keeps_dates_and_saves_whole_trip(flight_board_app, browser):
+    from playwright.sync_api import expect
+    app, _, _ = flight_board_app
+    day = (date.today() + timedelta(days=1)).isoformat()
+    server = make_server('127.0.0.1', 0, app, threaded=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    page = browser.new_page(viewport={'width': 320, 'height': 780})
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.set_default_timeout(6000)
+    try:
+        page.goto(f'http://127.0.0.1:{server.server_port}/')
+        page.locator('#origin-picker summary').click()
+        page.get_by_label('Liverpool', exact=True).check()
+        page.locator('#origin-done').click()
+        page.locator('#start-date').fill(day)
+        page.locator('#search-days').select_option('1')
+        page.locator('#discover-return').click()
+        expect(page.locator('#leave-until')).to_have_value(day)
+        expect(page.locator('input[name=returns]:checked')).to_have_value('Liverpool')
+        page.locator('#trip-search > summary').click()
+        page.locator('#min-stay').select_option('night1')
+        page.locator('#trip-limits > summary').click()
+        page.locator('#daytime').select_option('4')
+        page.get_by_role('button', name='Find complete trips').click()
+        expect(page.locator('.short-trip-result')).to_have_count(2)
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.get_by_role('button', name='Save and watch').first.click()
+        expect(page.get_by_text('Watching ✓')).to_be_visible()
+        page.get_by_text('View saved trips →').first.click()
+        expect(page.get_by_role('button', name='Remove trip alert')).to_be_visible()
+        page.get_by_role('button', name='Remove trip alert').click()
+        expect(page.get_by_role('button', name='Watch whole trip')).to_be_visible()
+        assert not errors
+    finally:
+        page.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)

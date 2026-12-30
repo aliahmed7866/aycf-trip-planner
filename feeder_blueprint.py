@@ -103,6 +103,8 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
     free_feed = FreeFareFeed(store)
     google = GooglePageChecks(store)
     kiwi = KiwiChecks(store)
+    from manchester_returns import register_home
+    register_home(bp, current_scope_run, db, csrf_ok, kiwi)
     airports = fare_airports()
     poll_cache = ManchesterStatus(db, store)
 

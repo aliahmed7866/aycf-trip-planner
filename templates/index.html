@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Plan a trip · AYCF{% endblock %}
 {% block body_class %}planner-home{% endblock %}
-{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='planner-home.css', v='20261230-swap') }}">{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='planner-home.css', v='20261230-trips') }}">{% endblock %}
 {% block content %}
 {% set system = navigation_items|default([])|selectattr('endpoint', 'equalto', 'system_health.page')|first %}
 {% set short_trips = navigation_items|default([])|selectattr('endpoint', 'equalto', 'short_trips.page')|first %}
@@ -130,7 +130,9 @@
         </div>
       </details>
 
-      <div class="search-submit"><button class="btn btn-primary" id="find-routes" type="submit" {% if not scope_ctx.usable %}disabled aria-describedby="search-availability"{% endif %}>Find routes {{ icon('all_flights') }}</button><p id="search-availability">{% if scope_ctx.partial %}Search saved flights · availability may have changed{% elif scope_ctx.usable %}Saved scan · recheck seats before booking{% else %}Search becomes available after flights have been scanned.{% endif %}</p></div>
+      <div class="search-submit"><button class="btn btn-primary" id="find-routes" type="submit" {% if not scope_ctx.usable %}disabled aria-describedby="search-availability"{% endif %}>Find routes {{ icon('all_flights') }}</button>
+        {% if short_trips and scope_ctx.usable %}<button hidden id="discover-return" class="btn btn-outline-light mt-2" type="submit" name="discover" value="1" formaction="{{ short_trips.href }}">Anywhere with a return</button>{% endif %}
+        <p id="search-availability">{% if scope_ctx.partial %}Search saved flights · availability may have changed{% elif scope_ctx.usable %}Saved scan · recheck seats before booking{% else %}Search becomes available after flights have been scanned.{% endif %}</p></div>
       <noscript><p class="home-notice">Enable JavaScript to select destinations and use the route builder.</p></noscript>
     </form>
     <details class="saved-searches" id="saved-searches" hidden>
@@ -188,6 +190,6 @@
 </div>
 {% endblock %}
 {% block scripts %}
-<script src="{{ url_for('static', filename='journey-form.js', v='20261230-swap') }}" defer></script>
+<script src="{{ url_for('static', filename='journey-form.js', v='20261230-trips') }}" defer></script>
 {% if progress_url and not login_notice %}<script src="{{ url_for('static', filename='scan-progress.js', v='20261229') }}" defer></script>{% endif %}
 {% endblock %}
