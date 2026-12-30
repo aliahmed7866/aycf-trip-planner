@@ -8,11 +8,19 @@ options are remembered. Dates move forward from today when reused; review the
 filled form before searching. **Reuse last search** restores your most recent
 submitted search. These controls never start a scan automatically.
 
-Use **Save trip** on route or short-trip results, then **More → Saved trips** to
-compare two or three options. Download a text itinerary for offline reading or
+Use **Save trip** on a route or short trip. For a return search, you can browse
+both lists independently or use **Choose outbound** to match return flights.
+Matches return between the same two endpoints, allow at least two hours after arrival
+and respect the limit of three AYCF flights per day. **Save round trip** keeps
+both directions in one plan. **Clear outbound** restores independent browsing.
+Short trips uses the stay limits you set there.
+
+In **More → Saved trips**, select two or three cards and use the comparison
+button beside your latest selection. Download a text itinerary for offline reading or
 an `.ics` file to import tentative flight plans into your calendar. Calendar
 export is available only when the app can establish exact airport timezones.
-Saved plans are snapshots, not bookings or current seat guarantees.
+The saved flight details stay in place as booking windows and check ages change.
+Confirm seats and fares with the airlines before paying.
 
 The shortlist survives scan refreshes and is stored in `saved-trips.sqlite3`
 under `AYCF_STATE_DIR` (normally `~/.local/share/aycf`). It is shared by users of
@@ -24,9 +32,10 @@ Read the [research and implementation notes](docs/FREE_TECH_ENHANCEMENTS.md).
 
 ## Manchester connections
 
-The **Manchester connections** shortcut on Search shows the cheapest current
-one-way cash fare in the four-day window. That price covers just the first
-flight. Open the shortcut to see which flights connect to AYCF.
+The **Manchester connections** shortcut on Search can reopen a recently
+matched connection. If it says **Onward connection unconfirmed**, the link
+opens the advertised first flight's airport and date. The price in pounds
+covers the Manchester flight only.
 
 **Find fares** checks one exact airport for one day or all four
 Manchester dates. Type an airport code such as BCN or choose an airport
@@ -51,7 +60,7 @@ The default search pairs Manchester flights **under £40 per adult**
 with up to two AYCF flights to any known overseas destination in your
 current scan. Any exact airport with a suitable Wizz departure can be the
 first connection. A second Wizz flight still needs an approved transfer
-airport. In **Filters → Destination**, select an individual country or
+airport. In **Filters → Final destination**, select an individual country or
 the original group of Egypt, Saudi Arabia, Georgia and Armenia. Choose
 **All prices** to compare higher fares that meet the same airport and timing
 rules. **All prices** also accepts manual quotes at £40 and above. The automated
@@ -69,18 +78,21 @@ find any onward flights. On completion, partial results or a current scan,
 AYCF checks for gaps and rematches all fresh prices. The existing Termux
 scheduler can catch up with the page closed. Android must allow Termux to run.
 
-**Tap a day** to select the date you leave Manchester. To catch an onward
-flight on that date, tap **First Wizz flight** under the dates. This uses the
-local day at the connecting airport and includes earlier Manchester departures
+Choose **Leave MAN** or **First Wizz flight** above the date tiles, then tap
+a day. **First Wizz flight** uses the local day at the connecting airport
+and includes earlier Manchester departures
 within your transfer limits. Both dates can also be set separately in
 **Filters**. Connections are shown in pages of 24.
 
-The day tiles show the airport
-alongside the fare, prioritising flights that connect. **Airport prices from
-MAN** lists the individual departures, even when multiple flights serve the
-same airport. Filter by name, airport code, airline or flight number. The
-list includes other fares for comparison and explains exclusions. A missing
-price means there is no current quote to show. Other flights may exist.
+Use **Fly via** for the connecting airport. **Filter direct fares only**
+searches all saved departures by name, code, airline or flight number.
+Open the journeys for a specific departure to narrow the connections too.
+For a £40 fare, select **All prices** to include it.
+
+**Save outbound** keeps the quoted fare, AYCF fees, check times and
+self-transfer details. New quotes appear separately in Saved trips.
+**Find a return** starts a separate search from the final airport at least
+two hours after arrival. The saved outbound does not include a return.
 
 - A new scan can refresh a Ryanair day after an hour. Routine checks use a
   six-hour cache. Up to 12 requests per rolling day are shared across the
@@ -273,18 +285,27 @@ coverage settings.
 Use **Browse flights** to see how many saved flights match each date.
 Filter by departure, destination or flight number. An airport code such as
 WMI selects Warsaw Modlin specifically. Choose **Plan** to fill in the
-airports and day for a direct search. When local times are known, the
-Flights page hides past departures and flights leaving in under three hours.
-Flights whose booking window opens later stay visible. The list and date
-counts use the same cutoff. Saved scan records are kept.
-Always check availability in Wizz before booking.
+airports and day for a direct search. When local times are known,
+Flights and Search hide departed flights and flights leaving in under three
+hours. Later booking windows and stale checks stay labelled. Search shows
+which dates the scan covers and distinguishes missing checks from checks
+that found no seats. Always confirm availability in Wizz before booking.
+
+In **Watches**, enter an airport name or code. A flight can trigger an alert
+only with a complete check, known airports and times, an observation no more
+than 24 hours old and a departure 3 to 72 hours away. Watches retain prior
+evidence while a new scan is pending.
 
 On route results, type an airport, code or flight number to narrow the
 loaded journeys. **Filters** contains the transfer, duration and stop
 options. **Edit search** reopens that search with its dates and airports
 even after another search in a separate tab.
 
-The shared navigation keeps Search, Short trips, Flights and Watches visible; **More** contains Manchester connections, stability, scan settings, system status and app installation. On phones the form appears before the secondary tools.
+Search, Short trips, Flights and Watches stay visible in the navigation.
+Open **More → Route history** to explore past departures. In **Recommended trips**,
+**Preview trips**
+leaves future scans unchanged. **Save scan priorities** applies your chosen
+destinations to future scans.
 
 The web UI normally uses the latest morning database snapshot, so searches should make **zero live Wizz requests**. It supports:
 
@@ -550,12 +571,12 @@ change. Yesterday's observations, failed requests and unknown responses cannot
 establish today's availability. Old partial rows without per-airport proof must
 be verified once; the new ledger preserves successes thereafter.
 
-**Clear pending & resume** backs up the database, clears failed/pending scheduling
+**Retry stuck checks** backs up the database, clears failed/pending scheduling
 records and retains all verification markers and saved flights. During a cooldown
 it queues the resume without changing Wizz's deadline. The legacy clear-button
 URL also uses this safe behavior. CLI: `python termux/runtime.py pending`.
-**Full rescan** is separate and requires an explicit confirmation checkbox; its
-CLI equivalent is `python termux/runtime.py fresh`. Only this deliberate action
+**Repeat all checks** requires a confirmation checkbox before a full rescan.
+Its CLI equivalent is `python termux/runtime.py fresh`. Only this deliberate action
 invalidates current/future verification, once, while retaining saved flights and
 creating a backup. It does not bypass cooldowns or active scan locks.
 
@@ -603,8 +624,8 @@ one diagnostic per hour across restarts and respect the normal request
 budget, HTTP 418 stops and HTTP 429 cooldowns. Neither launches Chrome or ADB.
 Set `AYCF_AUTO_REFRESH_WIZZ_SESSION=false` to disable automatic renewal.
 
-Use **Run AYCF morning scan** to resume unfinished work manually;
-**Clear pending & resume** also clears stale retry records without repeating successful checks.
+Use **Run scan** to resume unfinished work manually.
+**Retry stuck checks** also clears stale retry records without repeating successful checks.
 System status shows live airport-based ETA,
 completed groups and flight counts. Diagnostic exports include the latest run's
 ID, worker revision, start/end state, progress and effective pacing, separately

@@ -38,11 +38,17 @@ The scanner is intentionally browser-independent during normal operation.
 4. Scheduled repairs never start ADB or launch Chrome. If Wizz declines the login or requests verification, AYCF pauses unattended sign-in across restarts. Two unconfirmed sign-ins also pause renewal. A network failure keeps the scan pending with increasing delays from 15 minutes to six hours. Android may delay a wake further.
 5. A successful repair resumes unfinished work, even outside the morning window. A completed daily scan stays complete. The existing HTTP 418 pause and HTTP 429 cooldown take priority.
 
+### First sign-in
+
+In Search, choose **Set up Wizz**. On the phone, open **Sign in with email or username**
+and choose **Verify and save**. Select **Use signed-in Chrome session** if Chrome
+is already connected. Once AYCF verifies flight access, choose **Run first scan**.
+
 ### If the planner shows a sign-in pause
 
-Open **More → System status → Wizz sign-in** on the phone. The latest reason and the last successful check are shown separately. Cached flight searches stay available.
+Open **More → System status** on the phone. Look for **Restore Wizz sign-in** or **Wizz sign-in**. The latest reason and the last successful check are shown separately. Cached flight searches stay available.
 
-- If the account details still work on Wizz, choose **Repair Wizz authentication** once. AYCF checks the encrypted session before attempting a new sign-in.
+- If the account details still work on Wizz, choose **Check saved sign-in** once. AYCF checks the encrypted session before attempting a new sign-in.
 - If the details changed, use **Change saved Wizz login → Verify and save** on the local phone. The encrypted login is replaced only after a flight access check succeeds. The app never displays the stored password.
 - If Wizz requires verification, complete it on the Wizz Multipass page in Android Chrome. Leave the page open and choose **Use signed-in Chrome session**. Only this import needs the paired wireless debugging connection. If setting up a phone with no captured request, use `bash termux/connect-wizz-chrome.sh` for the initial capture.
 - If a retry time is shown, let the supervisor retry. A full rescan is unnecessary for sign-in or connectivity problems.
