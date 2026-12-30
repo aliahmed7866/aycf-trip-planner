@@ -48,7 +48,11 @@ same seller replaces its older price. A partial search can miss flights.
 An empty search cannot establish that a flight has sold out.
 
 The default search pairs Manchester flights **under £40 per adult**
-with up to two AYCF flights to Egypt, Saudi Arabia, Georgia or Armenia. Choose
+with up to two AYCF flights to any known overseas destination in your
+current scan. Any exact airport with a suitable Wizz departure can be the
+first connection. A second Wizz flight still needs an approved transfer
+airport. In **Filters → Destination**, select an individual country or
+the original group of Egypt, Saudi Arabia, Georgia and Armenia. Choose
 **All prices** to compare higher fares that meet the same airport and timing
 rules. **All prices** also accepts manual quotes at £40 and above. The automated
 budget and SerpApi allowance stay the same.
@@ -65,7 +69,13 @@ find any onward flights. On completion, partial results or a current scan,
 AYCF checks for gaps and rematches all fresh prices. The existing Termux
 scheduler can catch up with the page closed. Android must allow Termux to run.
 
-**Tap a day** to see its journeys and prices. The day tiles show the airport
+**Tap a day** to select the date you leave Manchester. To catch an onward
+flight on that date, tap **First Wizz flight** under the dates. This uses the
+local day at the connecting airport and includes earlier Manchester departures
+within your transfer limits. Both dates can also be set separately in
+**Filters**. Connections are shown in pages of 24.
+
+The day tiles show the airport
 alongside the fare, prioritising flights that connect. **Airport prices from
 MAN** lists the individual departures, even when multiple flights serve the
 same airport. Filter by name, airport code, airline or flight number. The
@@ -94,6 +104,17 @@ price means there is no current quote to show. Other flights may exist.
   searches, and 220 per rolling 31 days. SerpApi can be paused independently.
 
 **Check hubs** shows missing connections first, with the local arrival window.
+The ranking favours distinct onward destinations, direct options and evidence
+of a Manchester route. Previous departure dates from the past 28 days can
+guide that ranking but cannot supply a current price. A suggested hub still
+needs a matching flight from Manchester. For a missed connection the fare
+list shows the time shortfall or excess and the relevant local deadline.
+
+Where available, **Check hubs · free** looks up to five suggested airports
+on one Manchester date in a single Google Flights check. It shares the
+existing Google allowance and reuses recent checks. Automatic checks favour
+the selected day and dates with fewer connections within the same limits.
+Ryanair has a separate allowance. These checks do not start a Wizz scan.
 Open **Arrival windows and booking links** to check Google or use a dated
 Google Flights or Skyscanner link. To save a flight from another page, use **Add a fare** and **Fill in
 details**. Pasted text stays in the browser. Review the times, dates, flight

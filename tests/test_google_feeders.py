@@ -298,6 +298,72 @@ def test_automatic_page_checks_rotate_unmatched_groups_and_reserve_manual_capaci
     assert fetch.call_count == 7
 
 
+def test_broad_gap_checks_prefer_selected_and_poorly_covered_days(tmp_path):
+    from feeder_free_store import FreeFareFeed
+    store = FeederStore(tmp_path/'quotes.db')
+    FreeFareFeed(store)
+    pages = GooglePageChecks(store)
+    days = [DAY, '2026-09-18', '2026-09-19', '2026-09-20']
+    hubs = ('BUD', 'WAW', 'BGY', 'GDN', 'MXP', 'PSA', 'RZE', 'KRK')
+    ranked = [dict(hub=h, date=d) for d in days for h in hubs]
+    report = dict(opportunities=[], all_destinations=True)
+    covered = set()
+    # The first two dates have two connected airports and the third has
+    # one. On the fourth, a quote exists but its flight arrives too late.
+    for day in days:
+        for hub in (hubs[:2] if day in days[:2] else hubs[:1]):
+            arrival = 'T15:00:00+00:00' if day == days[-1] else 'T09:30:00+00:00'
+            store.save_offer(dict(parse(page_row())[0], destination=hub,
+                                  departure=day+'T07:00:00+00:00', arrival=day+arrival))
+            report['opportunities'].append(dict(
+                hub=hub, id=hub+day, wizz_legs=1, oldest_checked=NOW.isoformat(),
+                first_departure=day+'T14:00:00+00:00', final_arrival=day+'T17:00:00+00:00'))
+            if day != days[-1]:
+                covered.add((hub, day))
+    order = [days[3], days[2], days[0], days[1]]
+    assert pages.due_days(report, ranked, days, now=NOW, covered=covered) == order
+    assert pages.due_days(report, ranked, days, now=NOW) == order
+    report['preferred_day'] = days[1]
+    assert pages.due_days(report, ranked, days, now=NOW) == [days[1], *order[:3]]
+    assert pages.status(NOW)['usage'] == 0
+    fetch = Mock(return_value=[])
+    first = pages.fill_gaps(report, ranked, days, now=NOW, fetcher=fetch, limit=1)
+    assert first[0]['date'] == days[1] and first[0]['hubs'] == list(hubs[2:7])
+    # An explicit date cannot override the day cooldown.
+    assert pages.due_days(report, ranked, days, now=NOW) == order[:3]
+    pages.fill_gaps(report, ranked, days, now=NOW, fetcher=fetch)
+    del report['preferred_day']
+    later = NOW + timedelta(hours=2)
+    last = pages.fill_gaps(report, ranked, days, now=later, fetcher=fetch)
+    assert [r['date'] for r in last] == order[:2]
+    assert last[0]['hubs'][:3] == list(hubs[5:])
+    assert fetch.call_count == pages.status(later)['automatic'] == 6
+    assert not pages.due_days(report, ranked, days, now=later)
+
+
+def test_manual_groups_reuse_each_recent_pair_under_the_shared_lock(tmp_path):
+    store = FeederStore(tmp_path/'quotes.db')
+    pages, other = GooglePageChecks(store), GooglePageChecks(store)
+    fetch = Mock(return_value=[])
+    pages.check(('BUD', 'WAW'), DAY, now=NOW, fetcher=fetch)
+    # Cached airports at the start and middle must neither suppress
+    # unqueried airports nor consume any more slots themselves.
+    result = other.check(['WAW', 'GDN', 'BUD', 'MXP', 'GDN'], DAY, now=NOW, fetcher=fetch)
+    assert fetch.call_args.args == (('GDN', 'MXP'), DAY) and 'GDN / MXP' in result
+    note = pages.check(('GDN', 'BUD', 'MXP'), DAY, now=NOW, fetcher=fetch)
+    assert 'recently' in note and other.check('GDN', DAY, now=NOW, fetcher=fetch) == result
+    with pytest.raises(ValueError):
+        pages.check(('BUD', 'WAW', 'MXP', 'GDN', 'PSA', 'BGY'), DAY, now=NOW, fetcher=fetch)
+    assert fetch.call_count == pages.status(NOW)['usage'] == 2
+    assert pages.status(NOW)['automatic'] == 0
+    # A refusal for the one remaining airport also pauses other manual groups.
+    fetch.side_effect = PageError('blocked')
+    pages.check(('BGY', 'GDN', 'BUD'), DAY, now=NOW, fetcher=fetch)
+    assert fetch.call_args.args == ('BGY', DAY)
+    assert 'browser' in other.check(('BUD', 'PSA'), DAY, now=NOW, fetcher=fetch)
+    assert fetch.call_count == 3
+
+
 def test_consent_stops_automatic_groups_and_optional_api_still_covers_four_days(tmp_path, monkeypatch):
     from feeder_free_store import FreeFareFeed
     store = FeederStore(tmp_path/'quotes.db')

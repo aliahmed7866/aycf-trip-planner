@@ -2,7 +2,7 @@
 import hashlib
 import json
 import os
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from decimal import Decimal, InvalidOperation
 
@@ -15,11 +15,30 @@ from feeder_google import GooglePageChecks, search_url
 from feeder_provider import ProviderError
 from feeder_store import CACHE_SECONDS, ERROR_COOLDOWN_SECONDS, FeederStore
 from feeder_automation import automation_status, set_automation_enabled
-from manchester_planner import build_targets, current_fare_board, present_matches
+from manchester_planner import build_targets, current_fare_board, describe_matches, ordered_matches
 from feeder_free_store import FreeFareFeed
-from feeder_trips import (DEFAULT_COUNTRIES, current_fares, feeder_opportunities, manchester_days,
+from feeder_trips import (DEFAULT_COUNTRIES, ONWARD_COUNTRIES, current_fares, feeder_opportunities, manchester_days,
                           match_current_fares, match_feeders)
 from short_trips import UK_ZONE, airport_zone, local_datetime
+
+
+def _wizz_day(trip):
+    """Use the local date at the first Wizz airport, even after an overnight."""
+    return trip['legs'][0]['departure_local'][:10]
+
+
+def _hub_batch(targets, covered, status, days):
+    """One free search for up to five ranked, missing airports on a single day."""
+    if status['pause']:
+        return []
+    groups = {}
+    for pair, target in targets.items():
+        if pair[1] in days and pair not in covered and pair not in status['recent']:
+            groups.setdefault(pair[1], []).append(target)
+    # Prefer a date with no matched flight. Preserve the hub ranking within it.
+    return min(groups.values(), key=lambda group: (
+        sum(day == group[0]['date'] for _, day in covered), -min(5, len(group)),
+        group[0]['date']), default=[])[:5]
 
 
 def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
@@ -53,13 +72,13 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
     def filters():
         values = {name: request.args.get(name, default) for name, default in {
             'country': '', 'min_transfer': '180', 'max_layover': '1440', 'wizz_legs': '2', 'sort':'price', 'leave_on':'',
-            'budget': 'under40',
+            'budget': 'under40', 'wizz_on': '',
         }.items()}
         errors = []
         via = lookup_code(request.args.get('via', ''))
         if via:
             values['via'] = via
-        if values['country'] not in ('', *DEFAULT_COUNTRIES):
+        if values['country'] not in ('', 'priority') and values['country'] not in ONWARD_COUNTRIES:
             errors.append('Choose a destination country from the list.')
             values['country'] = ''
         for name, choices, default in [('min_transfer', {'180', '240', '360'}, '180'),
@@ -72,24 +91,34 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
             values['budget'] = 'under40'
         if values['sort'] not in {'price','duration','departure'}:
             values['sort'] = 'price'
-        if values['leave_on']:
+        for field in ('leave_on', 'wizz_on'):
+            if not values[field]:
+                continue
             try:
-                from datetime import date
-                if date.fromisoformat(values['leave_on']).isoformat() != values['leave_on']:
+                if date.fromisoformat(values[field]).isoformat() != values[field]:
                     raise ValueError
             except ValueError:
-                errors.append('Choose a valid Manchester departure date.')
-                values['leave_on'] = ''
+                errors.append('Choose a valid departure date.')
+                values[field] = ''
         return values, errors
 
     def page_context(values):
         ctx = current_scope_run()
+        country = values['country']
+        countries = DEFAULT_COUNTRIES if country == 'priority' else ([country] if country else None)
         report = feeder_opportunities(db, ctx.get('run_id'), ctx['scope'],
-                                     countries=[values['country']] if values['country'] else DEFAULT_COUNTRIES,
+                                     countries=countries,
                                      min_transfer_minutes=int(values['min_transfer']),
                                      max_layover_minutes=int(values['max_layover']),
                                      max_wizz_legs=int(values['wizz_legs']), limit=None)
-        report.update(min_transfer_minutes=int(values['min_transfer']), max_layover_minutes=int(values['max_layover']))
+        report = dict(report, min_transfer_minutes=int(values['min_transfer']),
+                      max_layover_minutes=int(values['max_layover']), preferred_day=values['leave_on'])
+        if values['wizz_on']:
+            report['opportunities'] = [trip for trip in report['opportunities']
+                                       if _wizz_day(trip) == values['wizz_on']]
+            report['total'] = len(report['opportunities'])
+        if report.get('all_destinations') and report['opportunities']:
+            report['manchester_hubs'] = store.recent_manchester_hubs()
         target_items = build_targets(report)
         all_days = manchester_days(report, target_items)
         targets = {(target['hub'], target['date']):target for target in target_items}
@@ -133,7 +162,7 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
         if values['budget'] != 'all':
             matches = [trip for trip in matches if Decimal(trip['feeder_price_gbp']) < 40]
         board = current_fare_board(board_days, board_targets, fares, matches, plan,
-                                   all_prices=values['budget'] == 'all', higher=higher)
+                                   all_prices=values['budget'] == 'all', higher=higher, report=report)
         for day in board:
             day['higher_count'] = sum(trip['feeder']['departure_local'][:10] == day['date'] for trip in higher)
         google_status = google.status()
@@ -142,7 +171,11 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
         # A new scan, expiry or a price outside the budget can change the board
         # even with an unchanged airline check time and no priced journeys.
         ranking = [(pair, target['stability_label'], target['reason']) for pair, target in targets.items()]
-        revision = json.dumps([report, ranking, matches, board, plan['state'], plan['fallback_dates'],
+        # The report already contains every leg and the board contains the
+        # prices. Avoid serialising those legs again for every matching fare.
+        connections = [(m['id'], m['feeder']['flight_number'], m['feeder']['departure'],
+                        m['feeder_price_gbp'], m['transfer_minutes']) for m in matches]
+        revision = json.dumps([report, ranking, connections, board, plan['state'], plan['fallback_dates'],
                                google_status['pause'], google_status['usage'],
                                sorted(google_status['recent'].items()), lookup_status], sort_keys=True, separators=(',', ':'))
         plan['revision'] = hashlib.sha256(revision.encode()).hexdigest()[:24]
@@ -256,6 +289,18 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
                     for result in results:
                         flash(result['message'], 'warning' if result['state'] in {'error','blocked','cooling'} else 'info')
                     return redirect(url_for('feeders.page', **values))
+            elif action == 'google_hubs':
+                # Never use a client-supplied airport as a source of authority.
+                # Recheck the snapshot in case a background price has arrived.
+                _, _, fresh, _, status, _ = snapshot(report, days, all_targets, values)
+                covered = {(m['hub'], m['feeder']['departure_local'][:10]) for m in fresh}
+                batch = _hub_batch(targets, covered, status, days)
+                if (not batch or request.form.get('date') != batch[0]['date']
+                        or request.form.getlist('airports') != [t['hub'] for t in batch]):
+                    errors.append(status['pause'] or 'The available hubs have changed. Review the updated list.')
+                else:
+                    flash(google.check([t['hub'] for t in batch], batch[0]['date']), 'info')
+                    return redirect(url_for('feeders.page', **values, _anchor='connections'))
             elif action in {'google_page', 'compare'}:
                 key = (request.form.get('hub', ''), request.form.get('date', ''))
                 if key not in targets:
@@ -331,8 +376,8 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
                 errors.append('Choose a valid action.')
         current_free_plan, offers, matches, board, google_status, lookup_status = snapshot(
             report, days, all_targets, values, show_history=True)
-        # Page only the review list. Every current fare has already been
-        # considered for the board, connections and fallback coverage.
+        # Every current fare has already been considered for the board,
+        # connections and fallback coverage before either list is paged.
         observation_count, per_page = len(offers), 25
         observation_pages = max(1, (observation_count + per_page - 1) // per_page)
         observation_page = min(observation_pages, max(1, request.args.get('observations', 1, type=int)))
@@ -340,7 +385,16 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
         offers = offers[(observation_page - 1) * per_page:observation_page * per_page]
         for offer in offers:
             offer['departure_local'] = datetime.fromisoformat(offer['departure']).astimezone(UK_ZONE).isoformat()
-        matches = present_matches(matches, values['sort'], values['leave_on'])
+        other_day = None
+        if values['leave_on'] and not values['wizz_on']:
+            other_day = next((trip for trip in matches if _wizz_day(trip) == values['leave_on']
+                              and trip['feeder']['departure_local'][:10] != values['leave_on']), None)
+        matches = ordered_matches(matches, values['sort'], values['leave_on'])
+        trip_size = 24
+        trip_pages = max(1, (len(matches) + trip_size - 1) // trip_size)
+        trip_page = min(trip_pages, max(1, request.args.get('trips', 1, type=int)))
+        first = (trip_page - 1) * trip_size
+        trip_cards = describe_matches(matches[first:first + trip_size])
         visible_days = [day for day in board if not values['leave_on'] or day['date'] == values['leave_on']]
         fare_count = sum(len(day['rows']) for day in visible_days)
         higher_count = sum(day['higher_count'] for day in visible_days)
@@ -350,9 +404,19 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
             key = target['hub'], target['date']
             target['matched'] = key in covered
             target['google_note'] = google_status['recent'].get(key)
-        target_items.sort(key=lambda target: target['matched'])
+        # Give different airports a turn before repeating dates for one hub.
+        # The free multi-airport batch still considers every eligible pair.
+        seen_hubs = set()
+        for target in target_items:
+            key = target['matched'], target['hub']
+            target['repeat_hub'] = key in seen_hubs
+            seen_hubs.add(key)
+        target_items.sort(key=lambda target: (target['matched'], target['repeat_hub']))
         hubs = sorted({(target['hub'], target['hub_name']) for target in target_items})
         missing = [target for target in target_items if not target['matched']]
+        quick_hubs = _hub_batch(targets, covered, google_status, days)
+        hub_count = len({t['hub'] for t in target_items})
+        quoted_count = sum(bool(t.get('quote')) for t in target_items)
         bundle = []
         page_size = 6
         page_count = max(1, (len(target_items) + page_size - 1) // page_size)
@@ -379,11 +443,14 @@ def create_feeder_blueprint(current_scope_run, db, csrf_ok, store=None):
                 groups.setdefault(target['date'], []).append(target)
             bundle = next((group[:5] for group in groups.values() if len(group) > 1), [])
         return render_template('feeder_trips.html', values=values, errors=errors, report=report,
-                               matches=matches[:100], total_matches=len(matches), visible_days=visible_days,
+                               matches=trip_cards, total_matches=len(matches), visible_days=visible_days,
+                               trip_page=trip_page, trip_pages=trip_pages,
                                fare_count=fare_count, higher_count=higher_count,
                                targets=visible, google=google_status, bundle=bundle, missing_count=len(missing),
                                page_number=page_number, page_count=page_count,
-                               hubs=hubs, countries=DEFAULT_COUNTRIES, connected=bool(api_key),
+                               hubs=hubs, countries=sorted(ONWARD_COUNTRIES), connected=bool(api_key),
+                               priority_countries=DEFAULT_COUNTRIES, quick_hubs=quick_hubs,
+                               other_day=other_day, hub_count=hub_count, quoted_count=quoted_count,
                                offers=offers, observation_count=observation_count,
                                observation_page=observation_page, observation_pages=observation_pages,
                                usage=store.usage(), automation=automation_status(store), board=board,

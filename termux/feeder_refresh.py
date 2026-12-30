@@ -111,7 +111,7 @@ def run(*, scan_lock_owned=False, expected_run_id=None):
         ctx = local_scope_context(db)
         if not ctx or (expected_run_id and ctx['run_id'] != expected_run_id):
             return {'state': 'waiting', 'message': 'Waiting for a scan matching the current route settings.'}
-        report = feeder_opportunities(db, ctx['run_id'], ctx['scope'], limit=None)
+        report = feeder_opportunities(db, ctx['run_id'], ctx['scope'], countries=None, limit=None)
         store = FeederStore(path.with_name('feeder_quotes.sqlite3'))
         # First use initializes the free source automatically; visiting the
         # Manchester page or configuring a SerpApi key is not a prerequisite.
@@ -128,6 +128,7 @@ def run(*, scan_lock_owned=False, expected_run_id=None):
             if report.get('opportunities') and free.status()['google_enabled'] and not switched_off():
                 from feeder_google import GooglePageChecks
                 try:
+                    report['manchester_hubs'] = store.recent_manchester_hubs()
                     google_results = GooglePageChecks(store).fill_gaps(
                         report, rank_feeder_targets(report), days, cancelled=switched_off)
                 except Exception:
@@ -141,6 +142,8 @@ def run(*, scan_lock_owned=False, expected_run_id=None):
                   'message': failure['message'] if failure else plan['message'], 'next_due': plan['next_due']}
         if key:
             try:
+                if 'manchester_hubs' not in report:
+                    report['manchester_hubs'] = store.recent_manchester_hubs()
                 optional = run_auto_checks(store, report, key, bundle=True)
             except Exception:
                 optional = {'state':'error', 'message':'Optional SerpApi searches deferred.'}

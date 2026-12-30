@@ -126,7 +126,7 @@ class FreeFareFeed:
         elif status['blocked']:
             state, message = 'blocked', 'Ryanair asked us to pause. Checks will resume automatically after the cooldown.'
         elif status['usage'] >= LIMIT_24H:
-            state, message = 'limited', 'The free daily allowance is used. Checks will resume automatically when it resets.'
+            state, message = 'limited', 'Ryanair checks have reached their daily limit. They’ll resume automatically.'
         elif status['retry_after'] > current:
             state, message = 'cooling', 'The last Ryanair check could not finish. Ryanair checks will retry after a short pause.'
         elif due:

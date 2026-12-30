@@ -1,6 +1,7 @@
 """Read one public Google Flights page. No sign-in, script execution or retries."""
 import base64
 import binascii
+from collections import Counter
 from datetime import date, datetime, timezone
 from decimal import Decimal
 import json
@@ -266,7 +267,12 @@ class GooglePageChecks:
             if (day in days and day not in status['checked_days'] and pair not in covered
                     and pair not in status['recent'] and fare_zone(hub)):
                 groups.setdefault(day, {})[hub] = status['attempts'].get(pair, 0)
-        ordered = sorted(groups, key=lambda d: min(groups[d].values()))
+        # Only a usable connection covers a hub. Multiple onward routes from
+        # it still count as one Manchester arrival. Spend scarce checks on
+        # the requested date, then on dates with the fewest covered hubs.
+        preferred = report.get('preferred_day')
+        coverage = Counter(day for _, day in covered) if report.get('all_destinations') else Counter()
+        ordered = sorted(groups, key=lambda d: (d != preferred, coverage[d], min(groups[d].values())))
         return [(day, sorted(groups[day], key=groups[day].get)[:5]) for day in ordered[:slots]]
 
     def due_days(self, report, ranked, days, *, now=None, covered=None):
@@ -292,20 +298,22 @@ class GooglePageChecks:
     def _check(self, hub, day, *, now, fetcher, automatic):
         current = now or datetime.now(timezone.utc)
         stamp = current.timestamp()
-        hubs = _airports(hub, day)
+        requested = _airports(hub, day)
         with self.store._connection() as db:
             db.execute('BEGIN IMMEDIATE')
             plan = self._plan(db, stamp)
-            if automatic:
-                if (not self._automatic_enabled(db) or day in plan['checked_days']
-                        or plan['automatic'] >= self.AUTOMATIC_LIMIT):
-                    return {'state':'skipped'}
-                hubs = tuple(h for h in hubs if (h, day) not in plan['recent'])
-                if not hubs:
-                    return {'state':'skipped'}
-            note = plan['recent'].get((hubs[0], day)) or plan['pause']
-            if note:
+            if automatic and (not self._automatic_enabled(db) or day in plan['checked_days']
+                              or plan['automatic'] >= self.AUTOMATIC_LIMIT):
+                return {'state':'skipped'}
+            # Another tab may have checked any part of a group while the
+            # picker was open. Reuse those pairs regardless of input order.
+            hubs = tuple(h for h in requested if (h, day) not in plan['recent'])
+            if not hubs:
+                note = (plan['recent'][(requested[0], day)] if len(requested) == 1 else
+                        'Google Flights checked these airports recently. No new check was needed.')
                 return {'state':'skipped', 'message':note}
+            if plan['pause']:
+                return {'state':'skipped', 'message':plan['pause']}
             db.execute('DELETE FROM google_page_checks WHERE started<=? AND until<=?', (stamp-86400, stamp))
             reservation = db.execute('''INSERT INTO google_page_checks(hub,day,started,until,state,note,automatic)
                 VALUES(?,?,?,?,'running','A Google Flights check is already running.',?)''',

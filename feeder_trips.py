@@ -3,15 +3,17 @@
 Cash observations never enter the Wizz scan cache. All connection arithmetic
 uses UTC, and a city-wide airport label cannot establish a self-transfer.
 """
+from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
+from functools import lru_cache
 import hashlib
 import os
 import re
 from urllib.parse import urlsplit
 
-from airport_catalog import airport_code, airport_labels, country_for
+from airport_catalog import COUNTRY_CODES, airport_code, airport_labels, country_for
 from scan_scope import (AIRPORT_GROUPS, concrete_route_allowed, endpoint_excluded,
                         endpoint_matches, journey_hubs, normalize_name, transit_scope)
 from feeder_catalog import BOARD_CODES, PROVIDER_NAMES, fare_zone
@@ -19,6 +21,7 @@ from short_trips import UK_ZONE, flight_local_times, local_datetime
 
 UTC = timezone.utc
 DEFAULT_COUNTRIES = ('Egypt', 'Saudi Arabia', 'Georgia', 'Armenia')
+ONWARD_COUNTRIES = frozenset(COUNTRY_CODES) - {'United Kingdom'}
 MANCHESTER_DAYS = 4
 KIWI_SOURCE = 'Kiwi.com'
 KIWI_TTL = timedelta(minutes=15)
@@ -142,14 +145,17 @@ def normalize_offer(offer, now=None):
 def feeder_opportunities(db, run_id, scope, countries=DEFAULT_COUNTRIES, now=None,
                          min_transfer_minutes=180, max_layover_minutes=1440,
                          max_wizz_legs=2, limit=80, work_limit=50000):
-    """Discover target-bound cached Wizz paths for a paid Manchester feeder."""
+    """Discover cached Wizz paths. None selects every known non-UK destination."""
     current = _now(now)
     min_transfer_minutes = max(120, int(min_transfer_minutes))
     max_layover_minutes = max(0, int(max_layover_minutes))
     max_wizz_legs = max(1, min(2, int(max_wizz_legs)))
     limit = None if limit is None else max(1, min(500, int(limit)))
     work_limit = max(1, int(work_limit))
+    allowed_countries = ONWARD_COUNTRIES if countries is None else ONWARD_COUNTRIES.intersection(countries)
+    broad = not allowed_countries.issubset(DEFAULT_COUNTRIES)
     report = {'opportunities': [], 'incomplete': False, 'limited': False,
+              'all_destinations': broad,
               'scan_partial': False, 'omitted_times': 0, 'stale_flights': 0,
               'flight_count': 0, 'window_start': None, 'window_end': None,
               'scope_unknown': scope is None, 'total': 0}
@@ -160,8 +166,9 @@ def feeder_opportunities(db, run_id, scope, countries=DEFAULT_COUNTRIES, now=Non
     report['scan_partial'] = not bool(run.get('scanned_at'))
     scope = scope or {}
     transit = transit_scope(scope)
-    allowed_countries = set(countries)
     approved = journey_hubs(scope)
+    minimum = timedelta(minutes=min_transfer_minutes)
+    maximum = timedelta(minutes=max_layover_minutes)
     report['window_start'] = str(run.get('departure_start') or '')[:10] or None
     report['window_end'] = str(run.get('departure_end') or '')[:10] or None
     if not report['window_start'] or not report['window_end']:
@@ -174,14 +181,15 @@ def feeder_opportunities(db, run_id, scope, countries=DEFAULT_COUNTRIES, now=Non
              AND f.destination=c.destination AND f.travel_date=c.travel_date
             WHERE f.pdf_run_id=? ORDER BY f.departure, f.flight_code
         ''', (run_id,))]
-    incoming, flights, seen = defaultdict(list), [], set()
+    incoming, finals, seen = defaultdict(list), [], set()
+    approved_codes = {}
     max_age = timedelta(hours=_hours_setting('AYCF_FEEDER_WIZZ_MAX_AGE_HOURS', 24))
     labels = airport_labels()
     for row in rows:
         origin_name = row.get('physical_origin') or row['origin']
         destination_name = row.get('physical_destination') or row['destination']
         origin, destination = _physical_code(origin_name), _physical_code(destination_name)
-        if not origin or not destination or origin == destination:
+        if not origin or not destination or origin == destination or 'MAN' in (origin, destination):
             report['omitted_times'] += 1
             continue
         if not concrete_route_allowed(origin_name, destination_name, transit):
@@ -198,7 +206,7 @@ def feeder_opportunities(db, run_id, scope, countries=DEFAULT_COUNTRIES, now=Non
         except (ValueError, TypeError, OverflowError):
             report['omitted_times'] += 1
             continue
-        if dep <= current + timedelta(minutes=min_transfer_minutes):
+        if dep <= current + minimum:
             continue
         signature = (origin, destination, row['flight_code'], dep, arr)
         if signature in seen:
@@ -210,61 +218,80 @@ def feeder_opportunities(db, run_id, scope, countries=DEFAULT_COUNTRIES, now=Non
                'flight_number': row['flight_code'], 'departure': dep.isoformat(),
                'arrival': arr.isoformat(), 'departure_local': dep_local.isoformat(),
                'arrival_local': arr_local.isoformat(), 'fetched_at': fetched.isoformat()}
-        flights.append(leg)
-        incoming[destination].append(leg)
-    report['flight_count'] = len(flights)
+        if country_for(destination) in allowed_countries:
+            finals.append((dep, leg))
+        if max_wizz_legs == 2 and country_for(destination) in ONWARD_COUNTRIES:
+            if destination not in approved_codes:
+                approved_codes[destination] = any(endpoint_matches(destination, hub) for hub in approved)
+            if approved_codes[destination]:
+                incoming[destination].append((arr, leg))
+    report['flight_count'] = len(seen)
     candidates, signatures, work = [], set(), 0
+
+    @lru_cache(maxsize=None)
+    def candidate_days(first_departure):
+        # A single first flight may lead to many different final destinations.
+        departure = _timestamp(first_departure)
+        latest = departure - minimum
+        earliest = max(current, departure - maximum - timedelta(hours=18))
+        first_day, last_day = earliest.astimezone(UK_ZONE).date(), latest.astimezone(UK_ZONE).date()
+        return [(first_day + timedelta(days=offset)).isoformat()
+                for offset in range((last_day - first_day).days + 1)]
+
+    @lru_cache(maxsize=None)
+    def allowed_hub(code):
+        return concrete_route_allowed('MAN', code, transit)
 
     def add_path(legs):
         first, last = legs[0], legs[-1]
         if endpoint_excluded(last['destination'], scope):
             return
-        # A hub excluded as a visit may still be an explicitly allowed transit.
-        if endpoint_excluded(first['origin'], transit):
+        if not allowed_hub(first['origin']):
             return
         signature = tuple((f['origin'], f['destination'], f['flight_number'], f['departure']) for f in legs)
         if signature in signatures:
             return
         signatures.add(signature)
-        departure = _timestamp(first['departure'])
-        latest = departure - timedelta(minutes=min_transfer_minutes)
-        earliest = max(current, departure - timedelta(minutes=max_layover_minutes, hours=18))
-        first_day, last_day = earliest.astimezone(UK_ZONE).date(), latest.astimezone(UK_ZONE).date()
-        dates = [(first_day + timedelta(days=offset)).isoformat()
-                 for offset in range((last_day - first_day).days + 1)]
+        dates = candidate_days(first['departure'])
         if not dates:
             return
         candidates.append({'id': hashlib.sha256(repr(signature).encode()).hexdigest()[:16],
                            'hub': first['origin'], 'hub_name': first['origin_name'],
-                           'feeder_dates': dates, 'destination': last['destination'],
+                           'feeder_dates': dates.copy(), 'destination': last['destination'],
                            'destination_name': last['destination_name'],
                            'country': country_for(last['destination']), 'legs': legs,
                            'first_departure': first['departure'], 'final_arrival': last['arrival'],
                            'wizz_legs': len(legs),
                            'oldest_checked': min(f['fetched_at'] for f in legs)})
 
-    for final in flights:
-        if country_for(final['destination']) not in allowed_countries:
-            continue
+    # Preserve direct flights across all dates before spending the work budget
+    # on combinations. Only inspect arrivals inside the exact transfer window.
+    for _, final in finals:
         work += 1
         if work > work_limit:
             report['incomplete'] = True
             break
         add_path([final])
-        if max_wizz_legs < 2 or not any(endpoint_matches(final['origin'], hub) for hub in approved):
+    for arrivals in incoming.values():
+        arrivals.sort(key=lambda item: item[0])
+    if broad:
+        finals.sort(key=lambda item: country_for(item[1]['destination']) not in DEFAULT_COUNTRIES)
+    for departure, final in finals:
+        if report['incomplete']:
+            break
+        arrivals = incoming.get(final['origin'])
+        if not arrivals:
             continue
-        for previous in incoming.get(final['origin'], []):
+        start = bisect_left(arrivals, departure - maximum, key=lambda item: item[0])
+        stop = bisect_right(arrivals, departure - minimum, key=lambda item: item[0])
+        for _, previous in arrivals[start:stop]:
             work += 1
             if work > work_limit:
                 report['incomplete'] = True
                 break
             if previous['origin'] == final['destination']:
                 continue
-            wait = (_timestamp(final['departure']) - _timestamp(previous['arrival'])).total_seconds() / 60
-            if min_transfer_minutes <= wait <= max_layover_minutes:
-                add_path([previous, final])
-        if report['incomplete']:
-            break
+            add_path([previous, final])
     candidates.sort(key=lambda item: (item['wizz_legs'], item['first_departure'], item['hub'], item['destination']))
     report['total'] = len(candidates)
     report['limited'] = limit is not None and len(candidates) > limit

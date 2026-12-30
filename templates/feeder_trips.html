@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Manchester connections · AYCF{% endblock %}
-{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='manchester.css', v='20261230-journeys') }}">{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='manchester.css', v='20261230-hubs') }}">{% endblock %}
 {% block content %}
 {% from "_illustrations.html" import postcard %}
 {{ postcard('manchester', 'Manchester connections', 'MAN · One way · 1 adult') }}
@@ -18,8 +18,14 @@
     <form method="get" action="#connection-tools" class="manchester-filters">
       {% if via %}<input type="hidden" name="via" value="{{ via }}">{% endif %}
       <input type="hidden" name="budget" value="{{ values.budget }}">
-      <div><label for="country">Destination</label><select id="country" name="country" class="form-select"><option value="">All countries</option>{% for country in countries %}<option {% if values.country == country %}selected{% endif %}>{{ country }}</option>{% endfor %}</select></div>
+      <div><label for="country">Destination</label><select id="country" name="country" class="form-select"><option value="">All countries</option>
+        <option value="priority" {% if values.country == 'priority' %}selected{% endif %}>{{ priority_countries|join(' · ') }}</option>
+        {% for country in countries %}<option {% if values.country == country %}selected{% endif %}>{{ country }}</option>{% endfor %}</select></div>
       <div><label for="leave-on">Leave MAN</label><select id="leave-on" name="leave_on" class="form-select"><option value="">All days</option>{% for day in all_days %}<option value="{{ day }}" {% if values.leave_on == day %}selected{% endif %}>{{ (day|manchester_time)[:10] }}</option>{% endfor %}{% if values.leave_on and values.leave_on not in all_days %}<option selected value="{{ values.leave_on }}">{{ values.leave_on }} · no onward options</option>{% endif %}</select></div>
+      <div><label for="wizz-on">First Wizz flight</label><select id="wizz-on" name="wizz_on" class="form-select"><option value="">All days</option>
+        {% for day in lookup_days %}<option value="{{ day }}" {% if values.wizz_on == day %}selected{% endif %}>{{ (day|manchester_time)[:10] }}</option>{% endfor %}
+        {% if values.wizz_on and values.wizz_on not in lookup_days %}<option selected value="{{ values.wizz_on }}">{{ values.wizz_on }}</option>{% endif %}
+      </select></div>
       <div class="journey-sort"><label for="trip-sort">Show first</label><select id="trip-sort" name="sort" class="form-select">{% for value,label in [('price','Lowest Manchester fare'),('duration','Shortest whole journey'),('departure','Earliest departure')] %}<option value="{{ value }}" {% if values.sort == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
 
       <div><label for="min-transfer">Min. transfer</label><select id="min-transfer" name="min_transfer" class="form-select">{% for value,label in [('180','3 hours'),('240','4 hours'),('360','6 hours')] %}<option value="{{ value }}" {% if values.min_transfer == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
@@ -31,7 +37,7 @@
 </section>
 {% if custom_filters %}
 <p class="fare-caption active-limits">
-  {{ values.country or 'All destinations' }} · {{ values.min_transfer|int // 60 }}–{{ values.max_layover|int // 60 }}h transfers
+  {{ priority_countries|join(', ') if values.country == 'priority' else values.country or 'All destinations' }} · {{ values.min_transfer|int // 60 }}–{{ values.max_layover|int // 60 }}h transfers
   {% if values.wizz_legs == '1' %} · 1 Wizz flight{% endif %}
   {% if values.sort != 'price' %} · {{ 'Shortest first' if values.sort == 'duration' else 'Earliest first' }}{% endif %}
   <a href="{{ url_for('feeders.page', via=via, leave_on=values.leave_on, budget=values.budget) }}#connection-tools">Reset filters</a>
@@ -39,10 +45,16 @@
 {% endif %}
 <section id="manchester-stats" aria-label="Manchester fare coverage">
   <div class="manchester-stats">
-    {% if board %}<span>First flight only · GBP</span>{% endif %}
+    {% if board %}<span>Leave MAN · first flight in GBP</span>{% endif %}
     {% if values.leave_on %}<a class="fare-reset" href="{{ url_for('feeders.page', **dict(values, leave_on='')) }}#connection-tools">All days</a>
     {% else %}<a class="feed-indicator {{ 'running' if free_plan.enabled }}" href="#ryanair-status">{{ 'Auto checks' if free_plan.enabled else 'Checks paused' }}{% if free_plan.total_count %} · {{ free_plan.checked_count }}/{{ free_plan.total_count }}{% endif %}</a>{% endif %}
   </div>
+  {% if values.wizz_on %}
+  <div class="wizz-day">
+    <strong>First Wizz flight · {{ (values.wizz_on|manchester_time)[:10] }}</strong>
+    <a href="{{ url_for('feeders.page', **dict(values, wizz_on='')) }}#manchester-stats">Clear ×</a>
+  </div>
+  {% endif %}
   {% if board %}
   <nav class="fare-days" aria-label="Filter by Manchester departure day">
     {% for day in board %}
@@ -56,8 +68,26 @@
     {% endfor %}
   </nav>
   {% endif %}
+  {% if values.leave_on and values.leave_on in lookup_days and not values.wizz_on and (other_day or values.leave_on != lookup_days[0]) %}
+  <a class="wizz-choice" href="{{ url_for('feeders.page', **dict(values, leave_on='', wizz_on=values.leave_on)) }}#manchester-stats">
+    First Wizz flight on {{ (values.leave_on|manchester_time)[4:10] }} →
+    <small>{% if other_day %}Leave MAN {{ (other_day.feeder.departure_local|manchester_time)[4:10] }} · £{{ other_day.feeder_price_gbp }} via {{ other_day.hub }}{% else %}Include earlier departures from MAN{% endif %}</small>
+  </a>
+  {% endif %}
   <p class="fare-caption" data-live-check role="status" {% if free_plan.state in ('ready','paused','waiting') %}hidden{% endif %}>{{ free_plan.message }}</p>
 </section>
+{% macro compare_hubs(items) %}
+{% if items %}
+<form class="check-hubs" method="post" data-fare-check>
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  <input type="hidden" name="action" value="google_hubs">
+  <input type="hidden" name="date" value="{{ items[0].date }}">
+  {% for item in items %}<input type="hidden" name="airports" value="{{ item.hub }}">{% endfor %}
+  <button class="btn btn-primary">Check {{ items|length }} hub{{ '' if items|length == 1 else 's' }} · free</button>
+  <small>MAN → {{ items|map(attribute='hub')|join(' / ') }}<br>{{ (items[0].date|manchester_time)[:10] }} · 1 Google Flights check</small>
+</form>
+{% endif %}
+{% endmacro %}
 <section id="connections" class="manchester-section" aria-labelledby="matches-title">
   <div class="manchester-heading">
     <h2 id="matches-title">{{ total_matches }} priced connection{{ '' if total_matches == 1 else 's' }}</h2>
@@ -75,7 +105,13 @@
         {% for trip in matches[4:] %}{% include "_manchester_trip.html" %}{% endfor %}
       </div>
     </details>{% endif %}
-    {% if total_matches > matches|length %}<p class="manchester-small muted">Showing the first {{ matches|length }} matches. Narrow the date or country to explore more.</p>{% endif %}
+    {% if trip_pages > 1 %}
+    <nav class="manchester-actions mt-3" aria-label="Connection pages">
+      {% if trip_page > 1 %}<a class="btn btn-outline-light btn-sm" href="{{ url_for('feeders.page', trips=trip_page-1, **values) }}#connections">← Previous</a>{% endif %}
+      <span>Page {{ trip_page }} of {{ trip_pages }}</span>
+      {% if trip_page < trip_pages %}<a class="btn btn-outline-light btn-sm" href="{{ url_for('feeders.page', trips=trip_page+1, **values) }}#connections">Next trips →</a>{% endif %}
+    </nav>
+    {% endif %}
   {% endif %}
   {% if partial and not matches %}<p class="fare-caption">Partial AYCF scan · more flights may appear.</p>{% endif %}
   {% if higher_count and values.budget != 'all' %}
@@ -84,13 +120,25 @@
   {% if not matches and not targets %}
     {% if via %}
     <p class="manchester-small">No recent onward flight from {{ via }} fits these filters. <a href="{{ url_for('feeders.page') }}">See all connecting airports</a></p>
-    {% elif values.leave_on or values.country %}
+    {% elif values.leave_on or values.wizz_on or values.country %}
     <p class="manchester-small">No flights fit these dates or filters. <a href="{{ url_for('feeders.page', budget=values.budget) }}#connection-tools">Show all dates and destinations</a></p>
     {% else %}
-    <p class="manchester-small">No recent onward flights yet. <a href="{{ url_for('index') }}">Check your AYCF scan</a> for flights to Egypt, Saudi Arabia, Georgia or Armenia.</p>
+    <p class="manchester-small">No recent onward flights yet. <a href="{{ url_for('index') }}">Check your AYCF scan</a>.</p>
     {% endif %}
   {% elif not matches and not higher_count %}
-    <p class="manchester-small">No Manchester fare matches the onward flights and transfer limits yet. <a href="#missing-fares">Check {{ missing_count }} airport and date option{{ '' if missing_count == 1 else 's' }}</a>.</p>
+    <div class="hub-suggestions">
+      <h3>{{ hub_count }} possible hub{{ '' if hub_count == 1 else 's' }} with Wizz flights</h3>
+      <p class="fare-caption">{% if not quoted_count %}No saved Manchester fare for these connections yet.{% else %}{{ quoted_count }} of {{ target_count }} {{ 'hubs' if values.leave_on else 'airport and date options' }} priced. <a href="#fare-results">Check transfer times</a>.{% endif %}</p>
+      {% if not via %}
+      <div class="hub-shortlist">
+        {% for target in targets[:3] %}<a href="#hub-{{ target.hub }}-{{ target.date }}">
+          <strong>{{ target.hub }}</strong><span>{{ target.destinations|length }} destination{{ '' if target.destinations|length == 1 else 's' }}</span>
+          {% if not values.leave_on %}<span>MAN · {{ (target.date|manchester_time)[4:10] }}</span>{% endif %}
+        </a>{% endfor %}
+      </div>
+      {% endif %}
+      {{ compare_hubs(quick_hubs) }}
+    </div>
   {% endif %}
   <nav class="fare-jumps" aria-label="Manchester planner sections">
     {% if targets %}<a href="#missing-fares">Check hubs</a>{% endif %}
@@ -103,6 +151,7 @@
   <div class="manchester-heading"><h2 id="checks-title">Check connecting airports</h2>
     {% if targets %}<span class="manchester-small muted">Airport local times · missing fares first</span>{% endif %}
   </div>
+  {% if matches or higher_count %}{{ compare_hubs(quick_hubs) }}{% endif %}
   {% if bundle|length > 1 %}
   <form method="post" class="manchester-bundle" data-fare-check>
     <div><strong>Compare {{ bundle|length }} airports · {{ bundle[0].date }}</strong>
@@ -118,9 +167,12 @@
   <article class="surface-inset manchester-hub" id="hub-{{ target.hub }}-{{ target.date }}">
     <div class="manchester-heading"><h3>{{ target.hub_name }} <span class="muted">{{ target.hub }}</span></h3>
       <span class="pill {{ 'success' if target.matched }}">{{ 'Fare found' if target.matched else 'From MAN' }} · {{ target.date }}</span></div>
+    <p class="hub-reach"><strong>{{ target.destinations|length }} destination{{ '' if target.destinations|length == 1 else 's' }}</strong>
+      · {{ target.destinations[:4]|join(', ') }}{% if target.destinations|length > 4 %} +{{ target.destinations|length - 4 }}{% endif %}
+      {% if target.manchester_seen and not target.quote %}<br>Manchester route seen in saved fares{% endif %}</p>
     {% if target.quote %}
     <p class="manchester-small {{ 'fare-fit' if target.matched else 'fare-miss' }}"><strong>£{{ target.quote.price }}</strong> · {{ target.quote.reason }}<br>
-      {{ target.quote.airline }} {{ target.quote.number }} · {{ target.quote.dep }} → {{ target.quote.arr }}{{ ' next day' if target.quote.next_day }}</p>
+      {{ target.quote.airline }} {{ target.quote.number }} · {{ target.quote.dep }} → {{ target.quote.arr }}{{ ' next day' if target.quote.next_day }}{% if target.quote.detail %}<br>{{ target.quote.detail }}{% endif %}</p>
     {% else %}<p class="manchester-small muted">No current price for MAN → {{ target.hub }}</p>{% endif %}
     {% if target.windows and not target.matched %}{% set first = target.windows[0] %}
       <div class="manchester-deadline"><span>For {{ first.destination }} · arrive at {{ target.hub }} by</span>

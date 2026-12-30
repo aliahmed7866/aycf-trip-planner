@@ -754,7 +754,7 @@ def test_airline_lookup_on_phone_connects_and_filters_without_extra_search(page_
             expect(page.locator('#matches-title')).to_have_text('1 priced connection')
             expect(page.locator('#connections')).to_contain_text('VY101')
             expect(page.locator('#fare-results')).to_contain_text('£30.00')
-            expect(page.locator('#fare-results')).to_contain_text('Transfer outside limits')
+            expect(page.locator('#fare-results')).to_contain_text('2h short')
             expect(page.locator('#fare-results')).to_contain_text('Over budget · fits AYCF')
             page.locator('#fare-filter').fill('easy jet')
             expect(page.locator('.fare-line:visible')).to_have_count(1)
@@ -958,3 +958,156 @@ def test_phone_keeps_the_same_journey_open_as_cheaper_fares_arrive(page_app):
         server.shutdown()
         server.server_close()
         thread.join(timeout=5)
+
+
+@pytest.fixture
+def hub_network(page_app, tmp_path, monkeypatch):
+    """A last-day Wizz departure needs an earlier Manchester flight."""
+    from cache_db import ScanCacheDB
+    from feeder_free_store import FreeFareFeed
+    from feeder_trips import feeder_opportunities
+    from scanner import Flight
+
+    dates = web.lookup_days()
+    day, previous = dates[-1], dates[-2]
+    db = ScanCacheDB(str(tmp_path / 'hub-airports.sqlite3'))
+    db.upsert_pdf_run('current', dates[0], dates[0], day, 9)
+    routes = [('Prague', 'Tirana'), ('Budapest', 'Tirana'), ('Budapest', 'Athens'),
+              ('Budapest', 'Barcelona'), ('Katowice', 'Athens'), ('Gdansk', 'Tirana'),
+              ('Warsaw Chopin', 'Athens'), ('Milan Malpensa', 'Tirana')]
+    for i, (hub, destination) in enumerate(routes):
+        dep = datetime.fromisoformat(day + ('T11:00' if i == 0 else 'T17:00'))
+        db.replace_route_check('current', hub, destination, dep.date(), [
+            Flight(hub, destination, f'W6{i:03d}', dep, dep + timedelta(hours=3), '', '')])
+
+    def discover(_, run, scope, **kw):
+        return feeder_opportunities(db, run, scope, **kw)
+
+    monkeypatch.setattr(web, 'feeder_opportunities', discover)
+    store = page_app.config['FEEDER_TEST_STORE']
+    FreeFareFeed(store).set_enabled(False)
+    for number, date, dep, arr in [('FR102', day, '07:00', '10:00'),
+                                   ('FR101', previous, '19:00', '22:00')]:
+        store.save_offer(dict(origin='MAN', destination='PRG', airline='Ryanair',
+                              flight_number=number, departure=date+'T'+dep, arrival=date+'T'+arr,
+                              price_gbp='22.00', observed_at=datetime.now(timezone.utc).isoformat(),
+                              source='Manually checked'))
+    return page_app, day, previous
+
+
+def test_selected_manchester_day_ranks_hubs_and_rechecks_only_the_suggested_batch(hub_network, monkeypatch):
+    from feeder_google import GooglePageChecks
+    from feeder_trips import normalize_offer
+    import re
+
+    app, day, previous = hub_network
+    store = app.config['FEEDER_TEST_STORE']
+    calls = []
+
+    def lookup(hubs, date, *, now):
+        calls.append((hubs, date))
+        return [normalize_offer(dict(origin='MAN', destination='BUD', airline='Ryanair',
+                                     flight_number='FR888', departure=date+'T07:00', arrival=date+'T11:00',
+                                     price_gbp='32.00', observed_at=now.isoformat(), source='Google Flights'))]
+    monkeypatch.setattr('feeder_google.fetch_google', lookup)
+    client = app.test_client()
+    url = '/feeder-trips?budget=all&leave_on=' + day
+    page = client.get(url).text
+    assert '0 priced connections' in page and '2h short' in page
+    assert '6 possible hubs' in page and '3 destinations' in page
+    assert f'Leave MAN {datetime.fromisoformat(previous):%d %b} · £22.00 via PRG' in page
+    assert 'MAN → PRG → TIA' not in page and 'Check 5 hubs · free' in page
+    batch = re.findall(r'name="airports" value="(\w+)"', page)
+    assert len(batch) == 5 and batch[0] == 'BUD' and len(set(batch)) == 5
+    form = dict(action='google_hubs', date=day, airports=batch, csrf_token='valid')
+    assert client.post(url, data=dict(form, csrf_token='bad')).status_code == 400
+    assert client.post(url, data=dict(form, airports=['LHR'])).status_code == 400
+    assert client.post(url, data=dict(form, date=previous)).status_code == 400
+    assert calls == []
+    result = client.post(url, data=form, follow_redirects=True)
+    assert calls == [(tuple(batch), day)]
+    assert '3 priced connections' in result.text and 'MAN → BUD → TIA' in result.text
+    assert '£32.00' in result.text
+    assert client.post(url, data=form).status_code == 400 and len(calls) == 1
+    assert GooglePageChecks(store).status()['usage'] == 1
+    assert client.get(url + '&country=priority').text.count('class="manchester-trip surface-flat"') == 0
+    assert '1 priced connection' in client.get(url + '&country=Albania').text
+    assert '0 priced connections' in client.get(url + '&wizz_on=' + previous).text
+
+
+def test_wizz_day_finds_overnight_from_manchester_in_phone_browser(hub_network):
+    import threading
+    from werkzeug.serving import make_server
+    playwright = pytest.importorskip('playwright.sync_api')
+    app, day, previous = hub_network
+    server = make_server('127.0.0.1', 0, app, threaded=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with playwright.sync_playwright() as pw:
+            browser = pw.chromium.launch()
+            page = browser.new_page(viewport={'width': 355, 'height': 770})
+            posts, errors = [], []
+            page.on('request', lambda r: posts.append(r.url) if r.method == 'POST' else None)
+            page.on('pageerror', lambda e: errors.append(str(e)))
+            page.goto(f'http://127.0.0.1:{server.server_port}/feeder-trips?budget=all&leave_on={day}')
+            expect = playwright.expect
+            expect(page.locator('#matches-title')).to_have_text('0 priced connections')
+            expect(page.locator('.hub-shortlist a').first).to_contain_text('BUD')
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            page.locator('.wizz-choice').click()
+            expect(page.locator('#matches-title')).to_have_text('1 priced connection')
+            expect(page.locator('#wizz-on')).to_have_value(day)
+            expect(page.locator('#leave-on')).to_have_value('')
+            expect(page.locator('.manchester-trip')).to_contain_text('MAN → PRG → TIA')
+            expect(page.locator('.manchester-trip')).to_contain_text('Overnight at hub')
+            expect(page.locator('.manchester-trip')).to_contain_text('£22.00')
+            expect(page.locator(f'.fare-days a[data-day="{previous}"]')).to_contain_text('1 trip')
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            assert not posts and not errors
+            browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=3)
+
+
+def test_connection_pages_retain_all_matches_and_filters_beyond_one_hundred(page_app):
+    from copy import deepcopy
+    from html import unescape
+    import re
+    day = page_app.config['FEEDER_TEST_DAY']
+    options = page_app.config['FEEDER_TEST_REPORT']['opportunities']
+    for index in range(100):
+        extra = deepcopy(options[0])
+        extra['id'] = str(index)
+        extra['legs'][0]['flight_number'] = f'W9{index:03d}'
+        options.append(extra)
+    store = page_app.config['FEEDER_TEST_STORE']
+    store.save_offer(dict(origin='MAN', destination='BUD', airline='Ryanair',
+                          flight_number='FR101', price_gbp=48,
+                          departure=day+'T06:00Z', arrival=day+'T08:00Z',
+                          observed_at=datetime.now(timezone.utc).isoformat()))
+    client = page_app.test_client()
+    url = f'/feeder-trips?budget=all&wizz_on={day}&country=Georgia'
+    for i in range(1, 6):
+        page = client.get(url).text
+        assert '101 priced connections' in page and f'Page {i} of 5' in page
+        assert page.count('class="manchester-trip surface-flat"') == (24 if i < 5 else 5)
+        if i < 5:
+            url = unescape(re.search('href="([^"]+)">Next trips', page)[1])
+            assert 'budget=all' in url and f'wizz_on={day}' in url and 'country=Georgia' in url
+    assert 'W9099 · airport local times' in page
+
+
+def test_past_manchester_route_evidence_never_becomes_a_current_fare(page_app):
+    store = page_app.config['FEEDER_TEST_STORE']
+    now = datetime.now(timezone.utc)
+    for code, days in [('BUD', 7), ('BCN', 31)]:
+        day = (now - timedelta(days=days)).date().isoformat()
+        store.save_offer(dict(origin='MAN', destination=code, airline='Ryanair',
+                              flight_number='FR111', price_gbp=20,
+                              departure=day+'T07:00Z', arrival=day+'T09:00Z',
+                              observed_at=day+'T05:00Z'))
+    assert store.recent_manchester_hubs(now) == ['BUD']
+    assert '0 priced connections' in page_app.test_client().get('/feeder-trips').text

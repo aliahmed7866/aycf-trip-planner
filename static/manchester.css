@@ -27,7 +27,7 @@
 #trip-preferences > summary {cursor:pointer;font-weight:650;font-size:.88rem;padding:.65rem .8rem;min-height:44px;}
 .manchester-filters {padding:.25rem .8rem .9rem;align-items:end;}
 .manchester-filters > div {min-width:0;}
-.journey-sort {grid-column:1/-1;}
+.manchester-filters > div:first-child, .journey-sort {grid-column:1/-1;}
 @media(max-width:500px) {
   .manchester-filters {gap:.7rem .55rem;}
   .manchester-filters label {margin-bottom:.3rem;font-size:.85rem;}
@@ -217,4 +217,26 @@
 @media(max-width:340px) {
   .lookup-form button span { display:none; }
   .lookup-form button { min-width:3.5rem; }
+}
+
+/* Show which leg the selected day refers to, especially for overnight stops. */
+.wizz-day, .wizz-choice, .check-hubs { display:flex; align-items:center; justify-content:space-between; gap:.5rem; flex-wrap:wrap; }
+.wizz-day, .wizz-choice { margin:.6rem 0; padding:.6rem .75rem; border-radius:var(--radius-md); background:var(--tint); font-size:.87rem; font-weight:700; }
+.wizz-choice { gap:.15rem .8rem; min-height:44px; }
+.wizz-choice small, .check-hubs small { color:var(--muted); font-weight:400; font-size:.78rem; }
+.hub-suggestions { padding:.8rem; border:1px solid var(--line); border-radius:var(--radius-lg); background:var(--panel); }
+.hub-suggestions h3 { font:700 1.17rem/1.2 var(--display); margin:0; }
+.hub-shortlist { display:flex; gap:.4rem; }
+.hub-shortlist a { display:grid; align-content:center; text-align:center; flex:1; padding:.4rem .15rem; border-radius:var(--radius-md); background:var(--tint); }
+.hub-shortlist a:hover { text-decoration:underline; }
+.hub-shortlist span { font-size:clamp(.69rem,3vw,.83rem); color:var(--muted); }
+.check-hubs { justify-content:flex-start; margin-top:.75rem; gap:.5rem .75rem; }
+.check-hubs .btn { font-size:.88rem; min-height:44px; padding:.55rem .75rem; }
+.check-hubs small { flex:1 1 10rem; line-height:1.4; }
+.manchester-hub { scroll-margin-top:5rem; }
+.hub-reach { font-size:.86rem; line-height:1.4; margin:.3rem 0 .6rem; }
+@media(max-width:390px) {
+  .check-hubs .btn { flex:1 0 100%; }
+  .check-hubs small { text-align:center; }
+  .manchester-stats { font-size:.76rem; }
 }

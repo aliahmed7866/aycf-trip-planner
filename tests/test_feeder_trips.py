@@ -179,10 +179,58 @@ def test_country_targets_and_existing_exclusions_are_respected(db):
     assert search(db, scope={'excluded_countries': ['Georgia']})['opportunities'] == []
     assert search(db, scope={'excluded_airports': ['BUD']})['opportunities'] == []
     assert search(db, scope={'excluded_routes': [['BUD', 'KUT']]})['opportunities'] == []
+    assert search(db, countries=None, scope={'excluded_routes': [['MAN', 'BUD']]})['opportunities'] == []
     transit = {'excluded_airports': ['BUD'], 'connection_airports': ['BUD']}
     assert search(db, scope=transit)['total'] == 0
     assert search(db, scope=dict(transit, excluded_airports=[]))['total'] == 1
     assert search(db, scope=dict(transit, excluded_countries=['Hungary']))['total'] == 0
+
+
+def test_anywhere_finds_a_prague_connection_on_the_last_day_and_preserves_country_filters(db, tmp_path):
+    from feeder_ranking import rank_feeder_targets
+    now = datetime(2026, 12, 30, 11, 48, tzinfo=UTC)
+    db.upsert_pdf_run('new', '2026-12-30', '2026-12-30', '2027-01-02', 4)
+    wizz(db, origin='Prague', destination='Tirana', run='new', observed=now,
+         departure='2027-01-02T15:00', arrival='2027-01-02T17:00', complete=False)
+    quote = fare(destination='PRG', observed_at=now.isoformat(), price_gbp='22',
+                 departure='2027-01-02T09:00Z', arrival='2027-01-02T12:00+01:00')
+    assert not feeder_opportunities(db, 'new', {}, now=now)['opportunities']
+    for countries in (None, ['Albania']):
+        report = feeder_opportunities(db, 'new', {}, countries=countries, now=now)
+        assert report['all_destinations'] and report['scan_partial']
+        ranked = rank_feeder_targets(report, history_path=tmp_path/'missing', now=now)
+        assert ('PRG', '2027-01-02') in {(t['hub'], t['date']) for t in ranked}
+        assert ranked[0]['countries'] == ['Albania']
+        trip, = match_feeders(report, [quote], now=now)
+        assert trip['destination'] == 'TIA' and trip['transfer_minutes'] == 180
+        assert not match_feeders(report, [dict(quote, arrival='2027-01-02T12:01+01:00')], now=now)
+    assert not feeder_opportunities(db, 'new', {'excluded_countries': ['Albania']},
+                                    countries=None, now=now)['opportunities']
+
+
+def test_anywhere_excludes_uk_destinations_and_uk_backtracking(db):
+    wizz(db, origin='Budapest', destination='London Luton', departure='2026-09-16T13:00',
+         arrival='2026-09-16T15:00', number='W111')
+    wizz(db, origin='London Luton', destination='Tirana',
+         departure='2026-09-16T18:00', arrival='2026-09-16T22:00')
+    report = search(db, countries=None, scope={'connection_hubs': ['London']})
+    assert [(p['hub'], p['destination']) for p in report['opportunities']] == [('LTN', 'TIA')]
+
+
+def test_direct_flights_across_dates_precede_connections_and_invalid_waits_cost_no_work(db):
+    wizz(db, origin='Prague', destination='Budapest', departure='2026-09-16T12:00',
+         arrival='2026-09-16T14:00', number='W111')
+    wizz(db, origin='Milan Bergamo', destination='Budapest', departure='2026-09-18T13:00',
+         arrival='2026-09-18T15:00', number='W112')
+    wizz(db, departure='2026-09-18T18:00', arrival='2026-09-18T23:00')
+    wizz(db, origin='Warsaw Chopin', departure='2026-09-19T15:00',
+         arrival='2026-09-19T20:00', number='W222')
+    report = search(db, scope={'connection_hubs': ['Budapest']}, work_limit=2)
+    assert [p['hub'] for p in report['opportunities']] == ['BUD', 'WAW']
+    assert report['incomplete']
+    report = search(db, scope={'connection_hubs': ['Budapest']}, work_limit=3)
+    assert not report['incomplete']
+    assert [p['hub'] for p in report['opportunities']] == ['BUD', 'WAW', 'BGY']
 
 
 def test_long_layover_and_last_minute_feeder_rejected(db):

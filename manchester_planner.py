@@ -1,7 +1,9 @@
 """Present current onward options and matched Manchester journeys for the planner."""
+from bisect import bisect_left
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta, timezone
 from decimal import Decimal
+from math import ceil
 
 from feeder_catalog import fare_airports, fare_zone
 from feeder_google import search_url, skyscanner_url
@@ -10,13 +12,56 @@ from feeder_trips import current_fares
 from short_trips import airport_zone, UK_ZONE, leg_evidence
 
 
-def fare_board(days, targets, offers, matches, plan, now=None, *, all_prices=False, higher=()):
+def _onward_clocks(report):
+    """Keep one entry per exact first leg, even if it feeds several journeys."""
+    departures = defaultdict(set)
+    for option in report.get('opportunities', ()):
+        legs = option.get('legs') or [option]
+        hub = option['hub']
+        if legs[0].get('origin', hub) != hub or any(
+                'MAN' in (leg.get('origin'), leg.get('destination')) for leg in legs):
+            continue
+        departure = datetime.fromisoformat(option['first_departure']).astimezone(timezone.utc)
+        departures[hub].add((departure, legs[0]['destination']))
+    return {hub: sorted(clocks) for hub, clocks in departures.items()}
+
+
+def _miss_reason(hub, arrival, clocks, minimum, maximum):
+    """Find the nearest missed window in UTC and give the traveller local times."""
+    if not clocks:
+        return 'No onward match', ''
+    start = arrival + minimum
+    end = arrival + maximum
+    index = bisect_left(clocks, (start,))
+    if index < len(clocks) and clocks[index][0] <= end:
+        # Another rule prevented this match. Do not mislabel it as a timing issue.
+        return 'No onward match', ''
+    # The only candidates are the departures on either side of the window.
+    too_soon = index > 0 and (index == len(clocks) or
+                              start - clocks[index - 1][0] <= clocks[index][0] - end)
+    departure, destination = clocks[index - 1 if too_soon else index]
+    cutoff = departure - (minimum if too_soon else maximum)
+    delta = abs(arrival - cutoff)
+    hours, mins = divmod(ceil(delta.total_seconds() / 60), 60)
+    gap = f'{hours}h {mins}m' if hours and mins else f'{hours}h' if hours else f'{mins}m'
+    reason = ('Wizz leaves first' if departure < arrival else
+              f'{gap} short' if too_soon else f'{gap} over limit')
+    zone = fare_zone(hub)
+    onward = departure.astimezone(zone)
+    limit = cutoff.astimezone(zone)
+    deadline = limit.strftime('%H:%M' if limit.date() == onward.date() else '%d %b %H:%M')
+    detail = (f'{hub} → {destination} departs {onward:%d %b %H:%M}. '
+              f'Arrive {"by" if too_soon else "no earlier than"} {deadline}.')
+    return reason, detail
+
+
+def fare_board(days, targets, offers, matches, plan, now=None, *, all_prices=False, higher=(), report=None):
     """Keep every distinct departure, with a connecting flight first at each hub."""
     return current_fare_board(days, targets, current_fares(offers, now=now), matches, plan,
-                              all_prices=all_prices, higher=higher)
+                              all_prices=all_prices, higher=higher, report=report)
 
 
-def current_fare_board(days, targets, fares, matches, plan, *, all_prices=False, higher=()):
+def current_fare_board(days, targets, fares, matches, plan, *, all_prices=False, higher=(), report=None):
     """Build the board from the same validated fares as the priced connections."""
     labels = fare_airports()
     def flight(item):
@@ -25,24 +70,40 @@ def current_fare_board(days, targets, fares, matches, plan, *, all_prices=False,
 
     fits = {flight(row['feeder']) for row in matches}
     over = {flight(row['feeder']) for row in higher}
+    clocks = None
     departures = defaultdict(int)
     for row in matches:
         departures[row['feeder']['departure_local'][:10]] += 1
     by_day = defaultdict(list)
     for item in fares:
-        local = datetime.fromisoformat(item['departure']).astimezone(UK_ZONE)
+        key = flight(item)
+        local = key[3].astimezone(UK_ZONE)
         day, hub = local.date().isoformat(), item['destination']
         if day not in days:
             continue
-        connects = flight(item) in fits
+        connects = key in fits
         amount = Decimal(item['price_gbp'])
-        arrival = datetime.fromisoformat(item['arrival']).astimezone(fare_zone(hub))
-        reason = ('Fits AYCF' if connects else 'Over budget · fits AYCF' if flight(item) in over else
-                  'No onward match' if (hub, day) not in targets else
-                  'Over budget' if amount >= 40 and not all_prices else 'Transfer outside limits')
+        arrival = key[4].astimezone(fare_zone(hub))
+        detail = ''
+        if connects:
+            reason = 'Fits AYCF'
+        elif key in over:
+            reason = 'Over budget · fits AYCF'
+        elif report is not None:
+            if clocks is None:
+                clocks = _onward_clocks(report)
+                minimum = timedelta(minutes=max(120, int(report.get('min_transfer_minutes', 180))))
+                maximum = timedelta(minutes=max(0, int(report.get('max_layover_minutes', 1440))))
+            reason, detail = _miss_reason(hub, key[4].astimezone(timezone.utc),
+                                          clocks.get(hub), minimum, maximum)
+            if amount >= 40 and not all_prices:
+                reason = 'Over budget · ' + reason
+        else:
+            reason = ('No onward match' if (hub, day) not in targets else
+                      'Over budget' if amount >= 40 and not all_prices else 'Transfer outside limits')
         by_day[day].append(dict(hub=hub, name=labels.get(hub, ''), price=item['price_gbp'],
                                 dep=local.strftime('%H:%M'), arr=arrival.strftime('%H:%M'),
-                                next_day=arrival.date() > local.date(), fits=connects, reason=reason,
+                                next_day=arrival.date() > local.date(), fits=connects, reason=reason, detail=detail,
                                 airline=item['airline'], source=item['source'], seen=item['observed_at'],
                                 baggage=item.get('baggage'), alternative=item.get('alternative'),
                                 number=item['flight_number'], link=item['booking_url'] or search_url(hub, day)))
@@ -130,9 +191,8 @@ def build_targets(report, *, now=None):
     return targets
 
 
-def present_matches(matches, sort='price', leave_on='', now=None):
+def ordered_matches(matches, sort='price', leave_on=''):
     """Prefer a recent quote per identical flight path, regardless of provider."""
-    now = now or datetime.now(timezone.utc)
     unique = {}
     for trip in matches:
         offer = trip['feeder']
@@ -145,6 +205,20 @@ def present_matches(matches, sort='price', leave_on='', now=None):
         if previous is None or offer['observed_at'] > previous['feeder']['observed_at']:
             unique[key] = trip
     rows = list(unique.values())
+    fields = {'price':lambda row:(Decimal(row['feeder_price_gbp']),row['total_minutes']),
+              'duration':lambda row:(row['total_minutes'],Decimal(row['feeder_price_gbp'])),
+              'departure':lambda row:(row['feeder']['departure'],Decimal(row['feeder_price_gbp']))}
+    rows.sort(key=fields.get(sort, fields['price']))
+    return rows
+
+
+def present_matches(matches, sort='price', leave_on='', now=None):
+    return describe_matches(ordered_matches(matches, sort, leave_on), now=now)
+
+
+def describe_matches(rows, *, now=None):
+    """Build display labels and booking links only for the visible page."""
+    now = now or datetime.now(timezone.utc)
     for trip in rows:
         arrival = datetime.fromisoformat(trip['feeder']['arrival']).astimezone(airport_zone(trip['hub']))
         onward = datetime.fromisoformat(trip['first_departure']).astimezone(airport_zone(trip['hub']))
@@ -164,8 +238,4 @@ def present_matches(matches, sort='price', leave_on='', now=None):
         trip['aycf_total_eur'] = format(Decimal(trip['aycf_fee_eur']) * trip['aycf_fee_count'], '.2f')
         trip['transfer_label'] = f"{trip['transfer_minutes']//60}h {trip['transfer_minutes']%60:02d}m"
         trip['duration_label'] = f"{trip['total_minutes']//60}h {trip['total_minutes']%60:02d}m"
-    fields = {'price':lambda row:(Decimal(row['feeder_price_gbp']),row['total_minutes']),
-              'duration':lambda row:(row['total_minutes'],Decimal(row['feeder_price_gbp'])),
-              'departure':lambda row:(row['feeder']['departure'],Decimal(row['feeder_price_gbp']))}
-    rows.sort(key=fields.get(sort, fields['price']))
     return rows
