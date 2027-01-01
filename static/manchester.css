@@ -281,3 +281,25 @@
   #cash-lookup, .manchester-filters { padding:.45rem; }
   .manchester-actions .btn, .manchester-auto-controls .btn { padding-inline:.4rem; }
 }
+
+.manchester-mode { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.25rem .6rem; margin:.2rem 0 .4rem; color:var(--muted); font-size:.9rem; }
+.manchester-mode a, .hub-list > summary, .fare-list > summary { font-weight:650; color:var(--accent); min-height:44px; padding:.65rem 0; }
+.manchester-mode a { display:inline-flex; align-items:center; }
+.hub-list > summary { cursor:pointer; font:700 1.4rem/1.15 var(--display); letter-spacing:-.025em; color:var(--text); }
+.hub-list[open] > summary { margin-bottom:.6rem; }
+.manchester-trip > form .btn { min-height:44px; width:100%; }
+.manchester-planner .postcard { margin-bottom:0; }
+@media (max-width:767px) {
+  .manchester-planner .postcard { min-height:74px; padding-block:10px; }
+  .manchester-planner .postcard .scene-caption, .manchester-planner .postcard .eyebrow { display:none; }
+  .manchester-mode { font-size:.86rem; margin-block:0; }
+  .manchester-planner .manchester-trip { padding:.8rem; }
+  .manchester-trip > form { margin:.3rem 0 0 !important; }
+}
+
+#cash-lookup:has(#airport-lookup:not([open])) { padding-block:0; }
+#airport-lookup > summary { cursor:pointer; padding:.7rem 0; min-height:44px; font-size:.9rem; font-weight:650; color:var(--accent); }
+#airport-lookup[open] > summary { padding-top:0; }
+#fare-settings { margin-bottom:.6rem; }
+#fare-settings > summary, .manchester-manual > summary { min-height:44px; padding-block:.65rem; }
+details.manchester-manual { padding-block:.3rem; }

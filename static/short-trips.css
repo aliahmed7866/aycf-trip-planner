@@ -28,3 +28,18 @@
 #short-trip-form :is(input[type=date], .trip-essentials > div) { min-width:0; max-width:100%; }
 #short-trip-form input[type=date] { min-height:44px; }
 #short-trip-form summary span, .short-trip-result { overflow-wrap:anywhere; }
+
+.trip-modes { display:flex; gap:4px; padding:3px; border-radius:var(--radius-md); background:var(--panel-3); }
+.trip-modes label { position:relative; flex:1 1 auto; margin:0; cursor:pointer; }
+.trip-modes input { position:absolute; opacity:0; }
+.trip-modes span { display:flex; justify-content:center; align-items:center; min-height:44px; height:100%; padding:.4rem; border-radius:10px; font-weight:650; text-align:center; font-size:.9rem; color:var(--muted); }
+.trip-modes input:checked + span { color:var(--on-action); background:var(--action); }
+.trip-modes input:focus-visible + span { outline:3px solid var(--accent); outline-offset:2px; }
+.trip-man-note { color:var(--muted); }
+#short-trip-form:has([value=manchester]:checked) .pass-only,
+#short-trip-form:not(:has([value=manchester]:checked)) .man-only { display:none; }
+.man-trip-title { display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:.2rem .6rem; margin-bottom:.35rem; }
+.man-trip-title strong { color:var(--accent-2); font-size:.95rem; }
+#trip-search > summary { display:flex; align-items:center; gap:.25rem; flex-wrap:wrap; }
+#trip-search > summary span { flex:1; min-width:5rem; overflow-wrap:anywhere; }
+#trip-search > summary::after { flex:none; }

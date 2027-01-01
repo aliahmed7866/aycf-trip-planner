@@ -227,7 +227,7 @@ def released_short_trips(db, run_id, scope, origins, returns, *, leave_after=Non
                          now=None, limit=100, work_limit=200000, sort_by='daytime', nights=None,
                          depart_band='', arrive_band='', overnight_mode='', avoid_via='',
                          nearby_km=0, change_minutes=0, change_cost='', leave_until=None,
-                         grouped=False, focus='', country=''):
+                         grouped=False, focus='', country='', manchester=None):
     now = (now or datetime.now(UTC)).astimezone(UTC)
     earliest = max(now, leave_after.astimezone(UTC)) if leave_after else now
     latest = return_by.astimezone(UTC) if return_by else None
@@ -250,6 +250,21 @@ def released_short_trips(db, run_id, scope, origins, returns, *, leave_after=Non
                                   near(f['origin'], origins, nearby_km) for f in flights)
     report['uk_returns'] = sum(country_for(f['destination']) == 'United Kingdom' and
                                near(f['destination'], returns, nearby_km) for f in flights)
+    # Paid departures are separate starts, never edges in the Wizz graph.
+    # An empty fare list must not fall back to an unrelated UK origin.
+    if manchester is not None:
+        from feeder_trips import _hours_setting, manchester_departures
+        cutoff = now - timedelta(hours=_hours_setting('AYCF_FEEDER_WIZZ_MAX_AGE_HOURS', 24))
+        paid_starts = [f for f in manchester_departures(
+            manchester['offers'], scope, now, budget=manchester.get('budget'), via=manchester.get('via'),
+            flight=manchester.get('flight'))
+            if f['dep'] >= earliest and (not latest or f['arr'] <= latest)
+            and (not leave_until or f['dep_local'].date() <= leave_until) and in_band(f['dep_local'], depart_band)]
+        report['uk_departures'] = len(paid_starts)
+        report['onward_count'] = 0
+        min_transfer_minutes = max(180, min_transfer_minutes)
+        # Manchester round trips return from the exact arrival airport.
+        change_minutes = 0
     if not flights:
         return report
     report['window_start'] = min(f['dep_local'].date() for f in flights).isoformat()
@@ -268,10 +283,14 @@ def released_short_trips(db, run_id, scope, origins, returns, *, leave_after=Non
     def journeys(reverse=False):
         adjacency = incoming if reverse else outgoing
         selections = returns if reverse else origins
-        starts = [f for f in flights if country_for(f['destination' if reverse else 'origin']) == 'United Kingdom'
+        paid = manchester is not None and not reverse
+        starts = paid_starts if paid else [f for f in flights if country_for(f['destination' if reverse else 'origin']) == 'United Kingdom'
                   and near(f['destination' if reverse else 'origin'], selections, nearby_km)
                   and (not leave_until or reverse or f['dep_local'].date() <= leave_until)
                   and (in_band(f['arr_local'], arrive_band) if reverse else in_band(f['dep_local'], depart_band))]
+        # The paid hop adds one transfer, then at most two AYCF legs outbound.
+        max_legs = min(3, max_stops + 2) if paid else max_stops + 1
+
         def walk(legs, visited):
             if not spend():
                 return
@@ -281,16 +300,22 @@ def released_short_trips(db, run_id, scope, origins, returns, *, leave_after=Non
             endpoint = first['origin'] if reverse else last['destination']
             if country_for(endpoint) == 'United Kingdom':
                 return
-            if not endpoint_excluded(endpoint, scope) and (
+            first_hub = paid and len(legs) == 1
+            if not first_hub and not endpoint_excluded(endpoint, scope) and (
                     not destinations or (reverse and change_minutes) or near(endpoint, destinations, nearby_km)):
                 yield legs
-            if (len(legs) >= max_stops + 1 or not _matches(endpoint, hubs)
+            if (len(legs) >= max_legs or (not first_hub and not _matches(endpoint, hubs))
                     or (avoid_via and endpoint_matches(endpoint, avoid_via))):
                 return
             for nxt in adjacency.get(endpoint_key(endpoint), []):
                 new_endpoint = nxt['origin'] if reverse else nxt['destination']
                 if endpoint_key(new_endpoint) in visited:
                     continue
+                if paid:
+                    if not nxt['checked_utc'] or datetime.fromisoformat(nxt['checked_utc']) < cutoff:
+                        continue
+                    if first_hub and manchester.get('wizz_on') and nxt['travel_date'] != manchester['wizz_on']:
+                        continue
                 wait = ((first['dep'] - nxt['arr']) if reverse else (nxt['dep'] - last['arr'])).total_seconds() / 60
                 if wait < min_transfer_minutes or (max_layover_minutes and wait > max_layover_minutes):
                     continue
@@ -328,11 +353,21 @@ def released_short_trips(db, run_id, scope, origins, returns, *, leave_after=Non
     def daytime(arrival, departure, zone_key):
         return _daytime_minutes(arrival, departure)
 
+    if country == 'priority':
+        from feeder_trips import DEFAULT_COUNTRIES
+        allowed_countries = DEFAULT_COUNTRIES
+    else:
+        allowed_countries = (country,) if country else ()
+
     def candidates():
         for outbound_order, out in enumerate(journeys()):
             destination = out[-1]['destination']
-            if (focus and destination != focus) or (country and country_for(destination) != country):
+            if focus and destination != focus:
                 continue
+            if allowed_countries and country_for(destination) not in allowed_countries:
+                continue
+            if manchester is not None:
+                report['onward_count'] += 1
             airport = endpoint_key(destination)
             choices = [(airport, 0)]
             if change_minutes and nearby_km:
@@ -367,7 +402,7 @@ def released_short_trips(db, run_id, scope, origins, returns, *, leave_after=Non
             stay_nights = (local_back.date() - out[-1]['arr_local'].date()).days
             if nights is not None and min(3, stay_nights) != nights:
                 continue
-            if not within_pass_limit(out + ret):
+            if not within_pass_limit((out[1:] if manchester is not None else out) + ret):
                 continue
             night_travel = overnight(out) or overnight(ret)
             if overnight_mode and (overnight_mode == 'only') != night_travel:
@@ -385,6 +420,9 @@ def released_short_trips(db, run_id, scope, origins, returns, *, leave_after=Non
             priority = (travel, -daylight, len(legs)) if sort_by == 'travel' else (-daylight, len(legs), travel)
             if sort_by == 'fees':
                 priority = (len(legs), travel, -daylight)
+            if manchester is not None:
+                price = Decimal(out[0]['fare']['price_gbp'])
+                priority = (price, *priority) if sort_by == 'fare' else (*priority, price)
             report['total'] += 1
             yield {'destination': destination, 'origin': out[0]['origin'], 'return_airport': ret[-1]['destination'],
                    'stay_hours': round(stay, 1), 'nights': stay_nights, 'overnight': night_travel,
@@ -427,7 +465,11 @@ def released_short_trips(db, run_id, scope, origins, returns, *, leave_after=Non
         del row['_rank']
         out, ret = row['outbound'], row['return_legs']
         row['last_checked'] = min(f['checked_utc'] or '' for f in out + ret)
-        row['aycf_total_eur'] = estimate_aycf_fees(len(out) + len(ret))
+        row['aycf_total_eur'] = estimate_aycf_fees(len(out) + len(ret) - int(manchester is not None))
+        if manchester is not None:
+            fare = out[0]['fare']
+            row['fare'] = {key: fare[key] for key in ('airline', 'price_gbp', 'source', 'booking_url')}
+            row['transfer_minutes'] = int((out[1]['dep'] - out[0]['arr']).total_seconds() // 60)
         row['outbound'] = [public_leg(f) for f in out]
         row['return_legs'] = [public_leg(f) for f in ret]
     return report

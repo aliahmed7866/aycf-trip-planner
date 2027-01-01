@@ -22,7 +22,6 @@ Arrive {{ outbound.legs[-1].arrival }} local. Recheck your outbound seats and fa
   <input type="hidden" name="snapshot" value="{{ outbound|tojson|forceescape }}">
   <div class="row g-3">
     <label class="col-md-6">Home by (UK time, optional)<input class="form-control" type="datetime-local" name="deadline" value="{{ values.deadline }}"></label>
-    <label class="col-md-6">Travel after landing (minutes)<input class="form-control" type="number" min="0" max="1440" name="ground" value="{{ values.get('ground','0') }}"></label>
     <label class="col-md-6">Minimum stay<select name="minimum" class="form-select">
       {% for n in ('3.5','8','12','24','36','48') %}<option value="{{ n }}" {% if values.minimum == n %}selected{% endif %}>{{ n }} hours</option>{% endfor %}
     </select></label>
@@ -30,9 +29,15 @@ Arrive {{ outbound.legs[-1].arrival }} local. Recheck your outbound seats and fa
       <option value="">Any UK airport</option><option value="MAN" {% if values.home_airport == 'MAN' %}selected{% endif %}>Manchester only</option>
       {% for code in uk_airports if code != 'MAN' %}<option {% if values.home_airport == code %}selected{% endif %}>{{ code }}</option>{% endfor %}
     </select></label>
+  </div>
+  <details class="settings mt-3" {% if values.get('ground',0)|int or values.get('extras',0)|float or values.cap or error %}open{% endif %}>
+    <summary>Ground travel and budget{% if values.get('ground',0)|int %} · {{ values.ground }} min{% endif %}{% if values.cap %} · return up to £{{ values.cap }}{% endif %}</summary>
+    <div class="row g-3 mt-1">
+    <label class="col-md-6">Travel after landing (minutes)<input class="form-control" type="number" min="0" max="1440" name="ground" value="{{ values.get('ground','0') }}"></label>
     <label class="col-md-6">Extra costs to include (£)<input class="form-control" type="number" step=".01" min="0" name="extras" placeholder="Ground travel, bags, hotel…" value="{{ values.extras }}"></label>
     <label class="col-md-6">Maximum paid return (£)<input class="form-control" type="number" step=".01" min="0" name="cap" placeholder="Any" value="{{ values.cap }}"></label>
-  </div>
+    </div>
+  </details>
   <button class="btn btn-primary mt-3" name="action" value="filter">Show direct returns</button>
   <details class="settings mt-3" {% if values.action in ('manual','kiwi') or not has_scan %}open{% endif %}>
     <summary>Paid flight to Manchester</summary>

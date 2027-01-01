@@ -1,4 +1,17 @@
 (() => {
+  // Section links also work after background updates replace the disclosure.
+  function reveal(section) {
+    if (['#ryanair-status', '#data-sources', '#google-source', '#serpapi-source'].includes(section)) {
+      document.getElementById('fare-settings').open = true;
+    }
+    if (section === '#fare-results' || section === '#missing-fares') {
+      const details = document.querySelector(section + ' > details');
+      if (details) details.open = true;
+    }
+  }
+  reveal(location.hash);
+  window.addEventListener('hashchange', () => reveal(location.hash));
+  document.addEventListener('click', event => reveal(event.target.closest('a')?.getAttribute('href')));
   const panel = document.getElementById('ryanair-status');
   const initial = document.getElementById('ryanair-initial');
   let busy = false, lookingUp = false, navigating = false, stopped = false, timer;
@@ -172,6 +185,7 @@
     const data = new URLSearchParams(new FormData(form));
     data.set('inline', '1');
     const progress = document.getElementById('lookup-progress');
+    document.getElementById('airport-lookup').open = true;
     const status = progress.querySelector('[role=status]');
     const prices = progress.querySelector('[data-saved-prices]');
     const query = data.get('hub').trim().toUpperCase();

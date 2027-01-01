@@ -21,7 +21,6 @@
       <span>{{ leg.next_wait }} at {{ leg.destination }}{% if leg.overnight %} · Overnight{% endif %}</span>
     {% endfor %}
   </div>
-  <p class="fare-caption">First Wizz flight · {{ trip.legs[0].departure_local|manchester_time }} from {{ trip.hub }}</p>
   {% if trip.comparison %}
   <section class="fare-comparison" aria-label="Compare journeys to {{ trip.destination_name }}">
     <strong>{{ trip.comparison.difference }}</strong>{% if trip.comparison.fee_changed %} on the Manchester leg · AYCF fees differ{% endif %}
@@ -53,10 +52,12 @@
       <a class="btn btn-outline-light" href="{{ trip.skyscanner_url }}" rel="noopener noreferrer" target="_blank">Skyscanner ↗</a>
       <a class="btn btn-outline-light" href="https://multipass.wizzair.com/en/w6/subscriptions/spa/private-page/wallets" rel="noopener noreferrer" target="_blank">Check AYCF seats ↗</a>
     </div>
+    {% if trip.snapshot %}
+    {% with snapshot=trip.snapshot, save_label='Save outbound' %}{% include "_save_trip.html" %}{% endwith %}
+    {% endif %}
+    <a class="find-return" href="{{ url_for('index', origin=last.destination, after=last.arrival_local, _anchor='route-search-title') }}">Search other returns from {{ last.destination }} →</a>
   </details>
   {% if trip.snapshot %}
-  {% with snapshot=trip.snapshot, save_label='Save outbound' %}{% include "_save_trip.html" %}{% endwith %}
   {% with snapshot=trip.snapshot %}{% include '_plan_home.html' %}{% endwith %}
   {% endif %}
-  <a class="find-return" href="{{ url_for('index', origin=last.destination, after=last.arrival_local, _anchor='route-search-title') }}">Find a return from {{ last.destination }} →</a>
 </article>

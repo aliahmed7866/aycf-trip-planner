@@ -15,6 +15,22 @@ back. For shorter stays, adjust the daytime minimum under **Edit limits**.
 Each destination gets a lead trip before the display limit. Open alternatives
 to search that airport again. A calculation limit or partial scan is flagged.
 
+Choose **Short trips → From Manchester** to start with a paid flight from
+MAN, connect to Wizz and fly back on AYCF to one of your selected UK airports.
+**Edit airports** changes the connecting airport, return airports and first
+flight budget (under £40 or all prices). The search uses current saved fares
+and the local Wizz scan. It makes no airline requests. **AYCF only** remains
+the default. A Manchester search leaves your usual airport and limit settings
+alone.
+
+The paid flight adds one transfer. **Direct only** for AYCF means one Wizz
+flight onward and one Wizz flight back. Allowing connections permits up to two
+Wizz flights onward and up to three on the return. Transfers require the exact
+airport and at least three hours. Leave from the airport where you arrived for
+the return. The stay starts at the final destination. Check the UK arrival
+airport and allow for travel home. The price in pounds covers the first flight.
+The estimated fees in euros cover all pass flights in both directions.
+
 **Edit limits → Flight times and nearby airports** filters UK start and end
 times, country, overnight travel and one connection airport to avoid.
 A radius expands the selected airports within the scan. Switching airports
@@ -82,6 +98,13 @@ matched connection. If it says **Onward connection unconfirmed**, the link
 opens the advertised first flight's airport and date. The price in pounds
 covers the Manchester flight only.
 
+Use **Short trips with a return** to carry the Manchester and Wizz dates,
+selected first flight, connecting airport, country, budget and transfer limits
+into Short trips. To explore one-way journeys, choose a day and open a
+connection. **Flight details and booking links** contains the airline links,
+**Save outbound** and a separate route search for other returns.
+
+Open **Find fares via a specific airport** for a new price check.
 **Find fares** checks one exact airport for one day or all four
 Manchester dates. Type an airport code such as BCN or choose an airport
 from the list. **Compare airlines · free** on a connecting airport fills in
@@ -137,7 +160,7 @@ For a £40 fare, select **All prices** to include it.
 
 **Save outbound** keeps the quoted fare, AYCF fees, check times and
 self-transfer details. New quotes appear separately in Saved trips.
-**Find a return** starts a separate search from the final airport at least
+**Search other returns** starts a separate search from the final airport at least
 two hours after arrival. The saved outbound does not include a return.
 
 **Plan the journey home** compares direct AYCF returns from that exact airport

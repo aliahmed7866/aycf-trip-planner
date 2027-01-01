@@ -1,4 +1,6 @@
 <section id="cash-lookup" class="surface" aria-label="Find a flight from Manchester">
+  <details id="airport-lookup" {% if via or errors %}open{% endif %}>
+  <summary>Find fares via a specific airport</summary>
   <form method="post" class="lookup-form" data-fare-check>
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <input type="hidden" name="action" value="lookup">
@@ -19,7 +21,8 @@
     </div>
     <button class="btn btn-primary" aria-label="Find fares · free">Find<span> fares</span></button>
   </form>
-  <p class="fare-caption">Free via Kiwi.com · The £40 limit applies only to the Manchester leg of connections.</p>
+  <p class="fare-caption">Free via Kiwi.com · Prices cover the first flight from MAN.</p>
+  </details>
   <div id="lookup-progress" hidden>
     <p class="fare-caption" role="status"></p>
     <div data-saved-prices></div>

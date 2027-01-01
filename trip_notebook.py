@@ -112,7 +112,7 @@ def normalize_snapshot(value):
         snapshot['change_note'] = (f"Ground transfer from {legs[outbound_count-1]['destination']} to "
                                    f"{legs[outbound_count]['origin']} · {minutes} min allowed, {cost}. Check your route.")
     if value['kind'] == 'manchester':
-        if (outbound_count < 2 or len(legs) > outbound_count + 1 or airport_code(legs[0]['origin']) != 'MAN'
+        if (not 2 <= outbound_count <= 3 or len(legs) > outbound_count + 3 or airport_code(legs[0]['origin']) != 'MAN'
                 or not all(leg['departure_iso'] for leg in legs)):
             raise ValueError('Choose a complete Manchester outbound.')
         snapshot.update(airline=_text(value.get('airline', ''), 60),
@@ -129,11 +129,14 @@ def _validate_home(snapshot, value):
     if any(not airport_code(a['destination']) or airport_code(a['destination']) != airport_code(b['origin'])
            for a, b in zip(legs, legs[1:])):
         raise ValueError('Return flights must use the exact arrival airport.')
-    stay = _aware(home['departure_iso']) - _aware(legs[-2]['arrival_iso'])
+    split = snapshot['outbound_count']
+    stay = _aware(legs[split]['departure_iso']) - _aware(legs[split - 1]['arrival_iso'])
     if stay < timedelta(minutes=210):
         raise ValueError('Allow 3½ hours or more at your destination.')
     paid = bool(value.get('return_gbp'))
     if paid:
+        if len(legs) != split + 1:
+            raise ValueError('Choose a direct paid return to Manchester.')
         from feeder_trips import normalize_offer
         fare = normalize_offer(dict(home, airline=value.get('return_airline'), flight_number=home['flight_code'],
                                     price_gbp=value['return_gbp'], departure=home['departure_iso'],
@@ -142,13 +145,17 @@ def _validate_home(snapshot, value):
                         return_source='manual' if value.get('return_source') == 'manual' else 'agency')
     elif country_for(home['destination']) != 'United Kingdom':
         raise ValueError('Choose a return to the UK.')
+    elif any(country_for(leg['destination']) == 'United Kingdom' or
+             _aware(nxt['departure_iso']) - _aware(leg['arrival_iso']) < timedelta(hours=3)
+             for leg, nxt in zip(legs[split:-1], legs[split+1:])):
+        raise ValueError('Allow at least three hours for each connection on the way home.')
     pass_legs = legs[1:-1] if paid else legs[1:]
     days = [leg['departure_iso'][:10] for leg in pass_legs]
     if any(days.count(day) > 3 for day in days):
         raise ValueError('Choose at most three AYCF flights per day.')
     extras = _money(value.get('extras_gbp') or '0')
     total = Decimal(snapshot['price_gbp']) + Decimal(snapshot.get('return_gbp', '0')) + Decimal(extras)
-    snapshot.update(title=legs[-2]['destination'] + ' return trip from Manchester',
+    snapshot.update(title=legs[split - 1]['destination'] + ' return trip from Manchester',
                     aycf_total_eur=estimate_aycf_fees(len(pass_legs)), extras_gbp=extras,
                     total_gbp=format(total, '.2f'), stay_hours=round(stay.total_seconds() / 3600, 1))
 
@@ -192,6 +199,11 @@ def snapshot_for_result(result, kind='route'):
     guessed calendar timestamp. Existing search eligibility/ranking is untouched.
     """
     try:
+        if kind == 'roundtrip' and result.get('fare'):
+            return normalize_snapshot(dict(kind='manchester', legs=result['outbound'] + result['return_legs'],
+                outbound_count=len(result['outbound']), airline=result['fare']['airline'],
+                price_gbp=result['fare']['price_gbp'], aycf_total_eur=result['aycf_total_eur'],
+                daytime_hours=result['daytime_hours'], travel_hours=result['travel_hours']))
         source = result.get('legs', []) if kind == 'route' else result['outbound'] + result['return_legs']
         legs = []
         groups = {normalize_name(name) for name in AIRPORT_GROUPS}
