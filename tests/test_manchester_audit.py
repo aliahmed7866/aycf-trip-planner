@@ -440,7 +440,7 @@ def test_manchester_short_trip_return_connections_saved_and_watched(planner):
     _leg(db, tomorrow, 'Budapest', 'Liverpool', 22, 'W6300', duration=1)
     client = app.test_client()
     form = dict(mode='manchester', returns='Liverpool', min_stay_hours='night1')
-    assert '0 complete trips found' in client.post('/short-trips', data=form).text
+    assert 'No complete trip fits these choices yet.' in client.post('/short-trips', data=form).text
     result = client.post('/short-trips', data=dict(form, max_stops='1'))
     assert '1 complete trip found' in result.text and '£28.00 Ryanair + €29.97 AYCF' in result.text
     snapshot = unescape(re.search(r'name="snapshot" value="([^"]+)"', result.text)[1])
@@ -555,3 +555,124 @@ def test_two_onward_flights_and_a_same_day_return_count_only_pass_legs(planner):
         conn.execute("UPDATE route_flights SET fetched_at=? WHERE flight_code='W6200'",
                      ((datetime.now(timezone.utc) - timedelta(hours=25)).isoformat(),))
     assert not search()['total']
+
+
+def test_non_manchester_return_skips_paid_checks_and_budget(planner, monkeypatch):
+    app, db, store, scope, day, fare = planner
+    fare('FR101', 27)
+    client = app.test_client()
+    page = client.get('/feeder-trips?via=BUD&leave_on=' + day).text
+    outbound = unescape(re.search(r'name="snapshot" value="([^"]+)"', page)[1])
+    tomorrow = (datetime.fromisoformat(day) + timedelta(days=1)).date().isoformat()
+    _leg(db, tomorrow, 'Tirana', 'Liverpool', 19, 'W6200')
+    for method in ('check', 'home_fares'):
+        monkeypatch.setattr(web.KiwiChecks, method, lambda *a, **kw: pytest.fail('Unexpected fare lookup'))
+    endpoint = '/feeder-trips/home'
+    data = dict(snapshot=outbound, home_airport='LPL', cap='invalid', manual_checked='invalid',
+                day=tomorrow, action='filter')
+    result = client.post(endpoint, data=data).text
+    assert 'Round trip £27.00 + €19.98' in result and 'W6200' in result
+    assert 'Added £0' not in result and 'data-paid-return hidden' in result
+    for action in ('manual', 'kiwi'):
+        result = client.post(endpoint, data=dict(data, action=action)).text
+        assert 'Choose Manchester or Any UK airport' in result
+
+
+def test_manchester_empty_states_and_conflicting_filters(planner, monkeypatch):
+    app, db, store, scope, day, fare = planner
+    client = app.test_client()
+    empty = client.get('/feeder-trips?via=BUD').text
+    assert 'class="fare-day"' not in empty and 'id="fare-filter"' not in empty
+    assert 'class="fare-days"' in empty and 'id="airport-lookup"' in empty
+    form = dict(mode='manchester', returns='Liverpool', via='BUD')
+    response = client.post('/short-trips', data=form)
+    assert 'No current Manchester fares' in response.text and 'Try all prices' not in response.text
+    assert '0 complete trips' not in response.text
+    daylight = client.post('/short-trips', data=dict(form, min_stay_hours='day', min_daytime_hours='16'))
+    assert daylight.status_code == 400 and 'up to 12 useful daytime hours' in daylight.text
+    conflict = client.post('/short-trips', data=dict(form, avoid_via='Budapest'))
+    assert conflict.status_code == 400 and 'remove the airport to avoid' in conflict.text
+    country = client.post('/short-trips', data=dict(form, destination='Tirana', country='Hungary'))
+    assert country.status_code == 400 and 'Any country or change the destination' in country.text
+    # A cheap departure misses the onward flight. A more expensive one is still an option.
+    fare('FR101', 12, hour=12)
+    fare('FR102', 40)
+    tomorrow = (datetime.fromisoformat(day) + timedelta(days=1)).date().isoformat()
+    _leg(db, tomorrow, 'Tirana', 'Liverpool', 19, 'W6200')
+    assert 'Try all prices' in client.post('/short-trips', data=form).text
+    valid = client.post('/short-trips', data=dict(form, try_all_prices='1')).text
+    assert '1 complete trip found' in valid and 'FR102' in valid
+    assert 'id="trip-filter"' not in valid and valid.count('id="trip-coverage"') == 1
+    assert 'Try all prices' not in client.post('/short-trips', data=dict(form, depart_band='12')).text
+    monkeypatch.setattr(store, 'list_offers', Mock(side_effect=OSError('unavailable')))
+    failed = client.post('/short-trips', data=form)
+    assert 'Saved Manchester fares are unavailable' in failed.text
+    assert 'No complete trip' not in failed.text and 'Try all prices' not in failed.text
+
+
+def test_phone_settings_and_actions_match_the_trip(planner):
+    from werkzeug.serving import make_server
+    playwright = pytest.importorskip('playwright.sync_api')
+    app, db, store, scope, day, fare = planner
+    tomorrow = (datetime.fromisoformat(day) + timedelta(days=1)).date().isoformat()
+    _leg(db, tomorrow, 'Tirana', 'Liverpool', 19, 'W6200')
+    fare('FR101', 27)
+    server = make_server('127.0.0.1', 0, app, threaded=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with playwright.sync_playwright() as pw:
+            browser = pw.chromium.launch()
+            page = browser.new_page(viewport={'width': 320, 'height': 740})
+            page.set_default_timeout(5000)
+            expect = playwright.expect
+            errors = []
+            page.on('pageerror', lambda error: errors.append(str(error)))
+            root = f'http://127.0.0.1:{server.server_port}'
+            page.goto(root + '/short-trips')
+            page.locator('#trip-limits > summary').click()
+            for summary in page.locator('#trip-limits details > summary').all():
+                summary.click()
+            expect(page.locator('#max_journey_minutes')).to_be_visible()
+            for key in ['#min_transfer_minutes', '#max_layover_minutes', '#avoid_via', '#change_minutes', '#change-cost']:
+                expect(page.locator(key)).to_be_hidden()
+            page.locator('#stops').select_option('1')
+            expect(page.locator('#avoid_via')).to_be_visible()
+            page.locator('#min_transfer_minutes').select_option('120')
+            page.locator('#nearby_km').select_option('50')
+            expect(page.locator('#change-cost')).to_be_hidden()
+            page.locator('#change_minutes').select_option('120')
+            expect(page.locator('#change-cost')).to_be_visible()
+            page.get_by_text('From Manchester', exact=True).click()
+            expect(page.locator('#min_transfer_minutes')).to_have_value('180')
+            expect(page.locator('#change-cost')).to_be_disabled()
+            expect(page.locator('#change_minutes')).to_be_hidden()
+            page.get_by_text('AYCF only', exact=True).click()
+            expect(page.locator('#min_transfer_minutes')).to_have_value('120')
+            expect(page.locator('#change-cost')).to_be_visible()
+            page.goto(root + '/feeder-trips?via=BUD&leave_on=' + day)
+            expect(page.locator('#fare-filter')).to_have_count(0)
+            expect(page.locator('.hub-list')).not_to_have_attribute('open', '')
+            page.get_by_role('button', name='Plan the journey home').click()
+            airport = page.locator('[name=home_airport]')
+            page.get_by_text('Ground travel and budget', exact=False).click()
+            expect(page.locator('[name=cap]')).to_be_visible()
+            airport.select_option('LPL')
+            expect(page.locator('[name=cap]')).to_be_hidden()
+            expect(page.locator('details[data-paid-return]')).to_be_hidden()
+            airport.select_option('MAN')
+            expect(page.locator('details[data-paid-return]')).to_be_visible()
+            airport.select_option('LPL')
+            page.get_by_role('button', name='Show direct returns').click()
+            expect(page.locator('[data-saved-link]')).to_be_hidden()
+            page.get_by_role('button', name='Save round trip').click()
+            page.locator('[data-saved-link]').click()
+            expect(page.locator('.saved-trip-card')).to_have_count(1)
+            expect(page.locator('#compare-trips-form, input[name=compare]')).to_have_count(0)
+            expect(page.get_by_role('button', name='Plan the journey home')).to_have_count(0)
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            assert not errors
+            browser.close()
+    finally:
+        server.shutdown()
+        thread.join(timeout=5)

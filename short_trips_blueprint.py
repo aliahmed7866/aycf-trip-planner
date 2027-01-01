@@ -6,7 +6,7 @@ import sqlite3
 from journey_coverage import date_coverage
 from flask import Blueprint, render_template, request
 
-from airport_catalog import airport_labels, country_for
+from airport_catalog import airport_code, airport_labels, country_for
 from feeder_trips import DEFAULT_COUNTRIES, ONWARD_COUNTRIES
 from trip_filters import STAYS, BANDS
 from inbound_coverage import inbound_coverage
@@ -85,10 +85,19 @@ def create_short_trips_blueprint(current_scope_run, db, csrf_ok, fare_store=None
         if manchester:
             _manchester_filters(values, params, submitted)
             values.update(change_minutes='0', change_cost='')
+        elif values['max_stops'] == '0':
+            values['avoid_via'] = ''
+        if values['change_minutes'] == '0':
+            values['change_cost'] = ''
         airports = {}
         if fare_store is not None:
+            # The first Wizz flight must leave the connecting airport for another
+            # non-UK airport. A cash-only Manchester route cannot start this trip.
+            hubs = origin_options(origin for origin, dest in ctx['pairs']
+                                  if country_for(dest) != 'United Kingdom' and not endpoint_excluded(dest, scope))
+            codes = {airport_code(hub) for hub in hubs}
             airports = {code: name for code, name in airport_labels().items()
-                        if country_for(code) in ONWARD_COUNTRIES and not endpoint_excluded(code, scope)}
+                        if code in codes and country_for(code) in ONWARD_COUNTRIES and not endpoint_excluded(code, scope)}
             # A one-way lookup can be for a cash-only airport. Keep it explicitly
             # selected so an unsupported connection cannot broaden to every hub.
             if manchester and values['via'] and values['via'] not in airports:
@@ -134,6 +143,8 @@ def create_short_trips_blueprint(current_scope_run, db, csrf_ok, fare_store=None
                         or (values['via'] and values['via'] not in airports)
                         or (values['flight'] and not re.fullmatch('[a-f0-9]{24}', values['flight']))):
                     errors.append('Check the Manchester flight and fare filters.')
+                if values['via'] and values['avoid_via'] and endpoint_matches(values['via'], values['avoid_via']):
+                    errors.append('Choose a different connecting airport or remove the airport to avoid.')
                 if values['wizz_on']:
                     try:
                         date.fromisoformat(values['wizz_on'])
@@ -147,6 +158,10 @@ def create_short_trips_blueprint(current_scope_run, db, csrf_ok, fare_store=None
                 errors.append('Choose a destination from the list, or Anywhere.')
             if values['country'] and values['country'] not in countries and values['country'] != 'priority':
                 errors.append('Choose a country from the list.')
+            elif values['country'] and values['destination'] in destinations and values['nearby_km'] == '0':
+                allowed = DEFAULT_COUNTRIES if values['country'] == 'priority' else [values['country']]
+                if country_for(values['destination']) not in allowed:
+                    errors.append('The destination is outside the chosen country filter. Choose Any country or change the destination.')
             if values['change_cost']:
                 if re.fullmatch(r'[0-9]{1,4}(?:[.][0-9]{1,2})?', values['change_cost']):
                     values['change_cost'] = format(Decimal(values['change_cost']), '.2f')
@@ -164,8 +179,7 @@ def create_short_trips_blueprint(current_scope_run, db, csrf_ok, fare_store=None
                 errors.append('Choose one of the listed travel filters.')
             if values['change_minutes'] != '0' and values['nearby_km'] == '0':
                 errors.append('Choose a nearby airport radius to allow a different airport abroad.')
-            if not search_ready:
-                errors.append('Run the current scan before searching for complete trips.')
+
             def uk_time(field):
                 if not values[field]:
                     return None
@@ -198,6 +212,8 @@ def create_short_trips_blueprint(current_scope_run, db, csrf_ok, fare_store=None
                     if not minimum <= value <= maximum:
                         raise ValueError('Please choose valid stay and journey limits.')
                     settings[key] = value
+                if nights == 0 and settings['min_daytime_hours'] > 12:
+                    errors.append('A day trip allows up to 12 useful daytime hours. Reduce the minimum or choose an overnight stay.')
                 if manchester and settings['min_transfer_minutes'] < 180:
                     values['min_transfer_minutes'] = '180'
                     settings['min_transfer_minutes'] = 180
@@ -205,7 +221,7 @@ def create_short_trips_blueprint(current_scope_run, db, csrf_ok, fare_store=None
                     raise ValueError('Maximum layover must be at least the minimum connection time.')
             except (ValueError, TypeError) as exc:
                 errors.append(str(exc) if str(exc).startswith(('Please', 'Maximum')) else 'Please enter valid whole-number limits.')
-            if not errors and not date_errors:
+            if search_ready and not errors and not date_errors:
                 try:
                     if not manchester and not discover and 'focus' not in request.form:
                         save_trip_preferences(selected_origins, selected_returns, values)
@@ -217,20 +233,20 @@ def create_short_trips_blueprint(current_scope_run, db, csrf_ok, fare_store=None
                     start = max(now.date(), earliest.date()) if earliest else now.date()
                     finish = latest.date() if latest else max(start, last or start)
                     window = date_coverage(first, last, start, finish)
-            if not errors and not date_errors and (not window or window['covered']):
+            connections = None
+            ready = search_ready and not date_errors and (not window or window['covered'])
+            if manchester and ready and not errors:
+                connections = {key: values[key] for key in ('budget', 'via', 'wizz_on', 'flight')}
+                try:
+                    connections['offers'] = fare_store.list_offers(
+                        from_day=now.date().isoformat(), include_past_manual=False)
+                except (OSError, sqlite3.Error, ValueError, TypeError):
+                    errors.append('Saved Manchester fares are unavailable. Try again shortly.')
+            if ready and not errors:
                 # Focus is a new local search, so the result cap of the overview never
                 # restricts the number of combinations we evaluate for a destination.
                 focus = request.form.get('focus', '')
                 filters = {k: values[k] for k in ('depart_band', 'arrive_band', 'overnight_mode', 'avoid_via')}
-                connections = None
-                if manchester:
-                    connections = {key: values[key] for key in ('budget', 'via', 'wizz_on', 'flight')}
-                    try:
-                        connections['offers'] = fare_store.list_offers(
-                            from_day=now.date().isoformat(), include_past_manual=False)
-                    except (OSError, sqlite3.Error, ValueError, TypeError):
-                        connections['offers'] = []
-                        errors.append('Saved Manchester fares are unavailable. Try again shortly.')
                 result = released_short_trips(db, ctx['run_id'], scope, selected_origins, selected_returns,
                     leave_after=earliest, return_by=latest, sort_by=values['sort_by'],
                     destinations=[values['destination']] if values['destination'] else [],
@@ -256,6 +272,6 @@ def create_short_trips_blueprint(current_scope_run, db, csrf_ok, fare_store=None
                                bands=BANDS, country_items=country_items, airport_items=[(a,a) for a in destinations], window=window, scan_end=last, presets=weekend_presets(), preferences_saved=preferences_saved, coverage=coverage, search_ready=search_ready, scope_ctx=ctx, uk_options=options,
                                selected_origins=selected_origins, selected_returns=selected_returns,
                                destinations=destinations, values=values, errors=errors, date_errors=date_errors,
-                               result=result, historical=historical), (400 if errors or date_errors else 200)
+                               result=result, historical=historical), (400 if errors or date_errors or (submitted and not search_ready) else 200)
 
     return bp

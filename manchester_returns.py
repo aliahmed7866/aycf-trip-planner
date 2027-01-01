@@ -6,7 +6,7 @@ import re
 
 from flask import abort, make_response, render_template, request
 
-from airport_catalog import airport_code, country_for
+from airport_catalog import airport_code, airport_labels, country_for
 from feeder_catalog import AIRLINES, fare_zone
 from feeder_trips import MANCHESTER_DAYS, _hours_setting, normalize_offer
 from flight_eligibility import now_utc
@@ -121,9 +121,11 @@ def register_home(bp, current_scope_run, db, csrf_ok, kiwi):
         day = request.form.get('day', default if default in days else next(iter(days), ''))
         values = request.form
         action = values.get('action')
+        home_airport = values.get('home_airport', '')
+        allow_paid = home_airport in ('', 'MAN')
         error, note, options = '', '', []
         # Editing a deadline must not refresh the age of a manual observation.
-        observed = now.isoformat() if action == 'manual' else values.get('manual_checked', '')
+        observed = now.isoformat() if action == 'manual' and allow_paid else values.get('manual_checked', '')
         if action == 'clear':
             observed = ''
         ctx = current_scope_run()
@@ -140,19 +142,21 @@ def register_home(bp, current_scope_run, db, csrf_ok, kiwi):
             if not 0 <= ground <= 1440 or minimum not in ('3.5', '8', '12', '24', '36', '48'):
                 raise ValueError('Check your stay and ground travel times.')
             extras = format(_pounds(values.get('extras')), '.2f')
-            cap = _pounds(values['cap']) if values.get('cap') else None
+            cap = _pounds(values['cap']) if allow_paid and values.get('cap') else None
             deadline = local_datetime(values['deadline'], UK_ZONE) if values.get('deadline') else None
             if deadline and deadline <= earliest:
                 raise ValueError('Choose a later home-by time.')
-            if values.get('home_airport') and values['home_airport'] not in ['MAN', *uk_airports]:
+            if home_airport and home_airport not in ['MAN', *uk_airports]:
                 raise ValueError('Choose a listed UK airport.')
+            if not allow_paid and action in ('kiwi', 'manual'):
+                raise ValueError('Choose Manchester or Any UK airport to compare a paid return.')
             if action == 'kiwi':
                 if day not in days:
                     raise ValueError('Choose a listed date for the fare check.')
                 note = kiwi.check(hub, [day], inbound=True)
                 now = now_utc()
-            offers = kiwi.home_fares(hub, day, now=now) if day in days else []
-            if observed:
+            offers = kiwi.home_fares(hub, day, now=now) if allow_paid and day in days else []
+            if allow_paid and observed:
                 manual = normalize_offer(dict(origin=hub, destination='MAN', airline=values.get('airline'),
                     flight_number=values.get('number'), departure=values.get('dep'), arrival=values.get('arr'),
                     price_gbp=values.get('fare'), observed_at=observed), now=now, inbound=True)
@@ -163,11 +167,12 @@ def register_home(bp, current_scope_run, db, csrf_ok, kiwi):
                     observed = ''
                     note += ' Your manual fare has expired. Recheck it before comparing.'
             options = home_options(outbound, db, ctx, offers, now, deadline=deadline, ground=ground, extras=extras,
-                                   minimum=float(minimum), cap=cap, home_airport=values.get('home_airport', ''))
+                                   minimum=float(minimum), cap=cap, home_airport=home_airport)
         except (ValueError, OverflowError) as exc:
             error = str(exc) if isinstance(exc, ValueError) else 'Check your dates and times.'
         response = make_response(render_template('manchester_home.html', outbound=outbound, hub=hub, days=days,
             day=day, manual_checked=observed, airlines=AIRLINES, options=options, values=values, note=note, error=error,
-            has_scan=bool(ctx.get('run_id')), uk_airports=uk_airports, sites=AIRLINE_SITES))
+            has_scan=bool(ctx.get('run_id')), allow_paid=allow_paid, labels=airport_labels(),
+            uk_airports=uk_airports, sites=AIRLINE_SITES))
         response.headers['Cache-Control'] = 'no-store'
         return response
