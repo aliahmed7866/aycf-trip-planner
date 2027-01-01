@@ -506,7 +506,7 @@ def create_app(*, local_catalogue=False):
     app.register_blueprint(create_notebook_blueprint(csrf_ok, fare_store))
 
     from short_trips_blueprint import create_short_trips_blueprint
-    app.register_blueprint(create_short_trips_blueprint(current_scope_run, db, csrf_ok))
+    app.register_blueprint(create_short_trips_blueprint(current_scope_run, db, csrf_ok, fare_store))
     from feeder_blueprint import create_feeder_blueprint
     app.register_blueprint(create_feeder_blueprint(current_scope_run, db, csrf_ok, store=fare_store))
 

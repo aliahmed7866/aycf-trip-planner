@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Short trips · AYCF{% endblock %}
 {% block body_class %}short-trips{% endblock %}
-{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='short-trips.css', v='20261230-filters') }}">{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='short-trips.css', v='20270101-manchester') }}">{% endblock %}
 {% block content %}
 {% from "_illustrations.html" import postcard %}
 {{ postcard('samarkand', 'Short trips', 'Return flights') }}
@@ -10,8 +10,8 @@
 {% if window and window.covered < window.requested %}
 <p class="alert alert-warning" role="status"><strong>{{ window.covered }} of {{ window.requested }} days covered</strong> by the departure window.
   {% if not window.covered %}These dates are outside this scan.{% endif %} Departures through {{ window.last.strftime('%d %b') }}.
-  <a href="{{ url_for('short_trips.page', destination=values.destination or none, _anchor='trip-search') }}">Use scanned dates</a>
-  {% for link in navigation_items|default([]) if link.endpoint == 'watches.watchlist' %}
+  <a href="{{ url_for('short_trips.page', destination=values.destination or none, mode='manchester' if manchester else none, budget=values.budget if manchester else none, via=values.via if manchester else none, _anchor='trip-search') }}">Use scanned dates</a>
+  {% for link in navigation_items|default([]) if not manchester and link.endpoint == 'watches.watchlist' %}
     · <a href="{{ url_for('watches.watchlist', origin=selected_origins[0] if selected_origins|length == 1 else '', destination=values.destination, date_from=window.start, date_to=window.end, _anchor='create-watch') }}">Watch a route</a>
   {% endfor %}
 </p>
@@ -19,19 +19,43 @@
 {% if preferences_saved is sameas false %}<p role="status">Your preferences could not be saved.</p>{% endif %}
 {% if result is not none %}
 <details class="settings surface p-3 mb-3" id="trip-search">
-  <summary><strong>Change search</strong><span class="small muted"> · {{ values.destination or 'Anywhere' }}</span></summary>
+  <summary><strong>Change search</strong><span class="small muted"> · {{ "MAN → " if manchester }}{{ values.destination or 'Anywhere' }}{% if manchester %} · {{ 'All prices' if values.budget == 'all' else 'Under £40' }}{% endif %}</span></summary>
 {% else %}<section class="surface mb-3" id="trip-search" aria-label="Search options">{% endif %}
 <form method="post" action="{{ url_for('short_trips.page') }}" id="short-trip-form" data-end="{{ scan_end or '' }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+  {% if has_manchester %}
+  <div class="trip-modes" role="radiogroup" aria-label="Departure options">
+    {% for mode,label in [('aycf','AYCF only'), ('manchester','From Manchester')] %}
+    <label><input type="radio" name="mode" value="{{ mode }}" {% if manchester == (mode == 'manchester') %}checked{% endif %}><span>{{ label }}</span></label>
+    {% endfor %}
+  </div>
+  <div class="man-only trip-man-note small">
+    Paid flight from MAN, then AYCF onward and back to the UK.
+    {% if values.flight %}<label class="d-flex gap-2 align-items-center py-2"><input class="form-check-input m-0" type="checkbox" name="flight" value="{{ values.flight }}" checked> Only the selected MAN flight{% if values.via %} to {{ values.via }}{% endif %}</label>{% endif %}
+  </div>
+  {% endif %}
   <details id="trip-airports" {% if errors %}open{% endif %}>
-    <summary><span id="airport-summary">From {{ selected_origins|length }} airports · {{ 'Return to same set' if selected_origins|sort == selected_returns|sort else 'Return to ' ~ selected_returns|length ~ ' airports' }}</span> <strong>Edit airports</strong></summary>
+    <summary><span id="airport-summary">{% if manchester %}MAN · Return to {{ selected_returns|join(', ') }}{% else %}From {{ selected_origins|length }} airports · {{ 'Return to same set' if selected_origins|sort == selected_returns|sort else 'Return to ' ~ selected_returns|length ~ ' airports' }}{% endif %}</span> <strong>Edit airports</strong></summary>
   <div class="row g-4 mb-4">
+    {% if has_manchester %}
+    <div class="col-md-6 man-only">
+      <label for="via" class="form-label">Fly via</label>
+      <select class="form-select" id="via" name="via"><option value="">Any connecting airport</option>
+        {% for code,name in fare_airports|dictsort(by='value') %}<option value="{{ code }}" {% if code == values.via %}selected{% endif %}>{{ name }} ({{ code }})</option>{% endfor %}
+      </select>
+      <label for="budget" class="form-label mt-2">First flight from Manchester</label>
+      <select class="form-select" id="budget" name="budget">
+        <option value="under40">Under £40</option><option value="all" {% if values.budget == 'all' %}selected{% endif %}>All prices</option>
+      </select>
+      <a id="check-fares" class="d-inline-block py-2" href="{{ url_for('feeders.page', via=values.via or none, budget=values.budget or none) }}">Check Manchester fares →</a>
+    </div>
+    {% endif %}
     {% for name, title, selected in [('origins', 'Leave from', selected_origins), ('returns', 'Return to any of these', selected_returns)] %}
-    <fieldset class="col-md-6"><legend class="h5">{{ title }}</legend><div class="surface-inset p-3">
+    <fieldset class="col-md-6 {{ 'pass-only' if name == 'origins' }}"><legend class="h5">{{ title }}</legend><div class="surface-inset p-3">
       {% for airport in uk_options %}<label class="d-flex align-items-center gap-2 py-2"><input class="form-check-input m-0" type="checkbox" name="{{ name }}" value="{{ airport }}" {% if airport in selected %}checked{% endif %}><span>{{ airport }}</span></label>{% else %}<p class="muted">No eligible UK airports. Check your scanner configuration.</p>{% endfor %}
     </div></fieldset>{% endfor %}
   </div>
-  <p class="small muted">AYCF remembers your airports and journey limits after a search.</p>
+  <p class="small muted pass-only">AYCF remembers your airports and journey limits after a search.</p>
   </details>
   <div class="mb-2" role="group" aria-label="Travel dates" id="weekend-presets" hidden>
     {% for key, label in [('weekend', 'This weekend'), ('next-weekend', 'Next weekend')] %}
@@ -59,6 +83,11 @@
       <input class="form-control" type="date" name="leave_until" id="leave-until" value="{{ values.leave_until }}" {% if date_errors.leave_until %}aria-invalid="true" autofocus aria-describedby="leave-until-error"{% endif %}>
       {% if date_errors.leave_until %}<p class="alert alert-warning" id="leave-until-error">{{ date_errors.leave_until }}</p>{% endif %}
     </div>
+    {% if has_manchester %}
+    <div class="col-md-6 man-only"><label class="form-label" for="wizz-on">First Wizz flight · local date (optional)</label>
+      <input class="form-control" type="date" name="wizz_on" id="wizz-on" value="{{ values.wizz_on }}">
+    </div>
+    {% endif %}
     </div>
   </details>
   <p class="small mb-0" role="status" id="trip-date-notice" hidden></p>
@@ -70,12 +99,13 @@
     <summary><span id="limits-summary">{{ 'Direct only' if values.max_stops == '0' else 'Up to ' ~ values.max_stops ~ ' stops' }} · {{ values.min_daytime_hours }}h daytime</span> <strong>Edit limits</strong></summary>
     <div class="row g-2 mb-3">
     <div class="col-md-4"><label class="form-label" for="daytime">Useful daytime at destination</label><select class="form-select" name="min_daytime_hours" id="daytime">{% for value in ['2', '4', '6', '8', '10', '12', '16', '24'] %}<option value="{{ value }}" {% if values.min_daytime_hours == value %}selected{% endif %}>At least {{ value }} hours</option>{% endfor %}</select></div>
-    <div class="col-md-4"><label class="form-label" for="stops">Connections each way</label><select class="form-select" name="max_stops" id="stops">{% for value, label in [('0', 'Direct only'), ('1', 'Up to one stop'), ('2', 'Up to two stops')] %}<option value="{{ value }}" {% if values.max_stops == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
+    <div class="col-md-4"><label class="form-label" for="stops">AYCF connections each way</label><select class="form-select" name="max_stops" id="stops">{% for value, label in [('0', 'Direct only'), ('1', 'Up to one stop'), ('2', 'Up to two stops')] %}<option value="{{ value }}" {% if values.max_stops == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>
     </div>
+  {% if has_manchester %}<p class="small muted man-only">Allow at least 3 hours per transfer. The paid flight adds one stop. After that, take up to two AYCF flights out and fly back from the same airport.</p>{% endif %}
   <p class="small muted">Nights count from arrival to return departure on the destination clock. Day trips have no night at the destination. Useful daytime estimates the hours between 09:00 and 21:00, allowing 90 minutes after landing and 2 hours before flying back. Adjust for your actual airport transfer.</p>
   <details class="settings surface-inset p-3 mb-3"><summary>Connection and journey limits</summary><div class="row g-3 mt-1">
     {% for key, label, choices in [
-      ('min_transfer_minutes', 'Minimum connection', [('120','2 hours'),('150','2½ hours'),('180','3 hours'),('240','4 hours')]),
+      ('min_transfer_minutes', 'Minimum connection', [('120','2 hours'),('150','2½ hours'),('180','3 hours'),('240','4 hours'),('360','6 hours')]),
       ('max_layover_minutes', 'Maximum layover', [('360','6 hours'),('720','12 hours'),('1440','24 hours'),('2880','48 hours'),('0','Any length')]),
       ('max_journey_minutes', 'Maximum journey each way', [('0','Any length'),('360','6 hours'),('480','8 hours'),('720','12 hours'),('1440','24 hours')])
     ] %}<div class="col-md-6"><label class="form-label" for="{{ key }}">{{ label }}</label><select class="form-select" name="{{ key }}" id="{{ key }}">{% for value, label in choices %}<option value="{{ value }}" {% if values[key] == value %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></div>{% endfor %}
@@ -91,17 +121,18 @@
           ('nearby_km','Nearby airports',[('0','Selected airports only'),('50','Within 50 km'),('100','Within 100 km'),('150','Within 150 km'),('200','Within 200 km')]),
           ('change_minutes','Fly back from a nearby airport abroad',[('0','Same airport only'),('120','Allow 2h for ground travel'),('180','Allow 3h'),('240','Allow 4h'),('360','Allow 6h')])
         ] %}
-          <div><label for="{{ field }}" class="form-label">{{ label }}</label>
+          <div class="{{ 'pass-only' if field == 'change_minutes' }}"><label for="{{ field }}" class="form-label">{{ label }}</label>
           <select class="form-select" id="{{ field }}" name="{{ field }}">{% for key,name in items %}<option value="{{ key }}" {% if values[field] == key %}selected{% endif %}>{{ name }}</option>{% endfor %}</select></div>
         {% endfor %}
-        <div><label class="form-label" for="change-cost">Ground cost if changing airport (£)</label>
+        <div class="pass-only"><label class="form-label" for="change-cost">Ground cost if changing airport (£)</label>
           <input type="number" step=".01" min="0" max="9999.99" class="form-control" id="change-cost" name="change_cost" value="{{ values.change_cost }}" placeholder="Unknown"></div>
       </div>
-      <p class="small muted mt-2 mb-0">Radius expands the selected UK and destination airports in this scan. Distances are straight-line. A different airport abroad requires your own transfer. Verify ground travel and cost. Connections always use the same airport.</p>
+      <p class="small muted mt-2 mb-0">Radius expands the selected UK and destination airports in this scan. Distances are straight-line. <span class="pass-only">A different airport abroad requires your own transfer. Verify ground travel and cost.</span> Connections always use the same airport.</p>
     </details>
   <div class="mb-3"><label for="trip-sort" class="form-label">Rank similar trips by</label>
     <select class="form-select" id="trip-sort" name="sort_by">
       <option value="daytime" {% if values.sort_by == 'daytime' %}selected{% endif %}>Most daytime at destination</option>
+      {% if has_manchester %}<option class="man-only" value="fare" {% if values.sort_by == 'fare' %}selected{% endif %}>Lowest Manchester fare</option>{% endif %}
       <option value="fees" {% if values.sort_by == 'fees' %}selected{% endif %}>Lowest AYCF fees</option>
       <option value="travel" {% if values.sort_by == 'travel' %}selected{% endif %}>Least time travelling</option>
     </select>
@@ -116,10 +147,10 @@
   <h2 class="h3">{{ result.total }} complete trip{{ '' if result.total == 1 else 's' }} found{% if result.incomplete %} so far{% endif %}</h2>
 
   {% if result.focus %}<button class="btn btn-outline-light mb-2" type="submit" form="short-trip-form">All destinations</button>
-  {% elif result.places and result.total > result.places %}<p class="small muted">Best option for each of {{ result.places }} destinations. See all times below each trip.</p>{% endif %}
+  {% elif result.places > 1 and result.total > result.places %}<p class="small muted">Best option for each of {{ result.places }} destinations. See all times below each trip.</p>{% endif %}
   {% if result.incomplete %}<div class="alert alert-warning">This search reached its calculation limit. Narrow the airports or destination, or reduce stops to search more completely.</div>{% endif %}
   {% if result.limited %}<div class="alert alert-info">Showing the best {{ result.trips|length }} of {{ result.total if result.focus else result.places }} {{ 'trips' if result.focus else 'destinations' }}. Narrow your choices to see other options.</div>{% endif %}
-  {% if result.trips|length > 1 %}
+  {% if result.places > 1 and result.trips|length > 1 %}
   <div class="surface-inset p-3 mb-3" id="trip-filter" hidden>
     <label class="form-label" for="result-destination">Filter displayed trips by destination</label>
     <select class="form-select" id="result-destination"><option value="">All displayed destinations</option></select>
@@ -129,17 +160,36 @@
   {% endif %}
   {% for trip in result.trips %}
   <article class="surface-flat p-3 p-md-4 mb-3 short-trip-result" data-destination="{{ trip.destination }}">
+    {% if trip.fare %}
+    <div class="man-trip-title">
+      <h3 class="h4 mb-0" data-copy-line>{{ trip.destination }}</h3>
+      <strong data-copy-line>£{{ trip.fare.price_gbp }} {{ trip.fare.airline }} + €{{ trip.aycf_total_eur }} AYCF</strong>
+    </div>
+    <p class="small muted mb-2" data-copy-line>MAN{% for leg in trip.outbound + trip.return_legs %} → {{ leg.destination }}{% endfor %}</p>
+    {% else %}
     <div class="d-flex flex-wrap justify-content-between gap-2 mb-3"><div><h3 class="h4 mb-1" data-copy-line>{{ trip.destination }}</h3><div class="small muted">{{ trip.origin }} → {{ trip.destination }}{% if trip.change_minutes %} · {{ trip.return_legs[0].origin }}{% endif %} → {{ trip.return_airport }}</div></div><div class="d-flex flex-wrap gap-2">{% if trip.preferred %}<span class="pill violet">Preferred</span>{% endif %}{% if trip.different_airports %}<span class="pill warning">Different UK return airport</span>{% endif %}</div></div>
+    {% endif %}
     <div class="row g-2 mb-3">
       <div class="col-6"><span class="small muted d-block">Leave {{ trip.origin }}</span><strong>{{ trip.outbound[0].departure }}</strong></div>
       <div class="col-6"><span class="small muted d-block">Land in {{ trip.return_airport }}</span><strong>{{ trip.return_legs[-1].arrival }}</strong></div>
     </div>
+    {% if trip.fare %}
+    <p class="small mb-2" data-copy-line><strong>{{ trip.stay_label }} stay</strong> · ≈ {{ trip.daytime_hours }}h useful daytime{% if trip.overnight %} · Overnight travel{% endif %}</p>
+    <p class="small mb-2" data-copy-line>{{ trip.transfer_minutes // 60 }}h{% if trip.transfer_minutes % 60 %} {{ trip.transfer_minutes % 60 }}m{% endif %} at {{ trip.outbound[0].destination }} · Unprotected self-transfer</p>
+    {% else %}
     <div class="d-flex flex-wrap gap-2 mb-2"><span class="pill success">{{ trip.stay_label }} at destination</span><span class="pill violet">≈ {{ trip.daytime_hours }}h useful daytime</span><span class="pill">{{ trip.travel_hours }}h travelling · {{ trip.stops }} stop{{ '' if trip.stops == 1 else 's' }} total</span></div>
     <p class="mb-2 small" data-copy-line><strong>Est. AYCF fees €{{ trip.aycf_total_eur }}</strong> · {{ trip.outbound|length + trip.return_legs|length }} flights per person, extras excluded</p>
     <p class="small mb-2" data-copy-line>{{ 'Day trip' if trip.nights == 0 else (trip.nights|string + (' night' if trip.nights == 1 else ' nights')) }}{% if trip.overnight %} · Overnight travel{% endif %} · Oldest check {{ (trip.last_checked[:16]|replace('T',' ') ~ ' UTC') if trip.last_checked else 'unknown' }}</p>
+    {% endif %}
     {% if trip.change_minutes %}<p class="alert alert-warning" data-copy-line>Fly back from {{ trip.return_legs[0].origin }} · {{ trip.change_km }} km away. {{ trip.change_minutes // 60 }}h reserved for your own ground transfer. {{ ("Estimated £" ~ trip.change_cost ~ ".") if trip.change_cost else "Cost unknown." }}</p>{% endif %}
-    <p class="fw-semibold mb-2" data-copy-line>{{ 'Part of this trip opens later' if trip.opens_later else 'All booking windows open' }}{% if trip.needs_recheck %} · Recheck availability{% endif %}</p>
+    {% if not trip.fare or trip.opens_later or trip.needs_recheck %}
+    <p class="fw-semibold mb-2" data-copy-line>{{ 'Part of this trip opens later' if trip.opens_later else ('AYCF windows open' if trip.fare else 'All booking windows open') }}{% if trip.needs_recheck %} · Recheck availability{% endif %}</p>
+    {% endif %}
     <details class="settings surface-inset p-3"><summary aria-label="Flight details · {{ trip.origin }} to {{ trip.destination }} · {{ trip.outbound[0].departure }} · {{ (trip.outbound + trip.return_legs)|map(attribute='flight_code')|join(', ') }}">Flight details · {{ trip.outbound|length + trip.return_legs|length }} flights</summary>
+    {% if trip.fare %}
+    <p class="small mt-2 mb-0" data-copy-line>{{ trip.nights }} night{{ '' if trip.nights == 1 else 's' }} · {{ trip.travel_hours }}h travelling · {{ trip.stops }} stop{{ '' if trip.stops == 1 else 's' }} total. Prices per person, extras excluded.</p>
+    <p class="small muted mt-2 mb-0" data-copy-line>Separate tickets. You land at {{ trip.return_airport }}, a different UK airport.</p>
+    {% endif %}
     <div class="row g-3 mt-1">
       {% for title, legs in [('Outbound', trip.outbound), ('Return to UK', trip.return_legs)] %}
       <div class="col-md-6"><h4 class="h6" data-copy-line>{{ title }}</h4>
@@ -148,14 +198,19 @@
           <div class="fw-semibold small" data-copy-line>{{ leg.origin }} → {{ leg.destination }}</div>
           <div class="small mt-2" data-copy-line>{{ leg.departure }} → {{ leg.arrival }}</div>
           <div class="small muted" data-copy-line>{{ leg.flight_code }} · airport local times</div>
+          {% if leg.window == 'paid' %}
+          <div class="small mt-2" data-copy-line>{{ trip.fare.airline }} · £{{ trip.fare.price_gbp }} · {{ trip.fare.source }}</div>
+          {% if trip.fare.booking_url %}<a href="{{ trip.fare.booking_url }}" rel="noopener noreferrer" target="_blank">Recheck fare ↗</a>{% endif %}
+          {% else %}
           <div class="small mt-2" data-copy-line>{{ 'Opens ' ~ leg.opens_at if leg.window == 'later' else 'Booking window open' }}</div>
+          {% endif %}
           <div class="small muted" data-copy-line>{% if leg.checked_utc %}Seen {{ leg.checked_utc[:16]|replace('T', ' ') }} UTC{% if leg.freshness == 'stale' %} · Over 24 hours old{% endif %}{% else %}Check time unknown{% endif %}</div>
         </div>
         {% endfor %}
       </div>
       {% endfor %}
     </div>
-    <p class="small muted mb-0 mt-2" data-copy-line>{% if trip.stops %}Allow for self-transfers. {% endif %}Check each seat in Wizz before booking.</p></details>
+    <p class="small muted mb-0 mt-2" data-copy-line>{% if trip.fare %}Confirm the first fare with {{ trip.fare.airline }} and each AYCF seat in Wizz before booking.{% else %}{% if trip.stops %}Allow for self-transfers. {% endif %}Check each seat in Wizz before booking.{% endif %}</p></details>
     {% if trip_snapshot is defined %}{% set snapshot = trip_snapshot(trip, 'roundtrip') %}{% include '_save_trip.html' %}{% endif %}
     <button type="button" class="btn btn-outline-light btn-sm mt-2" data-copy-trip hidden>Copy itinerary</button>
     <a class="btn btn-outline-light btn-sm mt-2" href="https://multipass.wizzair.com/en/w6/subscriptions/spa/private-page/wallets" rel="noreferrer">Check in Wizz</a>
@@ -165,6 +220,10 @@
   </article>
   {% else %}<div class="surface-flat p-4"><h3 class="h5">{{ 'No complete trip found in the combinations checked.' if result.incomplete else 'No complete trip fits these choices yet.' }}</h3><p class="muted mb-0">
     {% if result.incomplete %}More combinations may qualify beyond the search limit.
+    {% elif manchester and not result.uk_departures %}No current Manchester fares fit these dates and filters.
+      {% if values.budget != 'all' %}<button type="submit" name="try_all_prices" value="1" form="short-trip-form" class="btn btn-outline-light btn-sm my-2">Try all prices</button>{% endif %}
+      <a href="{{ url_for('feeders.page', via=values.via or none, budget=values.budget) }}">Find fares or add one you’ve checked →</a>
+    {% elif manchester and not result.onward_count %}No Wizz flight to your destination fits the Manchester transfer limits. Try another date or connecting airport. <a href="{{ url_for('feeders.page', budget=values.budget) }}">Compare connections →</a>
     {% elif result.scan_partial or (coverage and coverage.missing) %}Some route checks are pending. Review scan coverage before ruling out a trip.
     {% elif not result.uk_departures %}No eligible departures from your selected UK airports fit these dates. Try another departure airport or a wider date range.
     {% elif not result.uk_returns %}No eligible flights back to your selected airports fit these dates. Try another return airport or a later deadline.
@@ -173,7 +232,8 @@
     {% else %}The available legs do not connect under these settings. Try another destination or allow a connection.
     {% endif %}</p></div>{% endfor %}
 <details class="settings surface-inset p-3 mb-3"><summary>What this search covered</summary>
-  <p class="small muted">Within your time limits, the scan contains <strong>{{ result.uk_departures }} departures from your UK airports</strong> and <strong>{{ result.uk_returns }} flights back to your UK airports</strong>. These still need to form a trip that fits the selected stay length and daytime minimum.</p>
+  {% if manchester %}<p class="small muted">Manchester fares come from saved checks. AYCF returns use {{ selected_returns|join(', ') }}{% if values.nearby_km != '0' %} and nearby UK airports{% endif %}.</p>{% endif %}
+  <p class="small muted">Within your time limits, the search found <strong>{{ result.uk_departures }} {{ 'Manchester fares' if manchester else 'departures from your UK airports' }}</strong> and <strong>{{ result.uk_returns }} flights back to your UK airports</strong>. These still need to form a trip that fits the selected stay length and daytime minimum.</p>
   {% if result.window_start %}<p class="small muted">Matching released departures: {{ result.window_start }} – {{ result.window_end }}.</p>{% endif %}
   {% if result.closed_legs %}<p class="small muted">{{ result.closed_legs }} flight{{ '' if result.closed_legs == 1 else 's' }} excluded because booking closes three hours before departure.</p>{% endif %}
   {% if result.omitted_times %}<p class="small muted">{{ result.omitted_times }} cached flight record(s) omitted because exact airports or reliable local times could not be established.</p>{% endif %}
@@ -210,10 +270,37 @@
   const value = id => document.getElementById(id).value;
   function refresh() {
     const start = names('origins'), end = names('returns');
-    document.getElementById('airport-summary').textContent = 'From ' + airports(start) +
+    const man = form.querySelector('[name=mode]:checked')?.value === 'manchester';
+    const transfer = document.getElementById('min_transfer_minutes');
+    const shortTransfer = Number(transfer.value) < 180;
+    if (man && shortTransfer) {
+      transfer.dataset.previous = transfer.value;
+      transfer.value = '180';
+    } else if (!man && transfer.dataset.previous) {
+      if (transfer.value === '180') transfer.value = transfer.dataset.previous;
+      delete transfer.dataset.previous;
+    }
+    for (const option of transfer.options) option.disabled = man && Number(option.value) < 180;
+    for (const field of ['change_minutes','change-cost']) document.getElementById(field).disabled = man;
+    const wizz = man && value('wizz-on');
+    const via = man && value('via');
+    if (man) {
+      const link = document.getElementById('check-fares');
+      const url = new URL(link.href);
+      url.searchParams.set('via', via);
+      url.searchParams.set('budget', value('budget'));
+      url.searchParams.set('wizz_on', wizz);
+      const day = value('leave-after').slice(0,10);
+      url.searchParams.set('leave_on', day === value('leave-until') ? day : '');
+      link.href = url;
+    }
+    if (!man && value('trip-sort') === 'fare') document.getElementById('trip-sort').value = 'daytime';
+    document.getElementById('airport-summary').textContent = man
+      ? ['MAN' + (via ? ' via ' + via : ''), value('budget') === 'all' ? 'All prices' : 'Under £40', 'Back to ' + airports(end)].join(' · ')
+      : 'From ' + airports(start) +
       (start.length && start.join('|') === end.join('|') ? ' · Return to same set' : ' · Return to ' + airports(end));
     const leave = value('leave-after'), back = value('return-by');
-    shortcuts.querySelector('[data-leave=""]').hidden = !leave && !back && !value('leave-until');
+    shortcuts.querySelector('[data-leave=""]').hidden = !leave && !back && !value('leave-until') && !wizz;
     const stamp = raw => raw.slice(5,10).split('-').reverse().join('/') + ' ' + raw.slice(11,16);
     const last = form.dataset.end;
     const dateLabel = day => new Intl.DateTimeFormat('en-GB', {day:'numeric', month:'short', timeZone:'UTC'}).format(new Date(day));
@@ -225,15 +312,22 @@
     notice.hidden = !last || (!outside && back.slice(0,10) <= last);
     notice.textContent = notice.hidden ? '' : (outside ? 'Outside scan. ' : 'Partly covered. ') +
       'Departures through ' + dateLabel(last) + '. Clear dates to use this scan.';
-    const limits = [document.getElementById('stops').selectedOptions[0].text, value('daytime') + 'h daytime'];
+    const stops = document.getElementById('stops').selectedOptions[0].text;
+    const limits = [man ? (value('stops') === '0' ? 'Direct AYCF legs' : stops + ' on AYCF') : stops, value('daytime') + 'h daytime'];
+    if (man) limits.push('Min transfer ' + Math.max(3, Number(value('min_transfer_minutes')) / 60) + 'h');
+    if (wizz) document.getElementById('date-summary').textContent += ' · Wizz ' + dateLabel(wizz);
     for (const [key, normal, label] of [['min_transfer_minutes','150','Min transfer'],['max_layover_minutes','720','Max layover'],['max_journey_minutes','0','Max journey']]) {
-      if (value(key) !== normal) limits.push(label + ' ' + document.getElementById(key).selectedOptions[0].text);
+      if (value(key) !== normal && !(man && key === 'min_transfer_minutes')) limits.push(label + ' ' + document.getElementById(key).selectedOptions[0].text);
     }
-    if (value('leave-until')) document.getElementById('date-summary').textContent += ' · Depart by ' + dateLabel(value('leave-until'));
+    if (man && leave && leave.slice(0,10) === value('leave-until') && leave.endsWith('T00:00')) {
+      document.getElementById('date-summary').textContent = 'MAN ' + dateLabel(value('leave-until')) +
+        (wizz ? ' · Wizz ' + dateLabel(wizz) : '') + (back ? ' · Back by ' + stamp(back) : '');
+    } else if (value('leave-until')) document.getElementById('date-summary').textContent += ' · Depart by ' + dateLabel(value('leave-until'));
     for (const field of ['country','depart_band','arrive_band','overnight_mode','avoid_via','nearby_km','change_minutes']) {
       const select = document.getElementById(field);
-      if (select.selectedIndex > 0) limits.push(select.labels[0].textContent + ' · ' + select.selectedOptions[0].text);
+      if (!select.disabled && select.selectedIndex > 0) limits.push(select.labels[0].textContent + ' · ' + select.selectedOptions[0].text);
     }
+    if (value('trip-sort') === 'fare') limits.push('Lowest fare');
     if (value('trip-sort') === 'fees') limits.push('Lowest fees');
     if (value('trip-sort') === 'travel') limits.push('Least travel');
     document.getElementById('limits-summary').textContent = limits.join(' · ');
@@ -247,6 +341,7 @@
   }
   form.addEventListener('change', event => {
     if (['date','datetime-local'].includes(event.target.type)) clearDateError(event.target);
+    if (['via','leave-after','leave-until'].includes(event.target.id) && form.elements.flight) form.elements.flight.checked = false;
     refresh();
   });
   form.addEventListener('invalid', event => {
@@ -259,6 +354,8 @@
     const button = event.target.closest('button[data-leave]');
     if (!button) return;
     document.getElementById('leave-until').value = '';
+    if (form.elements.wizz_on) form.elements.wizz_on.value = '';
+    if (form.elements.flight) form.elements.flight.checked = false;
     document.getElementById('leave-after').value = button.dataset.leave;
     document.getElementById('return-by').value = button.dataset.return;
     form.querySelectorAll('[type=datetime-local],[type=date]').forEach(clearDateError);

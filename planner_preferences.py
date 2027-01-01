@@ -12,7 +12,7 @@ LIMITS = {
     'min_stay_hours': {'24', '30', '36', '48', 'day', 'night1', 'night2', 'night3'},
     'min_daytime_hours': {'2', '4', '6', '8', '10', '12', '16', '24'},
     'max_stops': {'0', '1', '2'},
-    'min_transfer_minutes': {'120', '150', '180', '240'},
+    'min_transfer_minutes': {'120', '150', '180', '240', '360'},
     'max_layover_minutes': {'360', '720', '1440', '2880', '0'},
     'max_journey_minutes': {'0', '360', '480', '720', '1440'},
 }

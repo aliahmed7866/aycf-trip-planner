@@ -18,7 +18,8 @@ from feeder_store import FeederStore
 from navigation import navigation_context
 from notebook_blueprint import create_notebook_blueprint
 from scanner import Flight
-from short_trips import UK_ZONE
+from short_trips import UK_ZONE, released_short_trips
+from short_trips_blueprint import create_short_trips_blueprint
 from trip_notebook import list_trips
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -40,21 +41,23 @@ def planner(tmp_path, monkeypatch):
         db.replace_route_check('current', hub, 'Tirana', day, [
             Flight(hub, 'Tirana', 'W6100', dep, dep + timedelta(hours=2), '', '')])
 
-    scope = {}
+    scope = {'origins': ['Liverpool', 'London Luton']}
     app = Flask(__name__, template_folder=str(ROOT / 'templates'), static_folder=str(ROOT / 'static'))
     app.config.update(TESTING=True, SECRET_KEY='dummy')
     app.context_processor(navigation_context)
     app.jinja_env.globals['csrf_token'] = lambda: 'valid'
-    for endpoint in ('scan', 'run_morning_now', 'scan_settings.page', 'short_trips.page'):
+    for endpoint in ('scan', 'run_morning_now', 'scan_settings.page'):
         app.add_url_rule('/'+endpoint, endpoint, lambda: '')
 
     def ctx():
-        return dict(run_id='current', run=db.get_pdf_run('current'), scope=scope, pairs=[], usable=True)
+        return dict(run_id='current', run=db.get_pdf_run('current'), scope=scope, origins=scope['origins'],
+                    pairs=[('Budapest', 'Tirana'), ('Tirana', 'Liverpool')], usable=True)
 
     @app.get('/')
     def index():
         return render_template('index.html', scope_ctx=ctx(), cache_stats={})
 
+    app.register_blueprint(create_short_trips_blueprint(ctx, db, lambda: True, store))
     app.register_blueprint(web.create_feeder_blueprint(ctx, db, lambda: True, store))
     app.register_blueprint(create_notebook_blueprint(lambda: True, store))
 
@@ -174,6 +177,7 @@ def test_phone_date_controls_manual_correction_and_large_type(planner):
             expect(find_return).to_be_focused()
             assert find_return.bounding_box()['y'] == pytest.approx(top, abs=3)
             page.evaluate("document.documentElement.style.fontSize = '200%'")
+            page.locator('#airport-lookup > summary').click()
             page.locator('#lookup-date').select_option(day)
             for width in [320, 360, 390]:
                 page.set_viewport_size(dict(width=width, height=800))
@@ -377,3 +381,177 @@ def test_manchester_home_page_prices_both_directions_and_exports(planner):
     deadline = (dep+timedelta(hours=3)).isoformat()
     assert 'Round trip £' not in client.post(endpoint, data=dict(data, ground='61', deadline=deadline)).text
     assert 'Round trip £71.50' in client.post(endpoint, data=dict(data, extras='10.50', ground='60', deadline=deadline)).text
+
+
+def _leg(db, day, origin, dest, hour, code, duration=2):
+    dep = datetime.fromisoformat(day).replace(hour=hour)
+    db.replace_route_check('current', origin, dest, dep.date(), [
+        Flight(origin, dest, code, dep, dep + timedelta(hours=duration), '', '')])
+
+
+def test_manchester_short_trip_checks_fares_uk_filters_and_exact_hubs(planner, monkeypatch):
+    app, db, store, scope, day, fare = planner
+    tomorrow = (datetime.fromisoformat(day) + timedelta(days=1)).date().isoformat()
+    _leg(db, tomorrow, 'Tirana', 'Liverpool', 19, 'W6200')
+    _leg(db, day, 'Liverpool', 'Tirana', 7, 'W6300')
+    fare('FR100', 39.99)
+    fare('FR101', 40)
+    fare('FR102', 12, hour=12)  # Too late to connect.
+    fare('FR103', 10, hub='WMI')
+    offers = store.list_offers()
+    stale = dict(offers[0], flight_number='FR104', source='Kiwi.com',
+                 observed_at=(datetime.now(timezone.utc)-timedelta(minutes=16)).isoformat())
+
+    def search(**kwargs):
+        return released_short_trips(db, 'current', scope, ['Liverpool'], ['Liverpool'],
+            manchester=dict(offers=offers + [stale], budget=kwargs.pop('budget', 'under40'),
+                            wizz_on=kwargs.pop('wizz_on', '')), **kwargs)
+
+    result = search()
+    trip, = result['trips']
+    assert trip['outbound'][0]['flight_code'] == 'FR100'
+    assert trip['fare']['price_gbp'] == '39.99' and trip['aycf_total_eur'] == '19.98'
+    assert trip['transfer_minutes'] == 300 and trip['stay_hours'] == 26
+    assert trip['travel_hours'] == 12 and trip['stops'] == 1 and not trip['needs_recheck']
+    assert search(budget='all')['total'] == 2
+    assert not search(depart_band='12')['total']
+    assert not search(wizz_on=tomorrow)['total']
+    assert not search(avoid_via='Budapest')['total']
+    assert not search(leave_until=datetime.fromisoformat(day).date()-timedelta(days=1))['total']
+    assert not search(max_journey_minutes=480)['total']
+    assert not search(return_by=datetime.fromisoformat(tomorrow+'T20:00').replace(tzinfo=UK_ZONE))['total']
+    assert not search(min_transfer_minutes=360)['total']
+    assert not search(country='Italy')['total']
+    scope['excluded_routes'] = [('MAN','BUD')]
+    assert not search()['total']
+    # An optional fare store must never be read for ordinary AYCF trips.
+    monkeypatch.setattr(store, 'list_offers', lambda **kw: pytest.fail('Read Manchester fares'))
+    response = app.test_client().post('/short-trips', data=dict(origins='Liverpool', returns='Liverpool'))
+    assert '1 complete trip found' in response.text and 'FR100' not in response.text
+
+
+def test_manchester_short_trip_return_connections_saved_and_watched(planner):
+    from trip_notebook import calendar_text, normalize_snapshot
+    app, db, store, scope, day, fare = planner
+    scope['connection_hubs'] = ['Budapest']
+    fare('FR100', 28)
+    tomorrow = (datetime.fromisoformat(day) + timedelta(days=1)).date().isoformat()
+    _leg(db, tomorrow, 'Tirana', 'Budapest', 17, 'W6200')
+    _leg(db, tomorrow, 'Budapest', 'Liverpool', 22, 'W6300', duration=1)
+    client = app.test_client()
+    form = dict(mode='manchester', returns='Liverpool', min_stay_hours='night1')
+    assert '0 complete trips found' in client.post('/short-trips', data=form).text
+    result = client.post('/short-trips', data=dict(form, max_stops='1'))
+    assert '1 complete trip found' in result.text and '£28.00 Ryanair + €29.97 AYCF' in result.text
+    snapshot = unescape(re.search(r'name="snapshot" value="([^"]+)"', result.text)[1])
+    assert client.post('/saved-trips', data=dict(snapshot=snapshot, watch='1'),
+                       headers={'Accept':'application/json'}).status_code == 200
+    saved, = list_trips()
+    assert saved['watching'] and saved['kind'] == 'manchester'
+    assert saved['title'] == 'Tirana return trip from Manchester'
+    assert saved['stay_hours'] == 24 and saved['outbound_count'] == 2
+    assert saved['total_gbp'] == '28.00' and saved['aycf_total_eur'] == '29.97'
+    assert calendar_text(saved).count('BEGIN:VEVENT') == 4
+    with pytest.raises(ValueError):
+        normalize_snapshot(dict(saved, return_gbp='15'))
+    saved['legs'][-1]['origin'] = 'Sofia'
+    with pytest.raises(ValueError):
+        normalize_snapshot(saved)
+
+
+def test_manchester_short_trip_phone_handoff_and_retry(planner, tmp_path):
+    import os
+    from werkzeug.serving import make_server
+    playwright = pytest.importorskip('playwright.sync_api')
+    app, db, store, scope, day, fare = planner
+    tomorrow = (datetime.fromisoformat(day) + timedelta(days=1)).date().isoformat()
+    _leg(db, tomorrow, 'Tirana', 'Liverpool', 19, 'W6200')
+    fare('FR101', 42)
+    fare('FR102', 45)
+    server = make_server('127.0.0.1', 0, app, threaded=True)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        with playwright.sync_playwright() as pw:
+            browser = pw.chromium.launch()
+            page = browser.new_page(viewport={'width':390, 'height':844})
+            page.set_default_timeout(5000)
+            errors = []
+            page.on('pageerror', lambda error: errors.append(str(error)))
+            expect = playwright.expect
+            root = f'http://127.0.0.1:{server.server_port}'
+            artifacts = Path(os.environ.get('BROWSER_ARTIFACT_DIR', str(tmp_path)))
+            artifacts.mkdir(parents=True, exist_ok=True)
+            page.goto(root + '/feeder-trips?budget=all')
+            page.screenshot(path=str(artifacts/'man-connections.png'))
+            page.goto(root + '/feeder-trips?via=BUD&budget=all&leave_on='+day+'&wizz_on='+day)
+            page.locator('#manchester-short-trips').click()
+            expect(page.get_by_role('radio', name='From Manchester')).to_be_checked()
+            expect(page.locator('#budget')).to_have_value('all')
+            expect(page.locator('#via')).to_have_value('BUD')
+            expect(page.locator('#leave-until')).to_have_value(day)
+            expect(page.locator('#wizz-on')).to_have_value(day)
+            expect(page.locator('#trip-sort')).to_have_value('fare')
+            page.screenshot(path=str(artifacts/'man-search.png'))
+            page.locator('#trip-airports summary').click()
+            expect(page.locator('[name="origins"]').first).to_be_hidden()
+            page.locator('#budget').select_option('under40')
+            find = page.get_by_role('button', name='Find complete trips')
+            find.click()
+            expect(page.get_by_text('No current Manchester fares', exact=False)).to_be_visible()
+            page.get_by_role('button', name='Try all prices').click()
+            card = page.locator('.short-trip-result')
+            expect(card).to_have_count(1)
+            expect(card).to_contain_text('£42.00 Ryanair + €19.98 AYCF')
+            page.screenshot(path=str(artifacts/'man-result.png'))
+            card.get_by_role('button', name='See 2 options for Tirana').click()
+            expect(card).to_have_count(2)
+            card.first.locator('summary').click()
+            expect(card.first).to_contain_text('FR101')
+            for width in [320, 390, 820]:
+                page.set_viewport_size(dict(width=width, height=800))
+                assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            page.goto(root + '/short-trips')
+            expect(page.get_by_role('radio', name='AYCF only')).to_be_checked()
+            page.get_by_text('From Manchester', exact=True).click()
+            expect(page.locator('#airport-summary')).to_contain_text('Under £40')
+            assert not errors
+            browser.close()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(5)
+
+
+def test_two_onward_flights_and_a_same_day_return_count_only_pass_legs(planner):
+    from manchester_preview import flight_id
+    from trip_notebook import snapshot_for_result
+    app, db, store, scope, day, fare = planner
+    # One paid flight and three pass flights on the same local date.
+    fare('FR101', 19, hour=0)
+    fare('FR102', 15, hour=0)
+    _leg(db, day, 'Budapest', 'Tirana', 6, 'W6100', duration=1)
+    _leg(db, day, 'Tirana', 'Rome Fiumicino', 10, 'W6200', duration=1)
+    _leg(db, day, 'Rome Fiumicino', 'Liverpool', 19, 'W6300')
+    offers = store.list_offers()
+    pin = flight_id(next(f for f in offers if f['flight_number'] == 'FR101'))
+    settings = dict(offers=offers, via='BUD', flight=pin, wizz_on=day)
+    def search(**filters):
+        return released_short_trips(db, 'current', scope, [], ['Liverpool'],
+            manchester=settings, max_stops=1, nights=0, min_daytime_hours=4, **filters)
+    scope['connection_hubs'] = []
+    scope['connection_budget'] = 0
+    assert not search()['total']
+    scope['connection_hubs'] = ['Tirana']
+    trip, = search()['trips']
+    assert trip['fare']['price_gbp'] == '19.00'
+    assert trip['aycf_total_eur'] == '29.97'
+    assert snapshot_for_result(trip, 'roundtrip')['outbound_count'] == 3
+    assert not search(avoid_via='Tirana')['total']
+    settings['via'] = 'SOF'
+    assert not search()['total']
+    settings['via'] = 'BUD'
+    with db.connect() as conn:
+        conn.execute("UPDATE route_flights SET fetched_at=? WHERE flight_code='W6200'",
+                     ((datetime.now(timezone.utc) - timedelta(hours=25)).isoformat(),))
+    assert not search()['total']

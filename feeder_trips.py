@@ -339,6 +339,23 @@ def current_fares(offers, now=None):
     return list(latest.values())
 
 
+def manchester_departures(offers, scope, now, *, budget='under40', via='', flight=''):
+    """Only the paid first legs. The short-trip graph supplies every pass flight."""
+    from manchester_preview import flight_id
+    transit = transit_scope(scope)
+    for fare in current_fares(offers, now=now):
+        hub = fare['destination']
+        if (country_for(hub) not in ONWARD_COUNTRIES or not concrete_route_allowed('MAN', hub, transit)
+                or (budget != 'all' and Decimal(fare['price_gbp']) >= 40)
+                or (via and hub != via) or (flight and flight_id(fare) != flight)):
+            continue
+        dep, arr = _timestamp(fare['departure']), _timestamp(fare['arrival'])
+        yield dict(origin='MAN', destination=hub, flight_code=fare['flight_number'],
+                   dep=dep, arr=arr, dep_local=dep.astimezone(UK_ZONE), arr_local=arr.astimezone(fare_zone(hub)),
+                   checked_utc=fare['observed_at'], fetched_at=fare['observed_at'], check_complete=True,
+                   window='paid', opens_at=None, freshness='recent', fare=fare)
+
+
 def match_feeders(opportunities, offers, max_price_gbp=40, min_transfer_minutes=180,
                   max_layover_minutes=1440, now=None):
     """Return priced outbound journeys; fees in different currencies stay separate."""
