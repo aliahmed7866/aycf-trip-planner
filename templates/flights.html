@@ -54,7 +54,7 @@
     {% for key,value in active.items() %}
     <a href="{{ url_for('all_flights', **dict(query, **{key: ''})) }}" aria-label="Remove {{ labels[key]|lower }} filter {{ value }}">{{ labels[key] }} {{ value }} <span aria-hidden="true">×</span></a>
     {% endfor %}
-    {% if query|length > 1 %}<a class="board-reset" href="{{ url_for('all_flights') }}">Clear all</a>{% endif %}
+    {% if query|length > 1 and (flights or (only_recent and unfiltered_count) or (filters.date and all_dates)) %}<a class="board-reset" href="{{ url_for('all_flights') }}">Clear all</a>{% endif %}
   </div>
   {% endif %}
   {% if day_options %}

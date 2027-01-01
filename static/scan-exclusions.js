@@ -37,7 +37,26 @@
     if (excludedAirports.has(key)) return 'Excluded by airport or city';
     return '';
   }
+  const quantity = (count, name) => count + ' ' + name + (count === 1 ? '' : 's');
+  function updateLabels() {
+    const checked = name => form.querySelectorAll('input[name="' + name + '"]:checked').length;
+    const limited = form.elements.destination_mode.value === 'only';
+    const destinations = checked('scope_destinations');
+    const hubs = checked('connection_hubs');
+    document.getElementById('coverage-summary').textContent =
+      (limited ? destinations + ' selected' : 'All destinations') + ' · ' + quantity(hubs, 'hub');
+    document.getElementById('coverage-help').textContent = limited
+      ? 'Only the destinations selected below are included. Exclusions still apply.'
+      : 'Selected destinations get priority. Exclusions still apply.';
+    const budget = form.elements.connection_budget.value;
+    document.getElementById('extra-summary').textContent = Number(budget) === 0 ? 'Off' :
+      checked('connection_airports') + ' selected · ' + budget + ' checks max';
+    const total = checked('excluded_countries') + checked('excluded_airports') + checked('excluded_routes');
+    document.getElementById('clear-exclusions').hidden = !total;
+    document.getElementById('exclusion-tally').textContent = total ? total + ' selected.' : '';
+  }
   function syncInherited() {
+    updateLabels();
     excludedCountries = new Set([...form.querySelectorAll('[name="excluded_countries"]:checked')].map(input => norm(input.value)));
     excludedAirports = new Set();
     airportRows.forEach(row => {
@@ -67,8 +86,20 @@
       row.querySelector('[data-inherited-note]').textContent = reason ? `${reason}; this route choice is retained separately.` : '';
     });
   }
+  const places = document.getElementById('places-list');
+  const routes = document.getElementById('routes-list');
+  let beforeFilter;
   function filter() {
     const placeTerms = terms(placeSearch.value);
+    const filtering = placeTerms.length > 0 || onlyExcluded.checked;
+    if (filtering && !beforeFilter) {
+      beforeFilter = {open: places.open, expanded: new Set(groups.filter(group => group.open))};
+    } else if (!filtering && beforeFilter) {
+      places.open = beforeFilter.open;
+      groups.forEach(group => group.open = beforeFilter.expanded.has(group));
+      beforeFilter = null;
+    }
+    if (filtering) places.open = true;
     let visible = 0;
     groups.forEach(group => {
       let count = 0;
@@ -80,6 +111,7 @@
       group.hidden = !count && !(countryMatch && (!onlyExcluded.checked || excludedCountries.has(norm(group.dataset.country))));
       if (!group.hidden) { visible++; if (placeTerms.length || onlyExcluded.checked) group.open = true; }
     });
+    document.getElementById('place-count').textContent = '(' + visible + ')';
     document.getElementById('exclusion-no-results').hidden = visible > 0;
     const routeTerms = terms(routeSearch.value);
     let visibleRoutes = 0;
@@ -127,18 +159,24 @@
         const data = await response.json();
         if (current !== generation) return;
         const title = document.createElement('strong');
-        title.textContent = `${data.route_count} routes · ${data.request_units} airport/date requests · ~${data.estimated_minutes} min`;
+        title.textContent = `${quantity(data.route_count, 'route')} · ${quantity(data.request_units, 'airport/date request')} · ~${data.estimated_minutes} min`;
         const detail = document.createElement('div');
         detail.className = 'small muted';
-        detail.textContent = `${data.saved_requests} requests avoided · ${data.window.days} days · ${data.window.label}. Estimates exclude retries and login.`;
+        const avoided = data.saved_requests ? quantity(data.saved_requests, 'request') + ' avoided · ' : '';
+        const windowText = data.window.estimated
+          ? data.window.label.replace(/^./, letter => letter.toUpperCase())
+          : quantity(data.window.days, 'day') + ' · ' + data.window.label;
+        detail.textContent = avoided + windowText + '. Includes scheduled pauses. Retries, cooldowns and sign-in can add time.';
         if (connections && data.connection_coverage) {
-          connections.textContent = `Extra coverage: ${data.connection_coverage.extra_checks} checks; ${data.connection_coverage.deferred_bundles} connection candidates deferred by the budget.`;
+          const deferred = data.connection_coverage.deferred_bundles;
+          connections.textContent = 'Extra coverage · ' + quantity(data.connection_coverage.extra_checks, 'check') +
+            (deferred ? ' · ' + deferred + ' deferred by the budget' : '');
         }
         preview.replaceChildren(title, detail);
         const messages = [];
-        if (!data.route_count) messages.push('No routes remain in this scan scope. Re-enable places or adjust scanner configuration.');
-        if (data.blocked_preferences.length) messages.push(`Preferred destinations paused: ${data.blocked_preferences.join(', ')}.`);
-        if (data.blocked_watches) messages.push(`${data.blocked_watches} watch(es) paused.`);
+        if (!data.route_count) messages.push('No routes remain. Review your airports and exclusions.');
+        if (data.blocked_preferences.length) messages.push(`Paused destinations · ${data.blocked_preferences.join(', ')}.`);
+        if (data.blocked_watches) messages.push(`${data.blocked_watches} ${data.blocked_watches === 1 ? 'watch' : 'watches'} paused.`);
         conflicts.textContent = messages.join(' ');
         summary.textContent = changes + ' · ' + data.request_units + ' requests';
         const countPaused = data.blocked_preferences.length + data.blocked_watches;
@@ -154,16 +192,23 @@
   }
   placeSearch.addEventListener('input', filter);
   routeSearch.addEventListener('input', filter);
-  onlyExcluded.addEventListener('change', filter);
+  onlyExcluded.addEventListener('change', () => {
+    filter();
+    if (onlyExcluded.checked && form.querySelector('[name="excluded_routes"]:checked')) routes.open = true;
+  });
   form.addEventListener('change', event => {
     // The number field already changed on input. Its blur must not move Save.
     if (event.target.name === 'connection_budget') return;
     if (event.target.name.startsWith('excluded_') || event.target.name.startsWith('connection_') || event.target.name.startsWith('scope_') || event.target.name === 'destination_mode') changed();
   });
+  form.addEventListener('invalid', event => {
+    for (let section = event.target.closest('details'); section; section = section.parentElement.closest('details')) section.open = true;
+  }, true);
   form.addEventListener('input', event => {
     if (event.target.name === 'connection_budget') changed();
   });
   document.getElementById('clear-exclusions').addEventListener('click', () => {
+    onlyExcluded.checked = false;
     form.querySelectorAll('input[name^="excluded_"]').forEach(input => { input.checked = false; });
     changed();
   });

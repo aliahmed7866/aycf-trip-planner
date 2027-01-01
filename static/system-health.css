@@ -24,7 +24,6 @@
 .system-links a { display:flex; align-items:center; gap:.4rem; min-height:44px; font-size:.9rem; font-weight:700; }
 .system-page .scan-summary .system-links { margin-top:auto; padding-top:.6rem; }
 .system-actions > form { flex:1 1 9rem; }
-.system-page .scan-controls form + form { margin-top:.65rem; }
 .system-page #fresh-scan-form + p { margin:.6rem 0 .8rem; }
 .system-page details > summary {
   list-style:none; min-height:50px; padding:.6rem 0; font-weight:700; cursor:pointer;

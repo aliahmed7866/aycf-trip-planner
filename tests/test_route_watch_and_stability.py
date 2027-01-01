@@ -143,3 +143,29 @@ def test_unselected_london_airport_is_reported_uncovered():
             assert "London Stansted" in str(exc)
         else:
             raise AssertionError("an unscanned airport must not be treated as checked-empty")
+
+
+def test_route_detail_with_local_only_history_and_airport_sightings(tmp_path, monkeypatch):
+    from app import create_app
+    import stability_blueprint as history
+
+    monkeypatch.setenv("AYCF_CACHE_DIR", str(tmp_path))
+    app = create_app(local_catalogue=True)
+    app.register_blueprint(history.bp)
+    client = app.test_client()
+    monkeypatch.setattr(history, "snapshot_latest_run", lambda db: None)
+    monkeypatch.setattr(history, "route_intelligence", lambda *args: None)
+    monkeypatch.setattr(history, "stability_rows", lambda limit: [
+        dict(origin="Liverpool", destination="Warsaw", total_checks=6, positive_checks=2, flight_appearances=3)
+    ])
+    monkeypatch.setattr(history, "airport_route_evidence", lambda: [
+        dict(origin="Liverpool", destination="Warsaw Modlin", flight_appearances=1)
+    ])
+    route = "/stability/route?origin=Liverpool&destination="
+    city = client.get(route + "Warsaw")
+    assert city.status_code == 200 and "2/6 positive local checks" in city.text
+    assert "Archive trends are unavailable" in city.text and "Daily archive heatmap" not in city.text
+    airport = client.get(route + "Warsaw+Modlin")
+    assert airport.status_code == 200 and "1 recorded flight appearance." in airport.text
+    assert "positive local checks" not in airport.text
+    assert client.get(route + "Unknown").status_code == 404

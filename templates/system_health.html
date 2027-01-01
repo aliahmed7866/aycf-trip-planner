@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}System status · AYCF{% endblock %}
-{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='system-health.css', v='20261230-setup') }}">{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='system-health.css', v='20270101-controls') }}">{% endblock %}
 {% block content %}
 {% from "_illustrations.html" import icon %}
 {% set scan = health.scan %}
@@ -23,11 +23,11 @@
           <span class="status-dot"></span>
           <span id="overall-text">{{ health.status_label }}</span>
         </span>
-        <small class="muted">Scan updated <span id="age-scan">{{ (health.ages.scan|string ~ 's ago') if health.ages.scan is not none else '—' }}</span></small>
+        <small class="muted" {% if health.ages.scan is none %}hidden{% endif %}>Scan updated <span id="age-scan">{{ (health.ages.scan|string ~ 's ago') if health.ages.scan is not none else '—' }}</span></small>
       </div>
-      <h2 class="section-title" id="scan-heading">{{ 'Flight scan' if health.guidance else 'Scan · ' ~ health.scan_card.title }}</h2>
+      <h2 class="section-title" id="scan-heading">{{ 'Ready for your first scan' if first_scan and not health.guidance else ('Flight scan' if health.guidance else 'Scan · ' ~ health.scan_card.title) }}</h2>
       <p id="scan-guidance" role="status" {% if not health.guidance %}hidden{% endif %}>{{ health.guidance }}</p>
-      <p id="scan-status-note" class="small muted" {% if health.guidance or health.ok %}hidden{% endif %}>{{ health.scan_card.message }}</p>
+      <p id="scan-status-note" class="small muted" {% if health.guidance or health.ok or first_scan %}hidden{% endif %}>{{ health.scan_card.message }}</p>
       <progress id="scan-meter" aria-label="Scan progress" max="{{ p.total_groups|default(0) or 1 }}" value="{{ p.completed_groups|default(0) }}" {% if not p.total_groups %}hidden{% endif %}></progress>
       <div id="scan-progress-detail" aria-live="polite">
         <div class="scan-counts" {% if not p.total_groups %}hidden{% endif %}>
@@ -47,16 +47,19 @@
       <h2 class="section-title h5" id="scan-actions" tabindex="-1">Scan controls</h2>
       <p class="small muted">AYCF resumes unfinished checks and runs one scan at a time.</p>
       <form method="post" action="{{ url_for('system_health.run_scan') }}"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-primary w-100" type="submit" data-wizz-network-action {% if health.rate_limit.blocked %}disabled{% endif %} id="run-scan">{{ 'Run first scan' if first_scan else 'Run scan' }}</button></form>
-      <form method="post" action="{{ url_for('system_health.fresh_scan') }}" id="fresh-scan-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-outline-light w-100" type="submit">Retry stuck checks</button></form>
-      <p class="small muted">If a retry is stuck, reset it. AYCF keeps verified results for the UTC day and respects any cooldown.</p>
-      <details class="advanced-scan">
-        <summary>Repeat all checks</summary>
-        <p class="small muted mt-2">A full rescan repeats successful checks and uses more Wizz requests.</p>
-        <form method="post" action="{{ url_for('system_health.full_rescan') }}">
-          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-          <label><input type="checkbox" name="confirm_full_rescan" value="yes" required> Recheck successful results too</label>
-          <button class="btn btn-outline-danger w-100 mt-2" type="submit">Confirm full rescan</button>
-        </form>
+      <details class="advanced-scan mt-2" id="scan-recovery" {% if rate.blocked or (not health.ok and not first_scan and not setup) %}open{% endif %}>
+        <summary>Retry and rescan options</summary>
+        <form method="post" action="{{ url_for('system_health.fresh_scan') }}" id="fresh-scan-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-outline-light w-100" type="submit">Retry stuck checks</button></form>
+        <p class="small muted">Retry keeps today’s verified results (UTC) and respects any cooldown.</p>
+        <details class="advanced-scan">
+          <summary>Repeat all checks</summary>
+          <p class="small muted mt-2">A full rescan repeats successful checks and uses more Wizz requests.</p>
+          <form method="post" action="{{ url_for('system_health.full_rescan') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <label><input type="checkbox" name="confirm_full_rescan" value="yes" required> Recheck successful results too</label>
+            <button class="btn btn-outline-danger w-100 mt-2" type="submit">Confirm full rescan</button>
+          </form>
+        </details>
       </details>
     </section>
   </div>
@@ -77,7 +80,7 @@
       <div class="col-md-6 d-grid gap-2">
         {% if local_login %}
         <details class="surface-inset p-3" id="login-credentials" {% if setup %}open{% endif %}>
-          <summary>{{ 'Sign in with email or username' if setup else 'Change saved Wizz login' }}</summary>
+          <summary id="credentials-title">{{ 'Sign in with email or username' if setup else 'Change saved Wizz login' }}</summary>
           <form method="post" action="{{ url_for('system_health.repair_auth') }}" class="d-grid gap-2 mt-3">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <input type="hidden" name="action" value="verify-login">
@@ -109,7 +112,7 @@
   <section class="surface maintenance" aria-labelledby="maintenance-title">
     <div class="system-row">
       <h2 class="section-title h5 mb-0" id="maintenance-title">Automatic checks</h2>
-      <small>Last wake <span id="age-wake">{{ (health.ages.wake|string ~ 's ago') if health.ages.wake is not none else '—' }}</span></small>
+      <small {% if health.ages.wake is none %}hidden{% endif %}>Last wake <span id="age-wake">{{ (health.ages.wake|string ~ 's ago') if health.ages.wake is not none else '—' }}</span></small>
     </div>
     <p class="small muted mt-2">The phone normally wakes every 15 minutes. Android can delay a check.</p>
     <div class="system-actions">
@@ -175,15 +178,11 @@
       {% set log = health.logs.get(key, {}) %}
       <details class="log-viewer">
         <summary><span class="log-title">{{ label }}</span><span class="log-time small" data-log-age="{{ key }}" data-log-epoch="{{ log.get('updated_at') or '' }}">{% if log.get('exists') %}available{% else %}no log yet{% endif %}</span></summary>
-        <a class="btn btn-outline-light btn-sm mt-3" href="{{ url_for('system_health.download_log', key=key) }}">Download {{ label|lower }} log</a>
+        <a class="btn btn-outline-light btn-sm mt-3" data-download-log="{{ key }}" {% if not log.get('exists') %}hidden{% endif %} href="{{ url_for('system_health.download_log', key=key) }}">Download {{ label|lower }} log</a>
         <pre data-log-lines="{{ key }}" class="mono small mt-3 mb-0 p-3 surface-flat">{% if log.get('lines') %}{{ log.get('lines')|join('\n') }}{% else %}No entries yet.{% endif %}</pre>
       </details>
     {% endfor %}
   </section>
-  <nav class="system-links" aria-label="Trip planning">
-    <a href="{{ url_for('index') }}">{{ icon('index') }} Open planner</a>
-    <a href="{{ url_for('watches.watchlist') }}">{{ icon('watches.watchlist') }} Open flight watches</a>
-  </nav>
 </div>
 {% endblock %}
 
@@ -198,5 +197,5 @@
     'rate_limit': {'blocked': rate.blocked, 'retry_at': rate.retry_at},
     'status_label': health.status_label, 'ok': health.ok, 'guidance': health.guidance, 'scan_card': health.scan_card
 }|tojson }}</script>
-<script src="{{ url_for('static', filename='system-health.js', v='20261230-setup') }}" data-status-url="{{ url_for('system_health.status_json') }}" defer></script>
+<script src="{{ url_for('static', filename='system-health.js', v='20270101-controls') }}" data-status-url="{{ url_for('system_health.status_json') }}" defer></script>
 {% endblock %}

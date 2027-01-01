@@ -119,6 +119,8 @@
       ? (origins.length > 2 ? `${origins.slice(0, 2).join(', ')} +${origins.length - 2}` : origins.join(', '))
       : 'Any scanned airport';
     const stops = form.querySelector('#max-stops');
+    // Preserve the previous transfer preference if connections are enabled again.
+    form.querySelectorAll('[data-if-connecting]').forEach(item => item.hidden = stops.value === '0');
     form.querySelector('#options-summary').textContent = `${stops.selectedOptions[0].textContent} · ${returnTrip.checked ? 'with return search' : 'one way'}`;
     anywhere.setAttribute('aria-pressed', String(!hasDestination));
     message.textContent = returnTrip.checked && (!from || !hasDestination)

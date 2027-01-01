@@ -4,7 +4,7 @@
   const login = byId('wizz-login');
   const refresh = byId('refresh-state');
   const initial = JSON.parse(byId('status-initial').textContent);
-  let needsLogin = false, refreshing = false;
+  let needsLogin = false, needsRecovery = false, refreshing = false;
   function text(id, value) {
     const item = byId(id);
     if (item.textContent !== value) item.textContent = value;
@@ -61,20 +61,25 @@
     text('overall-text', h.status_label);
     byId('overall-pill').className = 'pill ' + (h.ok ? 'success' : 'warning');
     const scanTitle = {running:'Scanning flights', complete:'Scan complete', idle:'Ready to scan'};
-    text('scan-heading', notice ? 'Flight scan' : (scanTitle[h.scan.state] || 'Scan · ' + h.scan_card.title));
+    text('scan-heading', notice ? 'Flight scan' : h.first_scan ? 'Ready for your first scan' :
+      (scanTitle[h.scan.state] || 'Scan · ' + h.scan_card.title));
     const helpSignIn = h.login_repair || (!h.first_scan && !h.login_blocked && !notice && !h.ok &&
       (!h.scan.state || ['auth_failed', 'wizz_authentication_required'].includes(h.scan.state)));
     let note = h.scan_card.message;
-    if (h.first_scan) note = 'Flight access verified. You can start your first scan.';
-    else if (helpSignIn) note = 'Check your Wizz sign-in before starting a scan.';
+    if (helpSignIn) note = 'Check your Wizz sign-in before starting a scan.';
     else if (h.scan.state === 'complete') note = 'The scan finished. See the service details below for any issues.';
     text('scan-status-note', note);
-    byId('scan-status-note').hidden = !!notice || h.ok;
+    byId('scan-status-note').hidden = !!notice || h.ok || h.first_scan;
 
     const recovery = h.login_recovery || {}, ages = h.ages;
     const firstScan = h.first_scan;
     const setup = h.login_setup && !!byId('login-credentials');
+    const recoveryNeeded = h.rate_limit.blocked || (!h.ok && !firstScan && !setup);
+    // Open on a new problem, then respect the user's choice during polling.
+    if (recoveryNeeded && !needsRecovery) byId('scan-recovery').open = true;
+    needsRecovery = recoveryNeeded;
     byId('check-saved').hidden = setup;
+    if (byId('credentials-title')) text('credentials-title', setup ? 'Sign in with email or username' : 'Change saved Wizz login');
     text('login-hint', setup ? 'Use your Wizz login or a signed-in Chrome session on this phone.' :
       'AYCF resumes pending checks after verification.');
     text('login-title', setup ? 'Set up Wizz' : h.login_repair ? 'Restore Wizz sign-in' : 'Wizz sign-in');
@@ -86,8 +91,8 @@
     text('login-summary', recovery.attempts ? 'Last attempt ' + age(ages.login_attempt) +
       ' · ' + recovery.attempts + (recovery.attempts === 1 ? ' attempt' : ' attempts') :
       (ages.health_success == null ? '' : 'Last verified ' + age(ages.health_success)));
-    byId('login-link').hidden = !helpSignIn;
-    byId('diagnostics-link').hidden = !!helpSignIn;
+    byId('login-link').hidden = !(setup || helpSignIn);
+    byId('diagnostics-link').hidden = !!(setup || helpSignIn);
     if ((h.login_repair || setup) && !needsLogin) {
       login.open = true;
       if (setup && byId('login-credentials')) byId('login-credentials').open = true;
@@ -96,6 +101,7 @@
     login.querySelectorAll('[data-login-action]').forEach(button => { button.disabled = !!h.login_blocked; });
     for (const [id, key] of [['wake','wake'],['health','health'],['health-success','health_success'],['scan','scan']]) {
       text('age-' + id, age(ages[key]));
+      if (id === 'scan' || id === 'wake') byId('age-' + id).parentElement.hidden = ages[key] == null;
     }
   }
   function updateProgress(h) {
@@ -134,6 +140,8 @@
       const updated = document.querySelector(`[data-log-age="${key}"]`);
       const content = (log.lines || []).join('\n') || 'No entries yet.';
       if (lines && content !== lines.textContent) lines.textContent = content;
+      const download = document.querySelector(`[data-download-log="${key}"]`);
+      if (download) download.hidden = !log.exists;
       logTime(updated, log.updated_at, log.exists);
     }
     text('wizz-budget', limit.budget_text || 'Request counts unavailable.');
