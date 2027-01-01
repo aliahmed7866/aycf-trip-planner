@@ -235,7 +235,9 @@ def released_short_trips(db, run_id, scope, origins, returns, *, leave_after=Non
     min_stay_hours = max(24, int(min_stay_hours))
     min_transfer_minutes = max(120, int(min_transfer_minutes))
     report = {'trips': [], 'places': 0, 'total': 0, 'limited': False, 'incomplete': False, 'scan_partial': False,
-              'omitted_times': 0, 'closed_legs': 0, 'short_stays': 0, 'short_daylight': 0, 'flight_count': 0, 'uk_departures': 0, 'uk_returns': 0, 'window_start': None, 'window_end': None}
+              'omitted_times': 0, 'closed_legs': 0, 'short_stays': 0, 'short_daylight': 0,
+              'wrong_nights': 0, 'over_budget': 0, 'flight_count': 0, 'uk_departures': 0,
+              'uk_returns': 0, 'window_start': None, 'window_end': None}
     run = db.get_pdf_run(run_id)
     if not run:
         return report
@@ -246,25 +248,38 @@ def released_short_trips(db, run_id, scope, origins, returns, *, leave_after=Non
         outgoing[endpoint_key(leg['origin'])].append(leg)
         incoming[endpoint_key(leg['destination'])].append(leg)
     report['flight_count'] = len(flights)
-    report['uk_departures'] = sum(country_for(f['origin']) == 'United Kingdom' and
-                                  near(f['origin'], origins, nearby_km) for f in flights)
-    report['uk_returns'] = sum(country_for(f['destination']) == 'United Kingdom' and
-                               near(f['destination'], returns, nearby_km) for f in flights)
+
+    def departure_fits(leg):
+        return (leg['dep'] >= earliest and (not latest or leg['arr'] <= latest)
+                and (not leave_until or leg['dep_local'].date() <= leave_until)
+                and in_band(leg['dep_local'], depart_band))
+
+    # Count the same starting flights that the search can actually use.
+    inbound = [f for f in flights if country_for(f['destination']) == 'United Kingdom'
+               and near(f['destination'], returns, nearby_km) and in_band(f['arr_local'], arrive_band)]
+    report['uk_returns'] = len(inbound)
     # Paid departures are separate starts, never edges in the Wizz graph.
     # An empty fare list must not fall back to an unrelated UK origin.
     if manchester is not None:
         from feeder_trips import _hours_setting, manchester_departures
         cutoff = now - timedelta(hours=_hours_setting('AYCF_FEEDER_WIZZ_MAX_AGE_HOURS', 24))
-        paid_starts = [f for f in manchester_departures(
-            manchester['offers'], scope, now, budget=manchester.get('budget'), via=manchester.get('via'),
-            flight=manchester.get('flight'))
-            if f['dep'] >= earliest and (not latest or f['arr'] <= latest)
-            and (not leave_until or f['dep_local'].date() <= leave_until) and in_band(f['dep_local'], depart_band)]
-        report['uk_departures'] = len(paid_starts)
+        outbound = []
+        for leg in manchester_departures(manchester['offers'], scope, now, budget='all',
+                                         via=manchester.get('via'), flight=manchester.get('flight')):
+            if not departure_fits(leg) or (avoid_via and endpoint_matches(leg['destination'], avoid_via)):
+                continue
+            if manchester.get('budget') != 'all' and Decimal(leg['fare']['price_gbp']) >= 40:
+                report['over_budget'] += 1
+                continue
+            outbound.append(leg)
         report['onward_count'] = 0
         min_transfer_minutes = max(180, min_transfer_minutes)
         # Manchester round trips return from the exact arrival airport.
         change_minutes = 0
+    else:
+        outbound = [f for f in flights if country_for(f['origin']) == 'United Kingdom'
+                    and near(f['origin'], origins, nearby_km) and departure_fits(f)]
+    report['uk_departures'] = len(outbound)
     if not flights:
         return report
     report['window_start'] = min(f['dep_local'].date() for f in flights).isoformat()
@@ -282,12 +297,8 @@ def released_short_trips(db, run_id, scope, origins, returns, *, leave_after=Non
 
     def journeys(reverse=False):
         adjacency = incoming if reverse else outgoing
-        selections = returns if reverse else origins
         paid = manchester is not None and not reverse
-        starts = paid_starts if paid else [f for f in flights if country_for(f['destination' if reverse else 'origin']) == 'United Kingdom'
-                  and near(f['destination' if reverse else 'origin'], selections, nearby_km)
-                  and (not leave_until or reverse or f['dep_local'].date() <= leave_until)
-                  and (in_band(f['arr_local'], arrive_band) if reverse else in_band(f['dep_local'], depart_band))]
+        starts = inbound if reverse else outbound
         # The paid hop adds one transfer, then at most two AYCF legs outbound.
         max_legs = min(3, max_stops + 2) if paid else max_stops + 1
 
@@ -401,6 +412,7 @@ def released_short_trips(db, run_id, scope, origins, returns, *, leave_after=Non
             local_back = ret[0]['dep'].astimezone(zone)
             stay_nights = (local_back.date() - out[-1]['arr_local'].date()).days
             if nights is not None and min(3, stay_nights) != nights:
+                report['wrong_nights'] += 1
                 continue
             if not within_pass_limit((out[1:] if manchester is not None else out) + ret):
                 continue

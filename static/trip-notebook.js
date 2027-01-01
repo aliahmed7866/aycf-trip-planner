@@ -21,6 +21,7 @@
       if (!response.ok) throw new Error(data.error || 'Could not save. Reload the page and try again.');
       button.textContent = button.name === 'watch' ? 'Watching ✓' : 'Saved ✓';
       status.textContent = data.message;
+      form.parentElement.querySelector('[data-saved-link]').hidden = false;
     } catch (error) {
       status.textContent = error.name === 'AbortError'
         ? 'Saving took too long. Check Saved trips before trying again.'
@@ -40,6 +41,7 @@
   nearby.className = 'btn btn-primary mb-2';
   function sync(event) {
     const count = choices.filter(input => input.checked).length;
+    form.querySelector('button').disabled = count < 2;
     status.textContent = `${count} selected · choose 2 or 3 trips.`;
     if (count >= 2) {
       nearby.textContent = 'Compare ' + count + ' trips';

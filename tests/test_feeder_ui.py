@@ -58,8 +58,8 @@ def test_get_requires_no_provider_and_discloses_scope(page_app, monkeypatch):
     result = page_app.test_client().get('/feeder-trips')
     assert result.status_code == 200
     text = result.get_data(as_text=True)
-    assert 'Outbound opportunities' in text and 'Return flights are not checked' in text
-    assert 'SerpApi is not connected' in text and 'Ryanair fares, kept up to date' in text
+    assert 'One way' in text and 'Short trips with a return' in text
+    assert 'SerpApi is not connected' in text and 'Ryanair fare checks' in text
     assert 'Budapest BUD' in text and 'Kutaisi' in text
     assert 'aria-current="page">Manchester connections' in text
 
@@ -468,7 +468,7 @@ def test_four_days_including_empty_dates_and_google_pause_persist(page_app, monk
     client = page_app.test_client()
     provider = Mock(return_value={'offers':[]})
     monkeypatch.setattr(feeder_free_store, 'fetch_ryanair_day', provider)
-    assert 'Airport prices from MAN' in client.get('/feeder-trips').text
+    assert 'class="fare-list" hidden' in client.get('/feeder-trips').text
     assert client.get('/feeder-trips/ryanair').json['plan']['due_dates'] == days
     provider.assert_not_called()
     assert client.post('/feeder-trips', data={'action':'google_pause'}).status_code == 400
@@ -529,7 +529,8 @@ def test_phone_four_date_prices_filtering_and_over_budget_explanation(page_app, 
             playwright.expect(page.locator('.fare-line')).to_have_count(1)
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
             page.locator('.fare-reset').click()
-            playwright.expect(page.locator('.fare-day')).to_have_count(4)
+            playwright.expect(page.locator('.fare-day')).to_have_count(3)
+            playwright.expect(cards).to_have_count(4)
             assert calls == days
             browser.close()
     finally:
@@ -741,6 +742,7 @@ def test_airline_lookup_on_phone_connects_and_filters_without_extra_search(page_
             page.on('pageerror',lambda e:errors.append(str(e)))
             page.goto(f'http://127.0.0.1:{server.server_port}/feeder-trips')
             assert not calls
+            page.locator('.hub-list > summary').click()
             page.get_by_role('button',name='Compare airlines · free').click()
             expect=playwright.expect
             assert started.wait(5)
@@ -766,6 +768,7 @@ def test_airline_lookup_on_phone_connects_and_filters_without_extra_search(page_
             page.get_by_role('link',name='All prices',exact=True).click()
             expect(page.locator('#matches-title')).to_have_text('2 priced connections')
             assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            page.locator('.hub-list > summary').click()
             page.locator('[data-enter-hub]').click()
             page.locator('#fare-text').fill('MAN → BUD · 07:00 – 10:30 · Vueling VY 123 · £31')
             page.locator('#fare-read').click()

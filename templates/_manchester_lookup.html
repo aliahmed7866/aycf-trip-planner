@@ -32,17 +32,16 @@
 <section id="lookup-results" aria-label="Fare search results">
   <div class="manchester-heading">
     <h2>MAN → {{ via }} · {{ airports[via] }}</h2>
-    <a href="{{ url_for('feeders.page', **dict(values, via='', leave_on='', flight='')) }}">Clear search</a>
+    <a href="{{ url_for('feeders.page', **dict(values, via='', flight='')) }}">Clear airport</a>
   </div>
   <div id="lookup-status" role="status">
     {% if lookup.note or lookup.pause %}<p class="fare-caption">{{ lookup.note or lookup.pause }}
       {% if lookup.cached %}Checked {{ lookup.checked|manchester_time }} UTC. Reused for up to 15 minutes.{% endif %}</p>
-    {% else %}<p class="fare-caption">Showing saved prices. Use Find fares to check this route again.</p>{% endif %}
-    {% if fare_count or total_matches or higher_count %}
+    {% elif not fare_count and not targets %}<p class="fare-caption">No saved fare for this route. Use Find fares to check it.</p>{% endif %}
+    {% if fare_count > 1 or total_matches > 1 %}
       <div class="lookup-links">
         {% if fare_count %}<a href="#fare-results">{{ fare_count }} departure{{ '' if fare_count == 1 else 's' }} ↓</a>{% endif %}
         {% if total_matches %}<a href="#connections">{{ total_matches }} matching journey{{ '' if total_matches == 1 else 's' }} ↓</a>{% endif %}
-        {% if higher_count and values.budget != 'all' %}<a href="{{ url_for('feeders.page', **dict(values, budget='all')) }}#connections">{{ higher_count }} more at £40 or above →</a>{% endif %}
       </div>
     {% endif %}
   </div>

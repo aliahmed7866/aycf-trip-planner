@@ -3,12 +3,15 @@ import json
 import sqlite3
 
 from flask import Blueprint, Response, abort, flash, jsonify, redirect, render_template, request, url_for
-from trip_notebook import PAIR_MIN_HOURS, attach_current_fares, pair_routes, calendar_text, itinerary_text, list_trips, remove_trip, save_trip, set_trip_alert, snapshot_for_result
+from trip_notebook import (PAIR_MIN_HOURS, attach_current_fares, pair_routes, calendar_text,
+                           itinerary_text, list_trips, remove_trip, save_trip, set_trip_alert,
+                           snapshot_for_result, watchable)
 
 
 def create_notebook_blueprint(csrf_ok, fare_store=None):
     bp = Blueprint('notebook', __name__)
     bp.add_app_template_global(snapshot_for_result, 'trip_snapshot')
+    bp.add_app_template_global(watchable, 'trip_watchable')
 
     @bp.app_context_processor
     def pair_options():

@@ -5,7 +5,9 @@
   gap:4px 10px; min-height:44px; padding-block:5px; font-size:.86rem;
   border-bottom:1px solid var(--line);
 }
-#short-trip-form > details > summary strong { color:var(--accent-2); }
+#short-trip-form > details > summary strong { color:var(--accent-2); margin-left:auto; }
+#short-trip-form > details > summary span { flex:1 1 10rem; }
+#short-trip-form [hidden] { display:none !important; }
 #short-trip-form > details[open] > summary { margin-bottom:12px; }
 #weekend-presets { display:flex; gap:5px; flex-wrap:wrap; margin:0 !important; }
 #weekend-presets[hidden] { display:none; }
@@ -41,5 +43,15 @@
 .man-trip-title { display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:.2rem .6rem; margin-bottom:.35rem; }
 .man-trip-title strong { color:var(--accent-2); font-size:.95rem; }
 #trip-search > summary { display:flex; align-items:center; gap:.25rem; flex-wrap:wrap; }
-#trip-search > summary span { flex:1; min-width:5rem; overflow-wrap:anywhere; }
+#trip-search > summary span { flex:1; min-width:5rem; text-align:right; overflow-wrap:anywhere; }
 #trip-search > summary::after { flex:none; }
+
+#trip-limits details.settings > summary, #trip-coverage > summary {
+  display:flex; align-items:center; justify-content:space-between; gap:.75rem;
+}
+#trip-limits details.settings > summary::after, #trip-coverage > summary::after {
+  content:""; flex:none; width:.55rem; height:.55rem; margin-right:.25rem;
+  border:solid currentColor; border-width:0 2px 2px 0; transform:rotate(45deg);
+}
+#trip-limits details.settings[open] > summary::after, #trip-coverage[open] > summary::after { transform:rotate(225deg); }
+#trip-coverage[open] > summary { margin-bottom:1rem; }

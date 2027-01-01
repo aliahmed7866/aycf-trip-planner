@@ -4,11 +4,11 @@
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <input type="hidden" name="snapshot" value="{{ snapshot|tojson|forceescape }}">
     <button class="btn btn-outline-light btn-sm" type="submit">{{ save_label|default('Save trip') }}</button>
-    {% if snapshot.has_return and snapshot.kind in ('roundtrip','manchester') %}
+    {% if snapshot.has_return and trip_watchable(snapshot) %}
     <button class="btn btn-outline-light btn-sm" type="submit" name="watch" value="1">Save and watch</button>
     {% endif %}
   </form>
-  <a class="small" href="{{ url_for('notebook.page') }}">View saved trips →</a>
   <span class="small muted" role="status" data-save-status></span>
+  <a class="small" data-saved-link hidden href="{{ url_for('notebook.page') }}">View saved trips →</a>
 </div>
 {% endif %}
