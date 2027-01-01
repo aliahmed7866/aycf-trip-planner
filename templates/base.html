@@ -22,7 +22,7 @@
   <title>{% block title %}AYCF Flight OS{% endblock %}</title>
   <link href="{{ url_for('static', filename='vendor/bootstrap.min.css', v='5.3.3') }}" rel="stylesheet">
   <link rel="stylesheet" href="{{ url_for('static', filename='suite.css', v='20261230-type') }}">
-  <link rel="stylesheet" href="{{ url_for('static', filename='navigation.css', v='20261230-swap') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='navigation.css', v='20270101-app') }}">
   <script defer src="{{ url_for('static', filename='appearance.js', v='20261224-dusk') }}"></script>
   {% block head %}{% endblock %}
 </head>
@@ -36,21 +36,23 @@
       <span>All You Can Fly</span>
     </a>
     <div class="topbar-tools">
+      {% if request.endpoint != 'login' %}
       <nav class="nav-pillbar desktop-nav" aria-label="Main navigation">
         {% for item in navigation_items|default([]) if item.primary %}<a href="{{ item.href }}" {% if item.active %}class="active" aria-current="page"{% endif %}>{{ item.label }}</a>{% endfor %}
         {% set desktop_extra = navigation_items|default([])|rejectattr('primary')|list %}
-        <details class="nav-overflow" data-nav-menu><summary {% if desktop_extra|selectattr('active')|list %}class="active"{% endif %}>More <span aria-hidden="true">⌄</span></summary><div class="nav-overflow-menu">{% for item in desktop_extra %}<a href="{{ item.href }}" {% if item.active %}class="active" aria-current="page"{% endif %}>{{ item.label }}</a>{% endfor %}<button type="button" data-install-aycf hidden>Install AYCF</button></div></details>
+        <details class="nav-overflow" data-nav-menu><summary {% if desktop_extra|selectattr('active')|list %}class="active"{% endif %}>More <span aria-hidden="true">⌄</span></summary><div class="nav-overflow-menu">{% for item in desktop_extra %}<a data-section="{{ item.endpoint }}" href="{{ item.href }}" {% if item.active %}class="active" aria-current="page"{% endif %}>{{ item.label }}</a>{% endfor %}<button type="button" data-install-aycf hidden>Install AYCF</button></div></details>
       </nav>
       {% for item in navigation_items|default([]) if item.endpoint == 'notebook.page' %}
-      <a class="icon-button mobile-bookmark" href="{{ item.href }}" aria-label="Saved trips" title="Saved trips">{{ icon('bookmark') }}</a>
+      <a class="icon-button mobile-bookmark" href="{{ item.href }}" {% if item.active %}aria-current="page"{% endif %} aria-label="Saved trips" title="Saved trips">{{ icon('bookmark') }}<span>Saved</span></a>
       {% endfor %}
+      {% endif %}
       <button id="theme-button" class="icon-button" type="button" aria-label="Night mode" aria-pressed="false" hidden>{{ icon('moon') }}{{ icon('sun') }}</button>
     </div>
   </div>
 </header>
 <main class="app-wrap" id="main-content" tabindex="-1">
   {% with messages = get_flashed_messages(with_categories=true) %}{% if messages %}<div class="mb-3">{% for category,message in messages %}<div class="alert alert-{{ category }} mb-2">{{ message }}</div>{% endfor %}</div>{% endif %}{% endwith %}
-  {% if login_notice and login_notice.reason != 'checking' %}
+  {% if request.endpoint != 'login' and login_notice and login_notice.reason != 'checking' %}
   <a class="surface-inset d-flex align-items-center justify-content-between gap-2 px-3 py-2 mb-3 text-decoration-none" style="min-height:48px;color:var(--amber)" href="{{ url_for('system_health.page', _anchor='wizz-login') }}">
     <span class="small fw-bold">{% if login_notice.manual %}Wizz sign-in paused{% else %}Flight refresh delayed{% endif %}</span>
     <span class="small">{% if login_notice.manual %}Review sign-in{% else %}See next retry{% endif %} →</span>
@@ -58,12 +60,14 @@
   {% endif %}
   {% block content %}{% endblock %}
 </main>
+{% if request.endpoint != 'login' %}
 {% set mobile_items = navigation_items|default([]) %}
 <nav class="bottom-nav" aria-label="Mobile navigation">
   {% for item in mobile_items if item.primary %}<a href="{{ item.href }}" {% if item.active %}class="active" aria-current="page"{% endif %}>{{ item.label }}{{ icon(item.endpoint) }}</a>{% endfor %}
-  {% set extra = mobile_items|rejectattr('primary')|list %}
-  <details class="nav-more" data-nav-menu><summary {% if extra|selectattr('active')|list %}class="active"{% endif %}>More{{ icon('more') }}</summary><div class="nav-more-menu">{% for item in extra %}<a href="{{ item.href }}" {% if item.active %}class="active" aria-current="page"{% endif %}>{{ item.label }}</a>{% endfor %}<button type="button" data-install-aycf hidden>Install AYCF</button></div></details>
+  {% set extra = mobile_items|rejectattr('primary')|rejectattr('endpoint','equalto','notebook.page')|list %}
+  <details class="nav-more" data-nav-menu><summary {% if extra|selectattr('active')|list %}class="active"{% endif %}>More{{ icon('more') }}</summary><div class="nav-more-menu">{% for item in extra %}<a data-section="{{ item.endpoint }}" href="{{ item.href }}" {% if item.active %}class="active" aria-current="page"{% endif %}>{{ item.label }}</a>{% endfor %}<button type="button" data-install-aycf hidden>Install AYCF</button></div></details>
 </nav>
+{% endif %}
 <script>
 if ('ResizeObserver' in window) {
   const bars = new ResizeObserver(entries => {

@@ -99,7 +99,7 @@
         <option value="all">All</option><option value="high">High value</option>
       </select>
     </label>
-    <p class="muted">Open &amp; recently checked requires exact flights checked within 24 hours, each departing in 3–72 hours. Confirm seats in Wizz. Transfer limits apply to each stop.</p>
+    <p class="muted">Open &amp; recently checked requires exact flights checked within 24 hours, each departing in 3–72 hours. <span id="stop-help">Transfer limits apply to each stop.</span></p>
   </div>
   <div class="result-bar" id="active-filters" hidden>
     <span role="status" id="result-count"></span>
@@ -208,7 +208,7 @@
     <div class="result-bar">
       <h2>{{ 'Outbound' if outbound_section else 'Return' }} <span id="{{ direction }}-visible">{{ routes|length }}</span></h2>
       {% if return_requested and outbound_section %}<a href="#return-section">Return flights · <span id="return-jump-count">{{ returns|length }}</span> ↓</a>
-      {% elif not outbound_section %}<a href="#outbound-section">Outbound flights ↑</a>{% endif %}
+      {% elif not outbound_section and routes %}<a href="#outbound-section">Outbound flights ↑</a>{% endif %}
     </div>
     {% if return_requested %}
       {% if outbound_section and pairable %}
@@ -240,7 +240,6 @@
           {% else %}
             <h3>No {{ direction }} match</h3><p>No eligible flights fit this search in the dates checked.</p>
           {% endif %}
-          <a href="{{ edit_url }}">Edit search</a>
         </div>
       {% endif %}
     </div>
@@ -255,9 +254,9 @@
   <p>{{ origin }} → {{ destination or 'Anywhere' }}</p>
   <p>From {{ start_date }} · {{ days }} day{{ 's' if days != 1 }}{% if return_requested %} · Return from {{ return_start_date }}. Outbound and return flights are listed separately. Check that dates and airports line up{% endif %}.</p>
   <p>{% if max_stops %}Up to {{ max_stops }} stop{{ 's' if max_stops != 1 }} · minimum transfer {{ elapsed(min_transfer_minutes) }} · {% if max_layover_minutes %}maximum layover {{ elapsed(max_layover_minutes) }}{% else %}any layover within scanned dates{% endif %}{% else %}Direct only{% endif %}.</p>
-  <p>Estimated AYCF fees are per person for the flights shown. Bags, transfers and accommodation are extra.</p>
+  {% if outbound or returns %}<p>Fees are per person. Bags, transfers and accommodation are extra.</p>{% endif %}
   <p>Saved results · {{ live_requests|default(0) }} live requests{% if cache_stats.pdf %} · Route list dated {{ cache_stats.pdf.generated_at }}{% endif %}. Each missing check represents one route on one date.</p>
-  <p>Approximate times use the scan clocks. Confirm times, seats and overnight stays. Allow at least 2h 30m for self-transfers. AYCF allows up to 3 one-way flights per calendar day.</p>
+  {% if outbound or returns %}<p>Confirm local times and seats in Wizz.{% if result_hubs %} Allow at least 2h 30m for self-transfers.{% endif %} AYCF allows up to 3 one-way flights per calendar day.</p>{% endif %}
   <a href="#result-top">Back to search ↑</a>
 </section>
 {% endblock %}
@@ -295,6 +294,40 @@
   const bookingWindow = field('filter-window');
   if (bookingWindow) defaults.set(bookingWindow, 'all');
   if (starts.size <= 1) origin.hidden = true;
+  // Only offer filters that distinguish the loaded routes. Keep the full
+  // card list intact so resetting filters also restores pairing and saves.
+  if (toggle) {
+    const kinds = new Set(cards.map(card => card.row.route));
+    const mixedValue = new Set(cards.map(card => card.row.value)).size > 1;
+    value.parentElement.hidden = !mixedValue;
+    route.parentElement.hidden = kinds.size <= 1;
+    for (const entry of route.options) {
+      entry.hidden = entry.value !== 'all' && !kinds.has(entry.value);
+    }
+    const hasConnections = cards.some(card => card.row.route !== 'direct');
+    const hasTight = cards.some(card => card.row.safety === 'risky');
+    const wait = sort.querySelector('[value=transfer]');
+    function updateConnections() {
+      const connecting = hasConnections && route.value !== 'direct';
+      wait.hidden = !connecting;
+      if (!connecting && sort.value === 'transfer') sort.value = 'quality';
+      sort.querySelector('[value=quality]').textContent = connecting && kinds.size > 1 ? 'Fewer stops' : 'Best match';
+      for (const [control, relevant] of [[layover, connecting], [hub, connecting && hub.options.length > 1],
+           [safety, connecting && hasTight && cards.some(card => card.row.safety !== 'risky')]]) {
+        control.parentElement.hidden = !relevant;
+        if (!relevant) control.value = defaults.get(control);
+      }
+      field('stop-help').hidden = !connecting;
+    }
+    // Run before apply so hidden connection criteria never remove direct flights.
+    route.addEventListener('change', updateConnections);
+    reset.addEventListener('click', () => {
+      route.value = 'all';
+      updateConnections();
+    });
+    updateConnections();
+    sort.hidden = !sections.some(section => section.items.length > 1);
+  }
   let order = '';
   let selected = null;
   let priorSearch = '';
@@ -452,6 +485,6 @@
   for (const input of [origin, sort, ...defaults.keys()]) input.addEventListener('change', apply);
   search?.addEventListener('input', () => { priorSearch = ''; apply(); });
   apply();
-  if (field('result-tools')) field('result-tools').hidden = false;
+  if (field('result-tools')) field('result-tools').hidden = cards.length < 2;
 })();
 </script>{% endblock %}

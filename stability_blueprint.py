@@ -8,7 +8,7 @@ from flask import Blueprint, abort, flash, redirect, render_template, request, s
 from cache_db import ScanCacheDB
 from airport_resolution import CITY_AIRPORTS, archive_name, is_airport_specific, route_archive_fallback
 from historical_stability import route_intelligence
-from route_history import flight_history, snapshot_latest_run, stability_rows
+from route_history import airport_route_evidence, flight_history, snapshot_latest_run, stability_rows
 from recommendation_preferences import load_preferred_destinations, save_preferred_destinations
 from scan_scope import DEFAULT_ORIGINS, load_scope, normalize_name, route_allowed, endpoint_excluded, exclusions_fingerprint
 from stability_cache import refresh_stability_cache, upgrade_stability_cache
@@ -158,7 +158,7 @@ def page():
         sightings = [row for row in sightings if route_allowed(row['from_airport'], row['to_airport'], scope)]
     return render_template(
         "stability.html", flight=flight, recent=recent, sightings=sightings,
-        has_history=bool(all_rows), rows=rows[:500], stats=cache.get("stats", {}), external=cache.get("external", {}),
+        has_history=bool(all_rows), row_count=len(rows), rows=rows[:500], stats=cache.get("stats", {}), external=cache.get("external", {}),
         origins=sorted({r["origin"] for r in all_rows} | set(scope.get("origins") or []) | {"London"}),
         destinations=sorted({r["destination"] for r in all_rows} | {"London Gatwick", "London Luton", "London"}),
         filters={"origin": origin, "destination": destination, "sort": sort, "q": query, "show_excluded": show_excluded},
@@ -249,16 +249,28 @@ def route_page():
         abort(400)
     intelligence = route_intelligence(origin, destination)
     historical_scope = None
+    fallback = route_archive_fallback(origin, destination)
     archive_origin, archive_destination = origin, destination
-    if not intelligence:
-        fallback = route_archive_fallback(origin, destination)
-        if fallback:
-            archive_origin, archive_destination = fallback
-            intelligence = route_intelligence(*fallback)
-            historical_scope = "London-wide"
-    if not intelligence:
-        abort(404)
+    if not intelligence and fallback:
+        archive_origin, archive_destination = fallback
+        intelligence = route_intelligence(*fallback)
+        historical_scope = fallback if intelligence else None
     db = ScanCacheDB()
     snapshot_latest_run(db)
-    local = next((r for r in stability_rows(limit=2000) if r["origin"] == origin and r["destination"] == destination), None)
-    return render_template("stability_route.html", route=intelligence, local=local, current=_current_scan_observation(db, origin, destination), origin=origin, destination=destination, historical_scope=historical_scope, archive_origin=archive_origin, archive_destination=archive_destination)
+
+    def matching_pair(rows):
+        return next((r for r in rows if r["origin"] == origin and r["destination"] == destination), None)
+
+    local = matching_pair(stability_rows(limit=2000))
+    if not local and fallback:
+        # Route history can list a specific airport from a city-level check.
+        # A flight sighting doesn't supply a denominator for airport availability.
+        local = matching_pair(airport_route_evidence())
+    if not intelligence and not local:
+        abort(404)
+    return render_template(
+        "stability_route.html", route=intelligence, local=local,
+        current=_current_scan_observation(db, origin, destination),
+        origin=origin, destination=destination, historical_scope=historical_scope,
+        archive_origin=archive_origin, archive_destination=archive_destination,
+    )

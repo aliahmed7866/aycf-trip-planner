@@ -1,15 +1,67 @@
 {% extends "base.html" %}
 {% block title %}Airport routes · AYCF{% endblock %}
 {% block content %}
-<section class="surface p-4"><h1>Airport route directory</h1>
-<p>Exact departure and arrival airports captured from the Wizz Multipass route menu. This directory narrows routes in the current PDF; it does not confirm available seats.</p>
-{% if directory %}
-<p>Source: Wizz Multipass route menu. Captured {{ captured }}. This verified directory stays active until a later successful capture replaces it.</p>
-<p>Listed departure airports use their listed destinations. Airports missing from the directory remain eligible for checking. Return directions are checked separately.</p>
-<div class="table-responsive"><table class="table"><thead><tr><th>From airport</th><th>Listed destination airports</th></tr></thead><tbody>
-{% for origin, destinations in directory_rows %}<tr><td>{{ airport_labels.get(origin, origin) }}</td><td>{% for airport in destinations %}{{ airport_labels.get(airport, airport) }}{% if not loop.last %}, {% endif %}{% endfor %}</td></tr>{% endfor %}
-</tbody></table></div>
-{% else %}<p>No airport directory is available. Reconnect through the Chrome capture to create it. Until then, the scanner checks airport variants using the PDF and your selections.</p>{% endif %}
-<a href="{{ url_for('short_trips.page') }}" class="btn btn-primary">Back to short trips</a>
+<a class="small" href="{{ url_for('short_trips.page') }}">← Back to short trips</a>
+<section class="surface p-3 p-md-4 mt-3">
+  <h1 class="h3">Airport route directory</h1>
+  {% if directory %}
+    <p class="small muted">Wizz Multipass route menu · Captured {{ captured }}. Check seats separately.</p>
+    <div id="directory-tools" hidden>
+      <label class="form-label" for="directory-search">Find a departure or arrival airport</label>
+      <input id="directory-search" class="form-control" type="search" placeholder="City or airport code" autocomplete="off">
+      <p id="directory-count" class="small muted mt-2" role="status"></p>
+    </div>
+    <details class="settings mb-3">
+      <summary class="disclose">How routes are checked</summary>
+      <p class="small muted">For listed airports, the scanner checks only the destinations shown in the current route list. Airports missing from this directory remain eligible. Return flights are checked separately. Each successful capture replaces the last one.</p>
+    </details>
+    {% for origin, destinations in directory_rows %}
+      <details class="settings surface-inset p-3 mb-2" data-origin="{{ airport_labels.get(origin, origin) }}">
+        <summary class="disclose"><span>{{ airport_labels.get(origin, origin) }} <span class="muted small" data-count>({{ destinations|length }})</span></span></summary>
+        <ul class="mt-2 mb-0">{% for airport in destinations %}<li>{{ airport_labels.get(airport, airport) }}</li>{% endfor %}</ul>
+      </details>
+    {% endfor %}
+  {% else %}
+    <p>No airport directory is available. Reconnect through the Chrome capture to create it. Until then, the scanner checks airport variants using the PDF and your selections.</p>
+  {% endif %}
 </section>
+{% endblock %}
+{% block scripts %}
+<script>
+(() => {
+  const search = document.getElementById('directory-search');
+  if (!search) return;
+  const fold = text => text.trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+  const origins = Array.from(document.querySelectorAll('[data-origin]'), section => ({
+    section, from:fold(section.dataset.origin), count:section.querySelector('[data-count]'),
+    to:Array.from(section.querySelectorAll('li'), item => [item,fold(item.textContent)])
+  }));
+  let expanded;
+  function filter() {
+    const term = fold(search.value);
+    if (term && !expanded) expanded = new Set(origins.filter(row => row.section.open));
+    let shown = 0;
+    for (const row of origins) {
+      const departure = row.from.includes(term);
+      let matches = 0;
+      for (const [item, name] of row.to) {
+        item.hidden = !departure && !name.includes(term);
+        if (!item.hidden) matches++;
+      }
+      row.section.hidden = !departure && !matches;
+      if (!row.section.hidden) {
+        shown++;
+        row.count.textContent = '(' + (departure ? row.to.length : matches + ' of ' + row.to.length) + ')';
+      }
+      if (term) row.section.open = !row.section.hidden && (!departure || term.length >= 3 || expanded.has(row));
+      else if (expanded) row.section.open = expanded.has(row);
+    }
+    if (!term) expanded = null;
+    document.getElementById('directory-count').textContent = shown ? shown + (shown === 1 ? ' departure airport' : ' departure airports') : 'No matching airports.';
+  }
+  search.addEventListener('input', filter);
+  document.getElementById('directory-tools').hidden = false;
+  filter();
+})();
+</script>
 {% endblock %}

@@ -1,11 +1,14 @@
 {% extends "base.html" %}
+{% block title %}Server error · AYCF{% endblock %}
 {% block content %}
 <div class="mt-4">
-  <div class="alert alert-danger">
-    <div class="fw-semibold">Server error</div>
-    <div class="mt-2 mono">{{ message }}</div>
-    <div class="mt-2 small text-muted-2">If this keeps happening, try Refresh Data or reduce hubs/targets.</div>
+  <div class="alert alert-danger" role="alert">
+    <h1 class="h5">Server error</h1>
+    <div class="mt-2 mono text-break">{{ message }}</div>
   </div>
-  <a class="btn btn-outline-light" href="/">Back</a>
+  <a class="btn btn-primary" href="{{ url_for('index') }}">Back to search</a>
+  {% for item in navigation_items|default([]) if item.endpoint == 'system_health.page' %}
+  <a class="btn btn-outline-light" href="{{ item.href }}">Check system status</a>
+  {% endfor %}
 </div>
 {% endblock %}

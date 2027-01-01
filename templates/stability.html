@@ -1,16 +1,18 @@
 {% extends "base.html" %}
 {% block title %}Route history · AYCF{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='history.css', v='20270101') }}">{% endblock %}
 {% block content %}
 <section class="page-header">
   <div>
     <h1 class="hero-title mb-2">Route history</h1>
     {% if has_history %}
-      <p class="hero-subtitle mb-0">See how often routes appeared in past checks. Check current seats in <a href="{{ url_for('all_flights') }}">Flights</a>.</p>
+      <p class="hero-subtitle mb-0">Past checks and trends. For current availability, see <a href="{{ url_for('all_flights') }}">Flights</a>.</p>
     {% endif %}
   </div>
+  {% if has_history and external.snapshot_days %}<a class="btn btn-primary btn-sm" href="{{ url_for('stability.recommendations_page') }}">Recommended trips</a>{% endif %}
 </section>
 <details id="flight-history" class="settings surface p-3 mb-3" {% if flight or recent %}open{% endif %}>
-  <summary>Flight number history and recent sightings</summary>
+  <summary class="disclose">Flight number history and recent sightings</summary>
   <form method="get" action="{{ url_for('stability.page') }}#flight-history" class="mt-3">
     {% if filters.show_excluded %}<input type="hidden" name="show_excluded" value="1">{% endif %}
     <label class="d-block">Flight number<input name="flight" class="form-control" placeholder="W6 2201" maxlength="16" value="{{ flight }}"></label>
@@ -36,22 +38,6 @@
   <a class="btn btn-primary" href="{{ url_for('all_flights') }}">Browse current flights</a>
 </section>
 {% else %}
-<div class="row g-3 mb-4" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(9rem,100%),1fr))">
-  <div class="col-12"><div class="surface-flat metric"><div class="metric-kicker">Local snapshots</div><div class="metric-value">{{ stats.snapshots }}</div><div class="metric-label">our completed scans retained</div></div></div>
-  <div class="col-12"><div class="surface-flat metric"><div class="metric-kicker">Archive days</div><div class="metric-value">{{ external.snapshot_days }}</div><div class="metric-label">historical daily snapshots imported</div></div></div>
-  <div class="col-12"><div class="surface-flat metric"><div class="metric-kicker">Archive routes</div><div class="metric-value">{{ external.routes }}</div><div class="metric-label">historical route pairs observed</div></div></div>
-  <div class="col-12"><div class="surface-flat metric"><div class="metric-kicker">Local flights</div><div class="metric-value">{{ stats.flights }}</div><div class="metric-label">flight-level appearances retained</div></div></div>
-</div>
-
-<div class="surface-flat p-3 mb-4 d-flex flex-wrap justify-content-between gap-2 align-items-center">
-  {% if external.snapshot_days %}
-    <div><strong>Route archive</strong>
-      <div class="muted small">{{ external.first_day }} → {{ external.last_day }} · {{ external.source }}</div>
-      {% if stability_cache_generated_at %}<div class="muted small">Updated {{ stability_cache_generated_at }}</div>{% endif %}
-    </div>
-    <a class="btn btn-primary btn-sm" href="{{ url_for('stability.recommendations_page') }}">Recommended trips</a>
-  {% else %}<span>Only local checks are available. Period recommendations need a route archive.</span>{% endif %}
-</div>
 <section class="surface p-3 p-md-4 mb-4">
   <form method="get" class="row g-3 align-items-end">
     <div class="col-12 col-md-4">
@@ -76,20 +62,31 @@
       </select>
     </div>
     <div class="col-12 col-md-2 d-grid"><button class="btn btn-primary">Apply</button></div>
-    <div class="col-12"><label class="form-check-label"><input type="checkbox" name="show_excluded" value="1" {% if filters.show_excluded %}checked{% endif %}> Show excluded routes in historical results</label></div>
+    <div class="col-12"><label class="form-check-label"><input type="checkbox" name="show_excluded" value="1" {% if filters.show_excluded %}checked{% endif %}> Show excluded routes</label>
+      {% if filters.q or filters.origin or filters.destination or filters.sort != 'score' or filters.show_excluded %}<a class="ms-2" href="{{ url_for('stability.page') }}">Clear filters</a>{% endif %}
+    </div>
   </form>
   {% if preferred_destinations %}<div class="muted small mt-3">Preferred destinations appear first: {{ preferred_destinations|join(', ') }}</div>{% endif %}
 </section>
 <section class="surface p-3 p-md-4">
   <h2 class="section-title h4 mb-1">Past checks by route</h2>
-  <p class="muted small">Select a route to see its history.</p>
-{% if rows %}<div class="table-responsive" tabindex="0" role="region" aria-label="Route history"><table class="table align-middle mb-0"><thead><tr><th>Route</th><th>Recent 30d</th><th>Trend</th><th>Archive score</th><th>Local live history</th><th>Last archive seen</th></tr></thead><tbody>{% for row in rows %}<tr>
-<td class="route"><a class="text-decoration-none" href="{{ url_for('stability.route_page', origin=row.origin, destination=row.destination) }}">{{ row.origin }} → {{ row.destination }}</a>{% if row.scan_excluded %} <span class="pill warning">Excluded from scan</span>{% endif %}{% if row.preferred_destination %} <span class="pill success">Preferred</span>{% endif %}{% if row.airport_evidence %}<div class="muted small">{{ row.airport_evidence }}</div>{% endif %}</td>
-<td>{% if row.recent_30d is not none %}<span class="pill {% if row.recent_30d >= 70 %}success{% elif row.recent_30d >= 35 %}violet{% else %}warning{% endif %}">{{ row.recent_30d }}%</span>{% else %}<span class="muted">—</span>{% endif %}</td>
-<td><span class="pill {% if row.trend == 'improving' %}success{% elif row.trend == 'declining' %}warning{% else %}violet{% endif %}">{{ row.trend|default('insufficient')|replace('_',' ') }}</span></td>
-<td>{% if row.archive_score is not none %}<span class="pill {% if row.archive_score >= 70 %}success{% elif row.archive_score >= 35 %}violet{% else %}warning{% endif %}">{{ row.archive_score }}%</span>{% if row.historical_scope %}<div class="muted small">{{ row.historical_scope }} history</div>{% endif %}{% else %}<span class="muted">—</span>{% endif %}</td>
-<td>{% if row.physical_evidence %}{{ row.flight_appearances }} <span class="muted small">airport-specific flight appearances</span>{% elif row.availability_rate is not none %}{{ row.availability_rate }}% <span class="muted small">({{ row.positive_checks }}/{{ row.total_checks }})</span>{% else %}<span class="muted">No local observations yet</span>{% endif %}</td>
-<td class="muted small">{{ row.archive.last_seen if row.archive else (row.last_seen or '—') }}</td>
-</tr>{% endfor %}</tbody></table></div>{% else %}<div class="surface-inset p-4 muted">No routes match these filters. <a href="{{ url_for('stability.page') }}">Clear filters</a></div>{% endif %}</section>
+  {% if rows %}<p class="muted small">{{ rows|length }}{% if row_count > rows|length %} of {{ row_count }}{% endif %} route{{ '' if row_count == 1 else 's' }} · Select a route for details.</p>{% endif %}
+{% if rows %}<div class="table-responsive" tabindex="0" role="region" aria-label="Route history"><table class="table align-middle mb-0 history-rows" role="table"><thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Route</th><th scope="col" role="columnheader">Recent 30d</th><th scope="col" role="columnheader">Trend</th><th scope="col" role="columnheader">Archive score</th><th scope="col" role="columnheader">Local checks</th><th scope="col" role="columnheader">Last seen</th></tr></thead><tbody role="rowgroup">{% for row in rows %}<tr role="row">
+<td role="cell" data-label="Route" class="route"><a class="text-decoration-none" href="{{ url_for('stability.route_page', origin=row.origin, destination=row.destination) }}">{{ row.origin }} → {{ row.destination }}</a>{% if row.scan_excluded %} <span class="pill warning">Excluded from scan</span>{% endif %}{% if row.preferred_destination %} <span class="pill success">Preferred</span>{% endif %}{% if row.airport_evidence %}<div class="muted small">{{ row.airport_evidence }}</div>{% endif %}</td>
+<td role="cell" data-label="Recent 30 days">{% if row.recent_30d is not none %}<span class="pill {% if row.recent_30d >= 70 %}success{% elif row.recent_30d >= 35 %}violet{% else %}warning{% endif %}">{{ row.recent_30d }}%</span>{% else %}<span class="muted">—</span>{% endif %}</td>
+<td role="cell" data-label="Trend"><span class="pill {% if row.trend == 'improving' %}success{% elif row.trend == 'declining' %}warning{% else %}violet{% endif %}">{{ row.trend|default('insufficient')|replace('_',' ') }}</span></td>
+<td role="cell" data-label="Archive score">{% if row.archive_score is not none %}<span class="pill {% if row.archive_score >= 70 %}success{% elif row.archive_score >= 35 %}violet{% else %}warning{% endif %}">{{ row.archive_score }}%</span>{% if row.historical_scope %}<div class="muted small">{{ row.historical_scope }} history</div>{% endif %}{% else %}<span class="muted">—</span>{% endif %}</td>
+<td role="cell" data-label="Local checks">{% if row.physical_evidence %}{{ row.flight_appearances }} <span class="muted small">airport-specific flight appearances</span>{% elif row.availability_rate is not none %}{{ row.availability_rate }}% <span class="muted small">({{ row.positive_checks }}/{{ row.total_checks }})</span>{% else %}<span class="muted">No local observations yet</span>{% endif %}</td>
+<td role="cell" data-label="Last seen" class="muted small">{{ row.archive.last_seen if row.archive else (row.last_seen or '—') }}</td>
+</tr>{% endfor %}</tbody></table></div>{% else %}<div class="surface-inset p-4 muted">No routes match these filters.</div>{% endif %}</section>
+<details class="surface-inset p-3 mt-3" id="history-coverage">
+  <summary class="disclose">History coverage</summary>
+  <p class="mt-3 mb-1">Local scans · {{ stats.snapshots }} saved · {{ stats.flights }} flight appearances</p>
+  {% if external.snapshot_days %}
+    <p class="mb-1">Route archive · {{ external.snapshot_days }} days · {{ external.routes }} routes</p>
+    {% if external.first_day and external.last_day %}<p class="small muted mb-1">{{ external.first_day }} → {{ external.last_day }}{% if external.source %} · {{ external.source }}{% endif %}</p>{% endif %}
+  {% else %}<p class="small muted mb-1">Only local checks are available. Period recommendations need a route archive.</p>{% endif %}
+  {% if stability_cache_generated_at %}<p class="small muted mb-0">Updated {{ stability_cache_generated_at }}</p>{% endif %}
+</details>
 {% endif %}
 {% endblock %}

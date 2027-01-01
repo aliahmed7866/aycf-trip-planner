@@ -49,7 +49,7 @@
   <section class="watch-list" aria-labelledby="watchlist-title">
     <div class="d-flex flex-wrap align-items-center justify-content-between">
       <h2 class="section-title h4 mb-0" id="watchlist-title">Your routes</h2>
-      <a class="watch-link" href="{{ url_for('watches.watchlist', new=1, _anchor='create-watch') }}">Create watch</a>
+      {% if not show_form %}<a class="watch-link" id="new-watch" href="{{ url_for('watches.watchlist', new=1, _anchor='create-watch') }}">Create watch</a>{% endif %}
     </div>
     {% for watch in watches %}
     {% set route = watch.origin ~ ' → ' ~ watch.destination %}
@@ -85,8 +85,8 @@
       </p>
       {% endfor %}
       {% if watch.enabled and watch.active_matches and not watch.ended %}<p class="small">Seen in the last check. Confirm seats in Wizz before booking.</p>{% endif %}
-      {% if watch.last_error and not watch.ended %}<p class="alert alert-warning mt-3 mb-0 small">{{ watch.last_error }}</p>{% endif %}
-      {% if watch.previous_matches and not watch.ended %}<p class="mt-2 mb-0 small">{{ watch.previous_matches }} previous match{{ 'es' if watch.previous_matches != 1 }} awaiting verification.</p>{% endif %}
+      {% if watch.last_error and watch.enabled and not watch.ended %}<p class="alert alert-warning mt-3 mb-0 small">{{ watch.last_error }}</p>{% endif %}
+      {% if watch.previous_matches and watch.enabled and not watch.ended %}<p class="mt-2 mb-0 small">{{ watch.previous_matches }} previous match{{ 'es' if watch.previous_matches != 1 }} awaiting verification.</p>{% endif %}
       {% if watch.last_checked_at %}<p class="muted small mb-0 mt-2">Checked {{ watch.last_checked_at[:16]|replace('T',' ') }}</p>{% endif %}
     </article>
     {% endfor %}
@@ -95,7 +95,7 @@
 
   <div class="watch-aside">
     <details id="create-watch" class="surface" {% if not watches or show_form %}open{% endif %}>
-      <summary class="section-title h4 mb-0">Create watch</summary>
+      <summary class="section-title h4 mb-0">Watch a route</summary>
       <form id="watch-form" class="mt-2" method="post" action="{{ url_for('watches.add') }}">
         {{ csrf() }}
         <div class="watch-fields">
@@ -108,14 +108,14 @@
           {{ field('date_to', 'To date (optional)') }}
         </div>
         <button class="btn btn-primary" type="submit">Create watch</button>
-        <p class="muted small mb-0">Watch all flights on this route for one day, up to 63 days or any date. A single alert covers overlapping watches of the same route and date. Alerts need a recent check and an open booking window.</p>
+        <p class="muted small mb-0" id="date-hint">Choose one day or a range of up to 63 days.</p>
       </form>
       <datalist id="watchCities">{% for city, code in cities %}<option value="{{ city }}" label="{{ code }}"></option>{% endfor %}</datalist>
     </details>
     <details class="surface" id="alert-setup">
       <summary>Alert setup and checks</summary>
       <p class="small">{{ notification_status.detail }}</p>
-      <p class="small muted">Check now uses the saved scan. It won’t contact Wizz.</p>
+      <p class="small muted">Alerts need a recent check and an open booking window. Overlapping watches send one alert per route and date. Check now uses your saved scan.</p>
       <div class="watch-actions">
         <form method="post" action="{{ url_for('watches.test_notification') }}">{{ csrf() }}<button class="btn btn-outline-light" type="submit">Test notification</button></form>
         <form method="post" action="{{ url_for('watches.check_now') }}">{{ csrf() }}<button class="btn btn-outline-light" type="submit">Check now</button></form>
@@ -131,11 +131,20 @@
   const dates = document.getElementById('watch-dates');
   function sync() {
     dates.hidden = any.checked;
+    document.getElementById('date-hint').hidden = any.checked;
     document.getElementById('date_from').required = !any.checked;
     dates.querySelectorAll('input').forEach(input => input.disabled = any.checked);
   }
   any.addEventListener('change', sync);
   sync();
+  const create = document.getElementById('create-watch');
+  document.getElementById('new-watch')?.addEventListener('click', event => {
+    if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    create.open = true;
+    create.scrollIntoView({block:'start'});
+    create.querySelector('input[name=origin]').focus({preventScroll:true});
+  });
   const setup = document.getElementById('alert-setup');
   document.querySelector('[href="#alert-setup"]')?.addEventListener('click', () => setup.open = true);
   if (location.hash === '#alert-setup') setup.open = true;

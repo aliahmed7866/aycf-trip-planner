@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}Scan exclusions · AYCF{% endblock %}
+{% block title %}Scan settings · AYCF{% endblock %}
 {% block head %}
 <style>
   .exclusion-choice{display:flex;gap:12px;align-items:center;min-height:48px;padding:10px;cursor:pointer;border-radius:10px}
@@ -8,7 +8,11 @@
   .exclusion-choice[data-inherited="true"]{color:var(--muted);background:var(--sand)}
   .exclusion-choice span{min-width:0;overflow-wrap:anywhere}
   .exclusion-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:4px}
-  .exclusion-group summary{cursor:pointer;padding:16px;font-weight:700}
+  .uk-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr));font-size:.93rem}
+  .uk-grid label{padding:6px;gap:8px}
+  #exclusion-form summary{cursor:pointer;min-height:44px;padding-block:10px}
+  #exclusion-form summary .selection{display:block;font-weight:400;margin-top:.15rem}
+  #exclusion-form .exclusion-group summary{cursor:pointer;padding:16px;font-weight:700}
   .exclusion-group{margin-bottom:10px;border:1px solid var(--line);border-radius:14px}
   .exclusion-toolbar{background:var(--panel);border:1px solid var(--line-strong);padding:16px;border-radius:16px;box-shadow:var(--shadow-soft)}
   .exclusion-route-list{max-height:440px;overflow:auto}
@@ -29,9 +33,8 @@
 <a href="{{ url_for('index') }}">← Back to planner</a>
 <section class="surface p-3 p-md-4 my-3">
   <div class="eyebrow mb-2">Morning scan</div><h1 class="h3">Scan settings</h1>
-  <p class="muted">Exclude places you don’t want scanned, then choose additional connection airports. Airport, country and route exclusions block both directions, including connections.</p>
-  <p class="small">Preferred destinations: <strong>{{ scope.get('preferred_destinations', [])|sort|join(', ') or 'None selected' }}</strong>. These preferences and your watches stay saved when you change scan coverage.</p>
-  <p class="small muted mb-0">Changes apply to the next scan. A scan already running keeps its starting settings. Preferences and historical observations are retained.</p>
+  <p class="small muted mb-0">Changes apply to the next scan. Your watches, saved priorities and history stay in place.</p>
+  {% if scope.preferred_destinations %}<p class="small mt-2 mb-0">Preferred destinations · {{ scope.preferred_destinations|sort|join(', ') }}</p>{% endif %}
 </section>
 <form method="post" id="exclusion-form" data-preview-url="{{ url_for('scan_settings.preview') }}">
   <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
@@ -39,17 +42,17 @@
   <input type="hidden" name="scope_settings" value="1">
   <section class="surface p-3 p-md-4 mb-3">
     <h2 class="h5">UK airports</h2>
-    <p class="muted">Scan departures and returns for these airports. Country and route exclusions still apply.</p>
-    <div class="exclusion-grid">{% for name in catalog.uk_options %}
+    <p class="muted">Include departures and returns.</p>
+    <div class="exclusion-grid uk-grid">{% for name in catalog.uk_options %}
       <label class="exclusion-choice"><input type="checkbox" name="scope_origins" value="{{ name }}" {% if name in catalog.selected_uk_options %}checked{% endif %}>{{ name }}</label>
     {% endfor %}</div>
-    <details class="mt-3"><summary>Destination coverage and main hubs</summary>
+    <details class="mt-3"><summary class="disclose"><span><span>Destination coverage and main hubs</span><span id="coverage-summary" class="selection small muted"></span></span></summary>
       <label class="form-label mt-3" for="coverage-mode">Destination coverage</label>
       <select class="form-select" name="destination_mode" id="coverage-mode">
         <option value="all" {% if scope.destination_mode == 'all' %}selected{% endif %}>All destinations, subject to exclusions</option>
         <option value="only" {% if scope.destination_mode == 'only' %}selected{% endif %}>Only selected destinations</option>
       </select>
-      <p class="small muted mt-2">With All destinations, selected places get priority. Exclusions take precedence.</p>
+      <p id="coverage-help" class="small muted mt-2">With All destinations, selected places get priority. Exclusions take precedence.</p>
       <details><summary>Select destinations (A–Z)</summary><div class="exclusion-grid">
       {% for name in catalog.coverage_options %}<label class="exclusion-choice"><input type="checkbox" name="scope_destinations" value="{{ name }}" {% if name in scope.destinations %}checked{% endif %}>{{ name }}</label>{% endfor %}
       </div></details>
@@ -60,28 +63,30 @@
     </details>
   </section>
   <section class="surface p-3 p-md-4 mb-3">
-    <h2 class="h5">Extra UK connections</h2>
-    <p class="muted">Choose additional airports to connect a preferred destination or hub to a PDF-listed UK flight. Exclusions always take precedence: an excluded airport will not be scanned even if selected here. Remove its exclusion to enable it.</p>
-    <label>Extra scan budget (0 turns extra connections off)
-      <input class="form-control" type="number" name="connection_budget" min="0" max="100" value="{{ scope.get('connection_budget', 100) }}">
-    </label>
-    <details class="mt-3"><summary>Choose connection airports</summary>
+    <h2 class="h5 mb-0">Extra UK connections</h2>
+    <details id="extra-coverage">
+      <summary class="disclose"><span><span>Choose connection airports</span><span id="extra-summary" class="selection small muted"></span></span></summary>
+      <p class="small muted">Add UK links to preferred destinations and hubs. Each extra check covers one airport pair on one date. Exclusions still apply.</p>
+      <label class="mb-3">Extra scan budget (0 turns extra connections off)
+        <input class="form-control" type="number" name="connection_budget" min="0" max="100" value="{{ scope.get('connection_budget', 100) }}">
+      </label>
       <div class="exclusion-grid">
       {% for airport in catalog.connection_options %}
       <label class="exclusion-choice" data-connection-row data-key="{{ airport.key }}" data-country="{{ airport.country }}"><input type="checkbox" name="connection_airports" value="{{ airport.name }}" {% if airport.connection %}checked{% endif %}><span>{{ airport.name }} {{ airport.code }}<small class="d-block" data-connection-note></small></span></label>
       {% endfor %}
       </div>
+    <p class="small muted mt-2" id="connection-preview">Extra coverage · {{ preview.connection_coverage.extra_checks }} check{{ '' if preview.connection_coverage.extra_checks == 1 else 's' }}{% if preview.connection_coverage.deferred_bundles %} · {{ preview.connection_coverage.deferred_bundles }} deferred by the budget{% endif %}</p>
     </details>
-    <p class="small muted mt-2">One check means one airport pair on one date. This budget covers extra connections; your main scan is separate. Airports are listed A–Z.</p>
-    <p class="small muted mt-2" id="connection-preview">Extra coverage: {{ preview.connection_coverage.extra_checks }} checks; {{ preview.connection_coverage.deferred_bundles }} connection candidates deferred by the budget.</p>
-    <p class="small muted">Checks span the released dates; actual flight times determine whether a connection works. Allow a stop in Short trips to see connecting itineraries.</p>
   </section>
   <section class="surface p-3 p-md-4 mb-3">
-    <div class="d-flex flex-wrap justify-content-between gap-2 mb-3"><h2 class="h5 mb-0">Countries and airports</h2><button type="button" class="btn btn-sm btn-outline-light" id="clear-exclusions">Clear all exclusions</button></div>
+    <div class="d-flex flex-wrap justify-content-between gap-2 mb-3"><h2 class="h5 mb-0">Exclusions</h2><button type="button" class="btn btn-sm btn-outline-light" id="clear-exclusions">Clear all exclusions</button></div>
+    <p class="small">Block both directions, including connecting flights. <span id="exclusion-tally" class="muted"></span></p>
     <label for="exclusion-search" class="form-label">Find a country, city or airport code</label>
     <input type="search" class="form-control mb-3" id="exclusion-search" placeholder="e.g. Poland, Warsaw or WAW" autocomplete="off">
     <label class="small mb-3"><input type="checkbox" id="show-excluded-only"> Show excluded places and routes only</label>
-    <p class="small muted">A country exclusion blocks all its mapped airports, including future routes. It overrides individual airport choices. Unmapped places remain selectable under Other / unmapped.</p>
+    <details id="places-list" {% if catalog.countries|length <= 6 %}open{% endif %}>
+    <summary class="disclose"><span>Countries and airports <span class="small muted" id="place-count"></span></span></summary>
+    <p class="small muted">Excluding a country blocks all its airports, including new ones. Individual selections stay saved.</p>
     {% for country, airports in catalog.countries.items() %}
     <details class="exclusion-group" data-country-group data-country="{{ country }}" {% if country in catalog.selected_countries %}open{% endif %}>
       <summary>{{ country }} <span class="muted small" data-country-count>({{ airports|length }}){% if country in catalog.selected_countries %} · Excluded{% elif airports|selectattr('excluded')|list|length %} · {{ airports|selectattr('excluded')|list|length }} excluded{% endif %}</span></summary>
@@ -91,9 +96,10 @@
       </div>
     </details>{% endfor %}
     <p id="exclusion-no-results" class="muted" hidden>No matching places.</p>
+    </details>
   </section>
-  <details class="surface p-3 p-md-4 mb-3">
-    <summary class="h5">Individual routes <span class="muted small">(both directions)</span></summary>
+  <details id="routes-list" class="surface p-3 p-md-4 mb-3">
+    <summary class="disclose mb-0"><span>Individual routes <span class="muted small">(both directions)</span></span></summary>
     <p class="small muted mt-3">Skip one airport pair while keeping other routes to those airports. Country and airport exclusions still take precedence.</p>
     <label for="route-exclusion-search" class="form-label">Find a route</label>
     <input type="search" id="route-exclusion-search" class="form-control mb-3" placeholder="e.g. LTN Warsaw" autocomplete="off">
@@ -104,11 +110,18 @@
     <a href="#scan-impact"><strong id="scan-changes-summary" role="status"></strong><span id="scan-changes-review">Review impact</span></a>
   </aside>
   <div class="exclusion-toolbar mb-4" id="scan-impact" tabindex="-1">
-    <div id="exclusion-preview" role="status" aria-live="polite"><strong>{{ preview.route_count }} routes · {{ preview.request_units }} airport/date requests · ~{{ preview.estimated_minutes }} min</strong><div class="small muted">{{ preview.saved_requests }} requests avoided · {{ preview.window.days }} days · {{ preview.window.label }}. Estimates include request pacing and budget rests; retries, cooldowns and login are extra.</div></div>
-    <div id="exclusion-conflicts" class="small mt-2">{% if not preview.route_count %}No routes remain in this scan scope. Re-enable places or adjust scanner configuration.{% elif preview.blocked_preferences %}Preferred destinations paused: {{ preview.blocked_preferences|join(', ') }}{% endif %}{% if preview.blocked_watches %} {{ preview.blocked_watches }} watch(es) paused.{% endif %}</div>
+    <div id="exclusion-preview" role="status" aria-live="polite">
+      <strong>{{ preview.route_count }} route{{ '' if preview.route_count == 1 else 's' }} · {{ preview.request_units }} airport/date request{{ '' if preview.request_units == 1 else 's' }} · ~{{ preview.estimated_minutes }} min</strong>
+      <div class="small muted">{% if preview.saved_requests %}{{ preview.saved_requests }} request{{ '' if preview.saved_requests == 1 else 's' }} avoided · {% endif %}{% if not preview.window.estimated %}{{ preview.window.days }} day{{ '' if preview.window.days == 1 else 's' }} · {% endif %}{{ preview.window.label|capitalize }}. Includes scheduled pauses. Retries, cooldowns and sign-in can add time.</div>
+    </div>
+    <div id="exclusion-conflicts" class="small mt-2">
+      {% if not preview.route_count %}No routes remain. Review your airports and exclusions.{% endif %}
+      {% if preview.blocked_preferences %}Paused destinations · {{ preview.blocked_preferences|join(', ') }}.{% endif %}
+      {% if preview.blocked_watches %}{{ preview.blocked_watches }} {{ 'watch' if preview.blocked_watches == 1 else 'watches' }} paused.{% endif %}
+    </div>
     <div class="d-flex flex-wrap align-items-center gap-3 mt-3"><button class="btn btn-primary" type="submit" id="save-exclusions" aria-label="Save scan settings">Save scan settings</button><span id="exclusion-dirty" class="small muted">Showing saved settings.</span></div>
     <div id="exclusion-save-error" class="small text-warning mt-2" role="alert"></div>
   </div>
 </form>
 {% endblock %}
-{% block scripts %}<script src="{{ url_for('static', filename='scan-exclusions.js', v='20261230') }}" defer></script>{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='scan-exclusions.js', v='20270101-trim') }}" defer></script>{% endblock %}

@@ -465,7 +465,7 @@ def test_scan_states_and_real_actions(home_server, browser, state):
         expect(search).to_be_enabled()
         refresh = page.get_by_role('button', name='Refresh scan', exact=False)
         if state == 'disconnected':
-            expect(refresh).to_be_disabled()
+            expect(refresh).to_have_count(0)
             expect(page.get_by_role('link', name='Open Wizz setup', exact=False)).to_have_attribute('href', '/system#wizz-login')
         else:
             expect(refresh).to_be_enabled()
@@ -526,8 +526,9 @@ def test_saved_search_restores_options_and_moves_dates_forward(home_app, home_se
     page.locator('#journey-options summary').click()
     page.get_by_label('Add return search', exact=True).check()
     page.get_by_label('Return from', exact=True).fill('2026-12-02')
+    page.get_by_label('Minimum connection').select_option('180')
     page.get_by_label('Maximum stops').select_option('0')
-    page.get_by_label('Connection comfort').select_option('180')
+    expect(page.locator('#min-transfer')).to_be_hidden()
     page.locator('#saved-searches summary').click()
     page.get_by_label('Name this search').fill('Weekend options')
     page.get_by_role('button', name='Save search', exact=True).click()
@@ -542,8 +543,12 @@ def test_saved_search_restores_options_and_moves_dates_forward(home_app, home_se
     page.get_by_role('button', name='Reuse Weekend options', exact=True).click()
     expect(page.get_by_label('Travel from', exact=True)).to_have_value('2026-12-06')
     expect(page.get_by_label('Return from', exact=True)).to_have_value('2026-12-09')
+    page.locator('#journey-options summary').click()
     expect(page.get_by_label('Maximum stops')).to_have_value('0')
-    expect(page.get_by_label('Connection comfort')).to_have_value('180')
+    expect(page.locator('#min-transfer')).to_be_hidden()
+    page.get_by_label('Maximum stops').select_option('1')
+    expect(page.get_by_label('Minimum connection')).to_have_value('180')
+    page.get_by_label('Maximum stops').select_option('0')
     assert page.locator('input[name=destinations]').count() == 2
     assert page.locator('.origin-choice:checked').count() == 2
     assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
@@ -864,8 +869,10 @@ def test_swap_anywhere_both_ways_searches_exact_airport(flight_board_app, browse
         page.locator('#start-date').fill(day)
         page.locator('#search-days').select_option('1')
         page.locator('#journey-options summary').click()
-        page.locator('#max-stops').select_option('0')
         page.locator('#min-transfer').select_option('180')
+        page.locator('#max-stops').select_option('0')
+        expect(page.locator('#min-transfer')).to_be_hidden()
+        expect(page.locator('.options-note')).to_be_hidden()
         page.locator('#journey-options summary').click()
         # A typed code is ready to swap without pressing Add.
         page.locator('#destination-search').fill('wmi')
@@ -878,6 +885,7 @@ def test_swap_anywhere_both_ways_searches_exact_airport(flight_board_app, browse
         expect(page.locator('input[name=destinations]')).to_have_count(0)
         page.locator('#find-routes').click()
         expect(page.locator('h1')).to_have_text('Warsaw Modlin → Anywhere')
+        expect(page.locator('#result-tools')).to_be_hidden()
         expect(page.locator('#outbound-results')).to_contain_text('W701')
         expect(page.locator('main')).not_to_contain_text('W802')
 
@@ -995,7 +1003,10 @@ def test_planning_from_a_flight_keeps_exact_airports_date_and_filters(flight_boa
         expect(page.locator('input[name=destinations]')).to_have_value('Liverpool')
         page.locator('#journey-options summary').click()
         page.locator('#return_trip').check()
+        expect(page.locator('#min-transfer')).to_be_hidden()
+        page.locator('#max-stops').select_option('1')
         page.locator('#min-transfer').select_option('180')
+        page.locator('#max-stops').select_option('0')
         page.locator('#find-routes').click()
         expect(page.locator('#outbound-results')).to_contain_text('W701')
         expect(page.locator('#return-results')).to_contain_text('W701')
@@ -1058,3 +1069,45 @@ def test_anywhere_return_from_search_keeps_dates_and_saves_whole_trip(flight_boa
         server.shutdown()
         server.server_close()
         thread.join(timeout=3)
+
+
+def test_directory_search_and_direct_results(flight_board_app, browser, monkeypatch):
+    from playwright.sync_api import expect
+    import route_directory
+
+    app, _, _ = flight_board_app
+    monkeypatch.setattr(route_directory, 'load_directory', lambda: {
+        'captured_at': 1760000000, 'routes': {'LPL': ['WAW', 'BUD'], 'LTN': ['WMI']}
+    })
+    with _serve_home(app) as port:
+        page = browser.new_page(viewport={'width': 320, 'height': 680})
+        base = f'http://127.0.0.1:{port}'
+        page.goto(base + '/route-directory')
+        search = page.locator('#directory-search')
+        lpl = page.locator('[data-origin*="LPL"]')
+        lpl.locator('summary').click()
+        expect(lpl.locator('li:visible')).to_have_count(2)
+        search.fill('Warsaw')
+        expect(page.locator('[data-origin] li:visible')).to_have_count(2)
+        expect(lpl.locator('summary')).to_contain_text('1 of 2')
+        search.fill('WMI')
+        expect(lpl).to_be_hidden()
+        expect(page.locator('#directory-count')).to_have_text('1 departure airport')
+        search.fill('missing')
+        expect(page.locator('#directory-count')).to_have_text('No matching airports.')
+        search.clear()
+        expect(lpl.locator('li:visible')).to_have_count(2)
+        expect(page.locator('[data-origin][open]')).to_have_count(1)
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.goto(base)
+        page.locator('#origin-picker summary').click()
+        page.get_by_label('Liverpool', exact=True).check()
+        page.locator('#origin-done').click()
+        page.locator('#find-routes').click()
+        page.locator('#more-filters').click()
+        for name in ('hub', 'safety', 'layover', 'route'):
+            expect(page.locator('#filter-' + name)).to_be_hidden()
+        expect(page.locator('#filter-window')).to_be_visible()
+        page.locator('#filter-text').fill('W701')
+        expect(page.locator('#outbound-visible')).to_have_text('2')
+        page.close()

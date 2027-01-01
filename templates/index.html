@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Plan a trip · AYCF{% endblock %}
 {% block body_class %}planner-home{% endblock %}
-{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='planner-home.css', v='20261230-trips') }}">{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='planner-home.css', v='20270101-context') }}">{% endblock %}
 {% block content %}
 {% set system = navigation_items|default([])|selectattr('endpoint', 'equalto', 'system_health.page')|first %}
 {% set short_trips = navigation_items|default([])|selectattr('endpoint', 'equalto', 'short_trips.page')|first %}
@@ -53,7 +53,7 @@
         <details class="origin-picker" id="origin-picker">
           <summary><span><span class="field-caption">Start from{% if starts and scope_ctx.usable %} · {{ starts|length }} airport{% if starts|length != 1 %}s{% endif %}{% endif %}</span><span id="origin-summary">Any scanned airport</span></span><span class="picker-chevron" aria-hidden="true"></span></summary>
           <div class="origin-picker-body">
-            <div class="origin-picker-heading"><p id="origin-help">Choose one or more.</p><button class="home-text-button" type="button" id="clear-origins">Clear selection</button></div>
+            <div class="origin-picker-heading"><p id="origin-help">Choose airports or leave blank for all.</p><button class="home-text-button" type="button" id="clear-origins">Clear selection</button></div>
             {% if starts or feeders %}<label class="visually-hidden" for="origin-filter">Filter starting airports</label><input class="form-control mb-3" id="origin-filter" data-codes="{{ known_airports|default([])|join(' ') }}" type="search" placeholder="Airport, code or country" autocomplete="off">{% endif %}
             {% if feeders %}<a class="btn btn-outline-light w-100 mb-2" id="manchester-connect" href="{{ feeders.href }}" hidden>Find connections from Manchester →</a>{% endif %}
             <fieldset aria-describedby="origin-help">
@@ -70,7 +70,6 @@
               </div>
             </fieldset>
             <p class="small muted mt-2 mb-0" id="origin-filter-empty" role="status" hidden>No airports match. Try another name or code.</p>
-            <p class="field-help">Leave blank to search from every scanned airport.</p>
             <button class="btn btn-outline-light origin-done" id="origin-done" type="button">Done</button>
           </div>
         </details>
@@ -122,11 +121,11 @@
         <div class="journey-options-body">
           <div class="journey-dates">
             <div><label for="max-stops">Maximum stops</label><select class="form-select" name="max_stops" id="max-stops"><option value="0">Direct only</option><option value="1">Up to 1 stop</option><option value="2" selected>Up to 2 stops</option></select></div>
-            <div><label for="min-transfer">Connection comfort</label><select class="form-select" name="min_transfer_minutes" id="min-transfer"><option value="120" selected>2h+ · flag tight</option><option value="150">2h30+ · recommended</option><option value="180">3h+ · comfortable</option><option value="240">4h+ · relaxed</option></select></div>
+            <div data-if-connecting><label for="min-transfer">Minimum connection</label><select class="form-select" name="min_transfer_minutes" id="min-transfer"><option value="120" selected>2h+ · flag tight</option><option value="150">2h30+ · recommended</option><option value="180">3h+ · comfortable</option><option value="240">4h+ · relaxed</option></select></div>
           </div>
           <div class="return-option"><label for="return_trip"><input class="form-check-input" type="checkbox" name="return_trip" id="return_trip" aria-describedby="return-help"><span>Add return search</span></label><p class="field-help" id="return-help">Choose a starting airport and a destination to add a return.</p></div>
           <div id="return-date-wrap" hidden><label for="return-start">Return from</label><input class="form-control" type="date" name="return_start_date" id="return-start" value="{{ default_return }}" min="{{ default_start }}" disabled></div>
-          <p class="field-help options-note">Layovers can last up to 48 hours. Narrow them in results.</p>
+          <p class="field-help options-note" data-if-connecting>Layovers can last up to 48 hours. Narrow them in results.</p>
         </div>
       </details>
 
@@ -150,7 +149,7 @@
     {% if short_trips or feeders %}<section class="trip-starts" aria-labelledby="trip-starts-title"><h2 id="trip-starts-title" class="home-eyebrow">Trip ideas</h2>
       {% if short_trips %}<a class="trip-shortcut" href="{{ short_trips.href }}">
         <img src="{{ url_for('static', filename='landscapes/samarkand.svg') }}" alt="">
-        <div><h3>Find short trips</h3><p>Find a return that fits your day.</p></div><span aria-hidden="true">→</span>
+        <div><h3>Find short trips</h3><p>Match flights to your stay and return deadline.</p></div><span aria-hidden="true">→</span>
       </a>{% endif %}
       {% if feeders %}
       {% set fare = manchester_preview(scope_ctx.run) if manchester_preview is defined and scope_ctx.run else none %}
@@ -167,7 +166,6 @@
       </a>{% endif %}
     </section>{% endif %}
 
-    {% for item in navigation_items|default([]) if item.endpoint == 'notebook.page' %}<a class="home-inline-link saved-trip-shortcut" href="{{ item.href }}">Your saved trips <span aria-hidden="true">→</span></a>{% endfor %}
     <section class="scan-overview" id="scan-overview" aria-labelledby="scan-overview-title" tabindex="-1">
       <div class="scan-heading"><h2 id="scan-overview-title">Your flight scan</h2><span class="scan-label {% if scope_ctx.ready and not login_notice and not tracking %}scan-label-ready{% endif %}">{% if login_notice %}Refresh paused{% elif tracking %}{{ scan_progress.label }}{% elif scope_ctx.partial %}Incomplete{% elif scope_ctx.ready %}Complete{% else %}Not ready{% endif %}</span></div>
       <div id="scan-update" role="status" {% if progress_url and not login_notice %}data-url="{{ progress_url }}" data-active="{{ 'yes' if tracking and scan_progress.active else 'no' }}"{% endif %}>
@@ -175,21 +173,31 @@
           <progress aria-label="Verified route and date checks" max="{{ scan_progress.total if tracking and scan_progress.total else 1 }}" value="{{ scan_progress.done if tracking and scan_progress.done else 0 }}"></progress>
           <span>{{ scan_progress.summary if tracking else '' }}</span>
         </div>
-        <p class="scan-explanation">{% if login_notice %}{{ login_notice.message }}{% elif scope_ctx.deferred_scan %}{{ scope_ctx.deferred_scan.message }}{% elif tracking %}{{ scan_progress.message }}{% elif scope_ctx.partial %}Saved flights are searchable. Refresh to check for changes and fill gaps.{% elif scope_ctx.usable %}Your selected routes are ready to explore.{% else %}A scan finds available flights on your selected routes.{% endif %}</p>
+        <p class="scan-explanation">{% if login_notice %}{{ login_notice.message }}{% elif scope_ctx.deferred_scan %}{{ scope_ctx.deferred_scan.message }}{% elif tracking %}{{ scan_progress.message }}{% elif scope_ctx.partial %}You can search saved flights. Some routes or dates still need checking.{% elif scope_ctx.usable %}Your selected routes are ready to explore.{% else %}A scan finds available flights on your selected routes.{% endif %}</p>
         <p id="scan-pace" class="field-help">{{ scan_progress.pace if tracking else '' }}</p>
         <a href="{{ url_for('index') }}" id="scan-reload" {% if not tracking or not scan_progress.blocked %}hidden{% endif %}>Reload latest scan ↗</a>
       </div>
       {% if cache_stats.latest_verified_at %}<p class="field-help">Last check at page load · {{ cache_stats.latest_verified_at[:16]|replace('T', ' ') }} UTC</p>{% endif %}
       <dl class="scan-numbers"><div><dt>Saved flights</dt><dd>{{ cache_stats.cached_flights if scope_ctx.usable else 0 }}</dd></div><div><dt>Routes in scope</dt><dd>{{ scope_ctx.pairs|length }}</dd></div></dl>
-      <div class="scan-session"><span class="session-dot {% if connected and not login_notice %}session-saved{% endif %}" aria-hidden="true"></span>{% if login_notice %}Awaiting verification{% elif connected %}Wizz session saved{% else %}Wizz setup needed{% endif %}</div>
-      {% if scope_ctx.usable and not login_notice %}<form method="post" {% if connected %}data-start-scan{% endif %} action="{{ url_for('run_morning_now') }}" class="scan-refresh"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-outline-light" type="submit" {% if not connected %}disabled aria-describedby="wizz-setup-help"{% elif busy %}disabled{% endif %}>Refresh scan <span aria-hidden="true">↻</span></button></form>{% endif %}
-      {% if not connected %}<p class="field-help" id="wizz-setup-help">{% if scope_ctx.usable %}You can search saved flights. Connect Wizz to refresh.{% else %}Connect Wizz before starting a scan.{% endif %}{% if system %} <a href="{{ system.href }}#wizz-login">Open Wizz setup →</a>{% endif %}</p>{% endif %}
-      <details class="scan-details" id="scope-settings"><summary>Coverage &amp; settings <span class="picker-chevron" aria-hidden="true"></span></summary><div><p class="field-help">{{ scope_ctx.scope.origins|length }} scan bases · {{ scope_ctx.checks }} planned checks. Choose airports, hubs and exclusions for your morning scan.</p><a class="home-inline-link" href="{{ url_for('scan_settings.page') }}">Manage scan settings <span aria-hidden="true">↗</span></a>{% if system %}<a class="home-inline-link" href="{{ system.href }}">View system status <span aria-hidden="true">↗</span></a>{% endif %}</div></details>
+      {% if scope_ctx.usable and not login_notice %}
+        {% if connected %}
+        <form method="post" data-start-scan action="{{ url_for('run_morning_now') }}" class="scan-refresh">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button class="btn btn-outline-light" type="submit" {% if busy %}disabled{% endif %}>Refresh scan <span aria-hidden="true">↻</span></button>
+        </form>
+        {% else %}
+          <p class="field-help mt-2" id="wizz-setup-help">Connect Wizz to refresh saved flights.</p>
+          {% if system %}<a class="btn btn-outline-light mt-2" href="{{ system.href }}#wizz-login">Open Wizz setup →</a>{% endif %}
+        {% endif %}
+      {% endif %}
+      <details class="scan-details" id="scope-settings"><summary>Coverage &amp; settings <span class="picker-chevron" aria-hidden="true"></span></summary><div>
+        {% if connected and not login_notice %}<p class="field-help">Wizz session saved</p>{% endif %}
+        <p class="field-help">{{ scope_ctx.scope.origins|length }} scan bases · {{ scope_ctx.checks }} planned checks. Choose airports, hubs and exclusions for your morning scan.</p><a class="home-inline-link" href="{{ url_for('scan_settings.page') }}">Manage scan settings <span aria-hidden="true">↗</span></a>{% if system %}<a class="home-inline-link" href="{{ system.href }}">View system status <span aria-hidden="true">↗</span></a>{% endif %}</div></details>
     </section>
   </aside>
 </div>
 {% endblock %}
 {% block scripts %}
-<script src="{{ url_for('static', filename='journey-form.js', v='20261230-returns') }}" defer></script>
+<script src="{{ url_for('static', filename='journey-form.js', v='20270101-context') }}" defer></script>
 {% if progress_url and not login_notice %}<script src="{{ url_for('static', filename='scan-progress.js', v='20261229') }}" defer></script>{% endif %}
 {% endblock %}

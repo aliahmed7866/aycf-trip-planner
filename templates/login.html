@@ -1,12 +1,13 @@
 {% extends "base.html" %}
+{% block title %}Sign in · AYCF{% endblock %}
 {% block content %}
 <div class="row justify-content-center mt-md-4">
   <div class="col-md-8 col-lg-6">
     <div class="surface overflow-hidden">
       <img src="{{ url_for('static', filename='landscapes/lucerne.svg') }}" class="w-100 login-landscape" alt="">
       <div class="card-body p-4">
-        <h1 class="h3 mb-3">AYCF scanner login</h1>
-        <p class="small text-muted-2">This password protects access to your personal scanner and encrypted Wizz session.</p>
+        <h1 class="h3 mb-3">Sign in to AYCF</h1>
+        <p class="small text-muted-2">Enter the app password for this scanner. Wizz sign-in is separate.</p>
         <form method="post">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
           <label class="form-label" for="app-password">App password</label>

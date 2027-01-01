@@ -67,3 +67,15 @@ main { padding-bottom: calc(var(--bottom-nav-height) + var(--action-bar-height, 
   .brand { font-size: 1.1rem; }
   .topbar-tools { gap: 0; }
 }
+
+.disclose { display:flex; align-items:center; justify-content:space-between; gap:.75rem; cursor:pointer; font-weight:650; overflow-wrap:anywhere; }
+.disclose::-webkit-details-marker { display:none; }
+.disclose::after { content:""; width:.55rem; height:.55rem; margin:0 .25rem .2rem 0; flex:none; border:solid currentColor; border-width:0 2px 2px 0; transform:rotate(45deg); }
+details[open] > .disclose::after { transform:rotate(225deg); margin-bottom:0; }
+[data-nav-menu] a + [data-section="scan_settings.page"] { border-top:1px solid var(--line); margin-top:5px; border-radius:0; }
+.mobile-bookmark[aria-current] { color:var(--accent-2); background:var(--tint); }
+.mobile-bookmark span { display:none; }
+@media (min-width:370px) and (max-width:1023.98px) {
+  .mobile-bookmark { display:flex; width:auto; gap:.3rem; align-items:center; padding-inline:.5rem; border-radius:14px; }
+  .mobile-bookmark span { display:inline; font-size:.8rem; font-weight:700; }
+}
