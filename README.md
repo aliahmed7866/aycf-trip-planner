@@ -540,7 +540,7 @@ connection-only airports cannot become the trip's destination.
 
 ### Airport route directory and scan progress
 
-The Chrome connection importer now saves directed airport pairs from the authenticated Multipass route menu. Open **Airport routes** from Short trips to inspect the snapshot. Run `bash termux/connect-wizz-chrome.sh` and perform the requested successful Wizz search to capture or refresh it. Existing captures do not contain this directory.
+AYCF uses your saved Wizz session to refresh directed airport pairs from the Multipass route menu. Open **Airport routes** from Short trips to inspect the snapshot. For a manual refresh, run `bash termux/connect-wizz-chrome.sh` and perform the requested successful Wizz search.
 
 A valid snapshot narrows current-PDF route variants for departure airports with complete, non-empty route-menu rows. For a generic PDF city such as London, departure expansion uses only directory-covered members when at least one selected member is covered. This avoids inventing Stansted routes from a London label. Missing members are unconfirmed, not verified unavailable. Explicitly named departure airports and wholly uncovered cities retain fallback checks. Missing origins and malformed rows do not establish exclusions for explicit airport requests. A successful snapshot is persistent structural data: it remains active regardless of age and failed maintenance refreshes preserve it. A later successful capture replaces it only with validated route-menu data. Return directions are evaluated independently; the directory never proves seat availability or adds unrelated PDF routes. Route mappings and the planning policy participate in scan identity so changed coverage cannot reuse an incompatible completed scan. Each topology has a fingerprint and revision; capturing identical mappings refreshes maintenance metadata without resetting the scan.
 
@@ -662,8 +662,9 @@ change. Yesterday's observations, failed requests and unknown responses cannot
 establish today's availability. Old partial rows without per-airport proof must
 be verified once; the new ledger preserves successes thereafter.
 
-**Retry stuck checks** backs up the database, clears failed/pending scheduling
-records and retains all verification markers and saved flights. During a cooldown
+**Retry stuck checks** backs up the database and clears stale scheduling
+records. It keeps today’s incomplete attempts for retry ordering along with
+all verification markers and saved flights. During a cooldown
 it queues the resume without changing Wizz's deadline. The legacy clear-button
 URL also uses this safe behavior. CLI: `python termux/runtime.py pending`.
 **Repeat all checks** requires a confirmation checkbox before a full rescan.
@@ -674,10 +675,11 @@ creating a backup. It does not bypass cooldowns or active scan locks.
 When Wizz returns HTTP 500 during a scan, AYCF leaves that airport and date
 pending. It avoids repeating the same request immediately. A later pass gives
 three untouched route groups a chance before each previously attempted group,
-where available. Untouched nearer dates precede later retries. Within a date,
-older failed batches get another turn before the most recent failures.
-This changes the order only. Every unverified route stays in
-the scan and all previously verified results remain searchable.
+where available. Untouched nearer dates precede later retries. For scheduling,
+AYCF groups both directions and all dates of the same physical airport pair.
+It queues repeat attempts behind unrelated work, rotates between affected routes
+and tries untested dates before repeating the most recent failures. Each airport,
+direction and date still needs its own check. Saved results remain searchable.
 
 Preflight can try up to three distinct routes. Other 5xx responses keep their
 bounded retries. A Wizz backend error with HTTP 400, code `PASS-0000`, key
@@ -730,8 +732,15 @@ completed groups and flight counts. Diagnostic exports include the latest run's
 ID, worker revision, start/end state, progress and effective pacing, separately
 from the installed revision and historical logs.
 
-The airport directory is refreshed from an authenticated wallet response during
-scheduled session health checks when it is at least 30 days old. Captures from
-normal bootstrap and login flows also update it. Invalid or absent menu data
-leaves the previous valid directory active.
-System status and diagnostics show its age and whether refresh is due.
+When the airport directory is missing or 30 days old, the next scan or scheduled
+session check tries to refresh it from the authenticated Wizz wallet. The scan
+checks before planning routes, even when no login renewal is due. Changes found
+during a session check take effect at the next scan. Automatic maintenance uses
+the saved session and the normal request budget. It honours provider stops and
+makes at most one extra wallet request per 24 hours after a failed attempt.
+
+If the menu is unavailable, malformed or loses more than 20% of departure
+airports or directed routes, AYCF keeps the last good directory. System status
+and diagnostics show the age and when another attempt is due. A manual Chrome
+capture can confirm a larger change. Normal login and bootstrap responses can
+also supply a new directory without an extra request.

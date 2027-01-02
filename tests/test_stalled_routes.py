@@ -221,3 +221,22 @@ def test_recovering_a_city_does_not_retimestamp_another_airport(scan_fixture, mo
     monkeypatch.setattr(tiered_morning, 'CapturedRequestWizzClient', original)
     assert tiered_morning._run_locked(state.db)['ok']
     assert timestamp() == stamp
+
+
+def test_single_route_tail_after_failed_pass_gets_bounded_gap_retry(routes):
+    first = worker.run(force=True)
+    assert first['unknown_checks'] == 4
+    # Simulate an interrupted pass with all but one route verified.
+    with routes.db.connect() as conn:
+        conn.execute("UPDATE scan_runs SET status='failed' WHERE id=?", (first['scan_run_id'],))
+    routes.failure = error(500)
+    routes.requests.clear()
+    result = worker.run(force=True)
+    assert result['state'] == 'partial' and not result['stalled_routes']
+    assert result['unknown_checks'] == 4 and result['resumed_checks'] == 76
+    assert len(routes.requests) == 3
+    again = worker.run(force=True)
+    assert again['state'] == 'partial' and again['deferred_to_window']
+    assert again['unknown_checks'] == 4 and again['flights_found'] == 40
+    assert len(routes.requests) == 6
+    assert len(set(routes.requests)) == 4  # The fourth date had a turn too.

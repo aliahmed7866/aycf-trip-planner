@@ -13,7 +13,7 @@
     </div>
     <details class="settings mb-3">
       <summary class="disclose">How routes are checked</summary>
-      <p class="small muted">For listed airports, the scanner checks only the destinations shown in the current route list. Airports missing from this directory remain eligible. Return flights are checked separately. Each successful capture replaces the last one.</p>
+      <p class="small muted">For listed airports, the scanner checks only the destinations shown in the current route list. Airports missing from this directory remain eligible. Return flights are checked separately. Once the directory is 30 days old, AYCF checks for updates at the next scan or session check. If Wizz doesn’t provide a usable menu, AYCF keeps this directory and retries after 24 hours.</p>
     </details>
     {% for origin, destinations in directory_rows %}
       <details class="settings surface-inset p-3 mb-2" data-origin="{{ airport_labels.get(origin, origin) }}">
@@ -22,7 +22,7 @@
       </details>
     {% endfor %}
   {% else %}
-    <p>No airport directory is available. Reconnect through the Chrome capture to create it. Until then, the scanner checks airport variants using the PDF and your selections.</p>
+    <p>No airport directory is available. AYCF will look for the route menu at the next scan or session check using your saved Wizz login. Until then, the scanner checks airport variants using the PDF and your selections.</p>
   {% endif %}
 </section>
 {% endblock %}

@@ -229,3 +229,87 @@ def test_failed_batches_rotate_within_a_date_and_nearer_work_comes_first(scan_fi
         untouched[:3] + newer[:1] + untouched[3:6] + newer[1:2] + untouched[6:] + newer[2:])
     items = untouched + [job(13, later), job(14, later)]
     assert daily.order_retry_jobs(run_id, items) == untouched + [job(13, later), job(14, later)]
+
+
+@pytest.mark.parametrize('reset', [False, True])
+def test_rome_alexandria_retries_leave_other_routes_first(scan_fixture, reset):
+    from termux.fresh_scan import _reset_pending
+    state = scan_fixture()
+    db, day, run_id = state.db, state.day, state.run_id
+
+    def job(a, b, offset):
+        return ('hub', a, b, day + timedelta(days=offset), [a], [b], [(a, b)])
+
+    problem = [job(a, b, i) for i in range(4)
+               for a, b in [('HBE', 'FCO'), ('FCO', 'HBE')]]
+    other = [job('LTN', b, 2) for b in ('WAW', 'PRG', 'BUD', 'GDN', 'TIA', 'SOF')]
+    if reset:
+        scan = db.start_scan(run_id)
+        for item in problem[:3]:
+            db.replace_route_check(run_id, *item[1:4], [], complete=False)
+        db.finish_scan(scan, 'failed', 0, 3, 0)
+        _reset_pending(db, preserve_completed=True)
+        _reset_pending(db, preserve_completed=True)
+
+    sequence = problem[:3] + other + problem[3:]
+    cache = DailyVerification(db)
+    cache.preload(sequence)
+    ordered = cache.order_retry_jobs(run_id, sequence)
+    assert ordered[:3] == other[:3]
+    assert [j for j in ordered if j in other] == other
+    assert [j for j in ordered[:ordered.index(other[-1])] if j in problem] == [
+        problem[3] if reset else problem[0]]
+    assert Counter(j[1:4] for j in ordered) == Counter(j[1:4] for j in sequence)
+
+    class Client:
+        live_requests = no_availability_responses = wallet_redirects = html_retries = 0
+
+        def check(self, a, b, when):
+            self.live_requests += 1
+            if {a, b} == {'HBE', 'FCO'}:
+                raise error(500)
+            return []
+
+    results = []
+    with pytest.raises(requests.HTTPError, match='Pausing scan'):
+        ParallelFetcher(Client, workers=1, daily_cache=cache).run(ordered, results.append)
+    assert len([r for r in results if not r['unknown']]) == len(other)
+    assert all(cache.get(*item[1:4]) is not None for item in other)
+    assert all(cache.get(*item[1:4]) is None for item in problem)
+
+
+def test_retry_uses_physical_airports_in_both_directions_and_preserves_others(scan_fixture):
+    state = scan_fixture()
+    db, day, run_id = state.db, state.day, state.run_id
+    # Malpensa is already verified. Only Bergamo failed, and only that
+    # physical pair should affect the order on other dates.
+    group = ('hub', 'Milan', 'London', day, [], [], [('MXP', 'LTN'), ('BGY', 'LTN')])
+    reverse = ('hub', 'London Luton', 'Milan Bergamo', day + timedelta(days=1),
+               [], [], [('London Luton', 'Milan Bergamo')])
+    other = [('hub', 'LTN', b, day, [], [], [('LTN', b)]) for b in ['MXP', 'PRG', 'SOF']]
+    scan = db.start_scan(run_id)
+    db.replace_route_check(run_id, *group[1:4], [], complete=False, checked_pairs=[('MXP', 'LTN')])
+    db.finish_scan(scan, 'failed', 0, 2, 0)
+    cache = DailyVerification(db)
+    cache.save('MXP', 'LTN', day, [])
+    jobs = [group, reverse] + other
+    cache.preload(jobs)
+    assert cache.order_retry_jobs(run_id, jobs) == other + [reverse, group]
+    assert cache.retry_pairs == {('BGY', 'LTN')}
+
+
+@pytest.mark.parametrize('worker', [tiered_morning, morning_scan])
+def test_directory_refresh_precedes_scan_scope_and_plan(scan_fixture, monkeypatch, worker):
+    state = scan_fixture(worker=worker)
+    state.failing = False
+    calls = []
+    original = worker.load_scope
+
+    def load_scope():
+        calls.append('scope')
+        return original()
+
+    monkeypatch.setattr('route_directory.refresh_if_due', lambda: calls.append('refresh'))
+    monkeypatch.setattr(worker, 'load_scope', load_scope)
+    assert worker._run_locked(state.db)['ok']
+    assert calls == ['refresh', 'scope']
