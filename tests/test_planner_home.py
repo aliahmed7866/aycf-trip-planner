@@ -46,7 +46,8 @@ def home_app():
 
 @contextmanager
 def _serve_home(home_app, port=0):
-    server = make_server('127.0.0.1', port, home_app)
+    # A browser can hold a speculative connection open while submitting the form.
+    server = make_server('127.0.0.1', port, home_app, threaded=True)
     thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': .05}, daemon=True)
     thread.start()
     try:
