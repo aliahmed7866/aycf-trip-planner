@@ -418,3 +418,51 @@ def test_failed_optional_api_cannot_hide_four_successful_dates(current_scan, mon
     second = feeder_refresh.run()
     assert second['state'] == 'ready' and 'sensitive' not in json.dumps(second)
     assert second['checked_dates'] == days and not second['free_checks']
+
+
+def test_restart_and_long_scan_do_not_rebuy_fresh_dates(current_scan, monkeypatch):
+    import feeder_free_store
+    from feeder_free_store import FreeFareFeed
+    from feeder_store import FeederStore
+
+    db, run_id, days, now = current_scan
+    free = FreeFareFeed(FeederStore(Path(db.path).with_name('feeder_quotes.sqlite3')))
+    provider = Mock(return_value={'offers': []})
+    monkeypatch.setattr(feeder_free_store, 'fetch_ryanair_day', provider)
+    first = db.start_scan(run_id)
+    free.check_dates(days, automatic=True, now=now - timedelta(hours=2))
+    assert feeder_refresh._early_refresh_allowed(db, run_id, free, days)
+    db.finish_scan(first, 'failed', 1, 3, 0)
+    db.start_scan(run_id)
+    with feeder_refresh.prefetch_fares(db, run_id):
+        pass
+    result = feeder_refresh.run(scan_lock_owned=True, expected_run_id=run_id)
+    assert provider.call_count == 4 and result['checked_dates'] == days
+    assert feeder_refresh.log_summary(result)['free_usage'] == 4
+    # One expired date is still eligible on resume.
+    with free.store._connection() as conn:
+        conn.execute('UPDATE free_fare_searches SET checked=checked-21600 WHERE day=?', (days[-1],))
+    with feeder_refresh.prefetch_fares(db, run_id):
+        pass
+    assert provider.call_count == 5 and provider.call_args.args[0] == days[-1]
+
+
+def test_low_allowance_prioritises_missing_date_and_reports_remaining_gaps(current_scan, monkeypatch):
+    import feeder_free_store
+    from feeder_free_store import FreeFareFeed
+    from feeder_store import FeederStore
+
+    db, run_id, days, now = current_scan
+    free = FreeFareFeed(FeederStore(Path(db.path).with_name('feeder_quotes.sqlite3')))
+    provider = Mock(return_value={'offers': []})
+    monkeypatch.setattr(feeder_free_store, 'fetch_ryanair_day', provider)
+    free.check_dates(days[:2], automatic=True, now=now - timedelta(hours=2))
+    with free.store._connection() as conn:
+        conn.executemany('INSERT INTO free_fare_requests VALUES(?)', [(now.timestamp() - 3600,)] * 9)
+    assert not feeder_refresh._early_refresh_allowed(db, run_id, free, days)
+    result = feeder_refresh.run(scan_lock_owned=True, expected_run_id=run_id)
+    summary = feeder_refresh.log_summary(result)
+    assert provider.call_count == 3 and provider.call_args.args[0] == days[2]
+    assert summary['free_usage'] == summary['free_limit'] == 12
+    assert summary['checked_dates'] == 3 and summary['total_dates'] == 4
+    assert summary['fares'] == 'limited'

@@ -131,6 +131,23 @@ def _saved_session_health() -> bool | None:
         return None
 
 
+def scheduled_wake() -> int:
+    """Bridge a slightly early Android wake once, without holding either lock."""
+    if (STATE_DIR / 'planner.down').exists():
+        return 0
+    status = read_status()
+    if status.get('state') in {'service_unavailable', 'partial'} and not status.get('deferred_to_window'):
+        deadline = status.get('retry_at_epoch')
+        if isinstance(deadline, (int, float)):
+            remaining = deadline - time.time()
+            if 0 < remaining <= 4 * 60:
+                print(f'[AYCF] Early wake. Waiting {remaining:.1f}s for scan retry.', flush=True)
+                time.sleep(remaining)
+    # Check the switch, active work, latest status and cooldowns again. Manual
+    # supervision always enters main directly and never waits here.
+    return main()
+
+
 def main() -> int:
     if (STATE_DIR / "planner.down").exists():
         return 0
@@ -394,4 +411,4 @@ def _run_cycle() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(scheduled_wake())

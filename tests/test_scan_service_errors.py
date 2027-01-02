@@ -124,3 +124,55 @@ def test_isolated_service_error_does_not_stop_later_groups():
     assert len(captured) == 5
     assert sum(bool(result['unknown']) for result in captured) == 1
     assert sum(len(result['checked_pairs']) for result in captured) == 4
+
+
+@pytest.mark.parametrize('failure', [requests.Timeout, requests.ConnectionError,
+                                     requests.exceptions.ChunkedEncodingError])
+def test_transient_loss_defers_only_that_airport(failure, capsys):
+    client = Mock()
+    client.check.side_effect = [[], failure('private URL'), []]
+    pairs = [('Luton', 'Budapest'), ('Gatwick', 'Budapest'), ('Liverpool', 'Budapest')]
+    flights, checked, unknown = fetch_group(client, pairs, DAY)
+    assert not flights and checked == [pairs[0], pairs[2]]
+    assert len(unknown) == 1 and 'Gatwick -> Budapest' in unknown[0]
+    assert 'private URL' not in str(unknown) + capsys.readouterr().out
+
+
+def test_transport_loss_and_http_failures_share_one_stop():
+    tracker = ServiceFailureTracker()
+    client = Mock()
+    client.check.side_effect = [error(), requests.Timeout(), requests.ConnectionError('private')]
+    with pytest.raises(requests.ConnectionError, match='3 consecutive') as stopped:
+        fetch_group(client, [(str(i), 'BUD') for i in range(20)], DAY, service_failures=tracker)
+    assert client.check.call_count == 3
+    assert 'private' not in str(stopped.value)
+    tracker.success()
+    with pytest.raises(requests.ConnectionError):
+        tracker.check()
+
+
+def test_transport_loss_does_not_count_as_three_http_500s():
+    client = Mock()
+    client.check.side_effect = [error(), requests.Timeout(), error()]
+    with pytest.raises(requests.HTTPError) as stopped:
+        fetch_group(client, [(str(i), 'BUD') for i in range(5)], DAY)
+    assert not stopped.value.consecutive_500
+
+
+@pytest.mark.parametrize('failure', [requests.exceptions.SSLError, requests.exceptions.ProxyError])
+def test_configuration_errors_are_immediate_stops(failure):
+    client = Mock()
+    client.check.side_effect = failure()
+    with pytest.raises(failure):
+        fetch_group(client, [('A', 'B'), ('C', 'D')], DAY)
+    client.check.assert_called_once()
+
+
+def test_preflight_network_outage_cannot_turn_into_login_or_empty_result():
+    client = Mock()
+    client.preflight.side_effect = requests.Timeout('private')
+    deferred = {}
+    with pytest.raises(requests.ConnectionError, match='3 scoped') as stopped:
+        verify_scan_requests(client, jobs(12), deferred=deferred)
+    assert len(deferred) == client.preflight.call_count == 3
+    assert 'private' not in str(stopped.value) + str(deferred)

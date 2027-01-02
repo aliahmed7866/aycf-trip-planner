@@ -41,6 +41,22 @@ def _paths():
     return state, path
 
 
+def _early_refresh_allowed(db, run_id, free, days):
+    """Only the first pass can spend spare allowance on still-fresh quotes."""
+    from daily_verification import verified_today
+    with db.connect() as conn:
+        previous = conn.execute("""
+            SELECT started_at FROM scan_runs
+            WHERE pdf_run_id=? AND completed_at IS NOT NULL
+            ORDER BY id DESC LIMIT 1
+        """, (run_id,)).fetchone()
+    if previous and verified_today(previous['started_at']):
+        return False
+    status = free.status()
+    # Leave room for a full four-date cycle when these quotes expire.
+    return status['limit'] - status['usage'] >= 2 * len(days)
+
+
 @contextmanager
 def prefetch_fares(db, run_id):
     """Start one no-key worker after Wizz preflight. Never pass it the Wizz client."""
@@ -62,7 +78,7 @@ def prefetch_fares(db, run_id):
             if not days or stopped.is_set():
                 return
             free = FreeFareFeed(FeederStore(path.with_name('feeder_quotes.sqlite3')))
-            free.check_dates(days, automatic=True, after_scan=True,
+            free.check_dates(days, automatic=True, after_scan=_early_refresh_allowed(db, run_id, free, days),
                              cancelled=lambda: stopped.is_set() or (state / 'planner.down').exists())
         except Exception:
             # Post-scan reconciliation and the scheduler can pick up any gaps.
@@ -123,8 +139,9 @@ def run(*, scan_lock_owned=False, expected_run_id=None):
         free_results = []
         google_results = []
         if free.status()['enabled'] and days:
-            free_results = free.check_dates(days, automatic=True, after_scan=bool(expected_run_id),
-                                            cancelled=switched_off)
+            # Rematch the latest Wizz observations without charging for a
+            # second four-date batch just because a scan took over an hour.
+            free_results = free.check_dates(days, automatic=True, cancelled=switched_off)
             if report.get('opportunities') and free.status()['google_enabled'] and not switched_off():
                 from feeder_google import GooglePageChecks
                 try:
@@ -138,7 +155,8 @@ def run(*, scan_lock_owned=False, expected_run_id=None):
         plan = free.plan(days)
         failure = next((item for item in free_results if item['state'] in {'error','blocked','paused'}), None)
         completed = any(item['state'] == 'complete' for item in free_results)
-        result = {'state': failure['state'] if failure else ('complete' if completed else plan['state']),
+        result = {'state': failure['state'] if failure else (
+                      'complete' if completed and not plan['pending_dates'] else plan['state']),
                   'message': failure['message'] if failure else plan['message'], 'next_due': plan['next_due']}
         if key:
             try:
@@ -158,7 +176,8 @@ def run(*, scan_lock_owned=False, expected_run_id=None):
             # Always rematch the latest scan, including days reused from cache.
             matches = match_feeders(report, store.list_offers(from_day=days[0]))
             result.update(free_checks=free_results, google_checks=google_results, airline_state=plan['state'],
-                          dates=days, checked_dates=plan['fresh_dates'], connections=len(matches))
+                          dates=days, checked_dates=plan['fresh_dates'], connections=len(matches),
+                          free_usage=plan['usage'], free_limit=plan['limit'])
             if matches and result['state'] in {'blocked','error','cooling','limited'}:
                 result.update(state='partial', message='Connections available. Some fare checks are waiting to retry.')
         return result
@@ -194,6 +213,8 @@ def log_summary(result):
             'ryanair': result.get('airline_state'), 'serpapi': result.get('serpapi_state'),
             'free_checks': len(result.get('free_checks') or []),
             'checked_dates': len(result.get('checked_dates') or []),
+            'total_dates': len(result.get('dates') or []),
+            'free_usage': result.get('free_usage'), 'free_limit': result.get('free_limit'),
             'google_checks': len(result.get('google_checks') or []),
             'connections': result.get('connections', 0),
             'last_batch_at': result.get('last_batch_at')}

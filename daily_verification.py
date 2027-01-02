@@ -5,11 +5,11 @@ from itertools import groupby
 import json
 import threading
 
-from requests import HTTPError
+from requests import RequestException
 
 from airport_catalog import airport_code
 from scanner import Flight, WizzAvailabilityUnknown
-from scan_service_errors import is_service_error, route_service_error
+from scan_service_errors import pending_route_error
 
 
 def _observation_today(value, now):
@@ -137,9 +137,10 @@ class DailyVerification:
                 raise WizzAvailabilityUnknown(self.deferred[key])
             try:
                 flights = client.check(a, b, day)
-            except HTTPError as exc:
-                if self._snapshot is not None and is_service_error(exc):
-                    self.deferred[key] = str(route_service_error(exc, a, b, day))
+            except RequestException as exc:
+                error = pending_route_error(exc, a, b, day)
+                if self._snapshot is not None and error is not None:
+                    self.deferred[key] = str(error)
                 raise
             except WizzAvailabilityUnknown:
                 if self._snapshot is not None:
@@ -161,7 +162,7 @@ class DailyVerification:
     def order_retry_jobs(self, run_id, jobs):
         """Space previously attempted groups among untouched work on resume.
 
-        Only an incomplete row written during a failed pass is a retry hint.
+        Only an incomplete row written during an unfinished pass is a retry hint.
         start_scan also clears completion flags on unvisited rows, without
         changing their timestamps. No hint ever verifies or removes a job.
         """
@@ -169,27 +170,39 @@ class DailyVerification:
             return jobs
         with self.db.connect() as conn:
             rows = conn.execute("""
-                SELECT c.origin, c.destination, c.travel_date, c.fetched_at
+                SELECT c.origin, c.destination, c.travel_date, c.fetched_at, MAX(s.id)
                 FROM route_checks c
-                WHERE c.pdf_run_id=? AND c.complete=0 AND EXISTS (
-                    SELECT 1 FROM scan_runs s
-                    WHERE s.pdf_run_id=c.pdf_run_id AND s.status='failed'
-                      AND c.fetched_at BETWEEN s.started_at AND s.completed_at)
+                JOIN scan_runs s ON s.pdf_run_id=c.pdf_run_id
+                  AND s.status IN ('failed', 'partial', 'interrupted')
+                  AND c.fetched_at BETWEEN s.started_at AND s.completed_at
+                WHERE c.pdf_run_id=? AND c.complete=0
+                GROUP BY c.origin, c.destination, c.travel_date, c.fetched_at
             """, (run_id,))
-            attempted = {(a, b, day) for a, b, day, stamp in rows if verified_today(stamp)}
+            attempted = {(a, b, day): scan for a, b, day, stamp, scan in rows if verified_today(stamp)}
         if not attempted:
             return jobs
+
+        def key(job):
+            return job[1], job[2], job[3].isoformat()
+
         fresh, retry = [], []
         for job in jobs:
-            key = job[1], job[2], job[3].isoformat()
-            (retry if key in attempted else fresh).append(job)
-        # Keep stable priority within each list. Give three other checks a
-        # chance before each retry, including on an upgrade from an older run.
+            (retry if key(job) in attempted else fresh).append(job)
+        # Rotate failed batches so the same first three don't monopolise
+        # every restart. Keep the original priority within each date/pass.
+        retry.sort(key=lambda job: (job[3], attempted[key(job)]))
         ordered = []
-        for i, job in enumerate(retry):
-            ordered.extend(fresh[3*i:3*i+3])
+        index = 0
+        for job in retry:
+            # Give untouched work at least three slots where possible. A
+            # later-date retry must also wait for nearer untouched flights.
+            end = min(index + 3, len(fresh))
+            while end < len(fresh) and fresh[end][3] < job[3]:
+                end += 1
+            ordered.extend(fresh[index:end])
+            index = end
             ordered.append(job)
-        return ordered + fresh[3*len(retry):]
+        return ordered + fresh[index:]
 
     def restore_groups(self, run_id, jobs, verified):
         """Rebuild complete groups for this publication from today's exact checks.

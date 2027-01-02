@@ -4,6 +4,7 @@ from datetime import date, datetime, timedelta, timezone
 from unittest.mock import Mock
 
 import pytest
+import requests
 
 from cache_db import ScanCacheDB
 from daily_verification import DailyVerification, verified_group_counts
@@ -161,7 +162,7 @@ def test_preflight_outage_remains_pending_until_the_next_pass(scan_fixture, monk
     assert state.requests == [failed]
 
 
-@pytest.mark.parametrize('failure', [error(503), WizzAvailabilityUnknown('unknown')])
+@pytest.mark.parametrize('failure', [error(503), requests.Timeout(), WizzAvailabilityUnknown('unknown')])
 def test_overlapping_failed_airports_do_not_spend_another_slot(failure):
     day = date.today()
     pairs = [('London Luton', 'Budapest'), ('LTN', 'BUD')]
@@ -202,3 +203,29 @@ def test_recovery_after_reset_resumes_without_a_second_fresh_probe(monkeypatch):
     monkeypatch.setattr(automated_morning, '_refresh', lambda _: True)
     assert automated_morning._run_once(False, locked_db=object(), before_scan=reset)['ok']
     reset.assert_called_once()
+
+
+def test_failed_batches_rotate_within_a_date_and_nearer_work_comes_first(scan_fixture):
+    state = scan_fixture()
+    db, day, run_id = state.db, state.day, state.run_id
+    later = day + timedelta(days=1)
+    def job(i, when=day):
+        return ('hub', str(i), 'BUD', when, [], [], [(str(i), 'BUD')])
+    def attempt(items, status):
+        scan = db.start_scan(run_id)
+        for item in items:
+            db.replace_route_check(run_id, *item[1:4], [], complete=False)
+        db.finish_scan(scan, status, 0, len(items), 0)
+
+    daily = DailyVerification(db)
+    older = [job(i) for i in range(3, 6)]
+    newer = [job(i) for i in range(3)]
+    attempt(older, 'partial')
+    attempt(newer, 'failed')
+    assert daily.order_retry_jobs(run_id, newer + older) == older + newer
+    untouched = [job(i) for i in range(6, 13)]
+    attempt([job(13, later)], 'interrupted')
+    assert daily.order_retry_jobs(run_id, newer + untouched) == (
+        untouched[:3] + newer[:1] + untouched[3:6] + newer[1:2] + untouched[6:] + newer[2:])
+    items = untouched + [job(13, later), job(14, later)]
+    assert daily.order_retry_jobs(run_id, items) == untouched + [job(13, later), job(14, later)]
