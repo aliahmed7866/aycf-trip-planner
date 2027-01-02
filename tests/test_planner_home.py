@@ -946,6 +946,33 @@ def test_swap_city_and_multiple_airports_keeps_return(flight_board_app, browser)
         page.close()
 
 
+@pytest.mark.parametrize('width', [320, 390, 1024])
+def test_flight_route_is_visible_before_opening_more_filters(flight_board_app, browser, width):
+    from playwright.sync_api import expect
+    app, _, _ = flight_board_app
+    with _serve_home(app) as port:
+        page = browser.new_page(viewport={'width': width, 'height': 640})
+        page.goto(f'http://127.0.0.1:{port}/flights')
+        for label in ('From', 'To'):
+            field = page.get_by_label(label, exact=True)
+            expect(field).to_be_in_viewport()
+            expect(field).to_have_attribute('placeholder', 'Anywhere')
+        expect(page.get_by_role('button', name='Swap airports')).to_be_visible()
+        expect(page.get_by_role('button', name='Apply filters')).to_be_in_viewport()
+        expect(page.locator('#flight-number')).to_be_hidden()
+        page.get_by_label('To', exact=True).fill('wmi')
+        page.locator('#flight-filters summary').click()
+        expect(page.locator('#flight-day')).to_be_visible()
+        page.get_by_label('Flight number', exact=True).fill('W701')
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        page.locator('#flight-filters summary').click()
+        page.get_by_role('button', name='Apply filters').click()
+        expect(page.get_by_label('To', exact=True)).to_have_value('wmi')
+        expect(page.locator('#flight-number')).to_have_value('W701')
+        expect(page.locator('.flight-card')).to_have_count(2)
+        page.close()
+
+
 def test_swap_flight_filters_keeps_date_and_number(flight_board_app, browser):
     from playwright.sync_api import expect
     app, _, _ = flight_board_app
@@ -953,7 +980,8 @@ def test_swap_flight_filters_keeps_date_and_number(flight_board_app, browser):
     with _serve_home(app) as port:
         page = browser.new_page(viewport={'width': 380, 'height': 780})
         page.goto(f'http://127.0.0.1:{port}/flights?origin=lpl&flight=W701&date={day}')
-        page.locator('#flight-filters summary').click()
+        expect(page.get_by_label('From', exact=True)).to_be_visible()
+        expect(page.get_by_label('To', exact=True)).to_be_visible()
         swap = page.get_by_role('button', name='Swap airports')
         swap.click()
         expect(page.locator('#flight-origin-search')).to_have_value('')
@@ -983,9 +1011,9 @@ def test_planning_from_a_flight_keeps_exact_airports_date_and_filters(flight_boa
         page.goto(base)
         page.get_by_role('link', name='Browse flights').click()
         expect(page.locator('.flight-card')).to_have_count(8)
-        page.locator('#flight-filters summary').click()
-        page.get_by_label('Departure', exact=True).fill('lpl')
-        page.get_by_label('Destination', exact=True).fill('wmi')
+        expect(page.locator('#flight-day')).to_be_hidden()
+        page.get_by_label('From', exact=True).fill('lpl')
+        page.get_by_label('To', exact=True).fill('wmi')
         page.get_by_role('button', name='Apply filters').click()
         expect(page.locator('.flight-card')).to_have_count(2)
         page.locator('.board-days a').filter(has_text='Tomorrow').click()
