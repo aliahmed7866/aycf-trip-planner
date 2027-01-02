@@ -50,7 +50,7 @@
       <details class="advanced-scan mt-2" id="scan-recovery" {% if rate.blocked or (not health.ok and not first_scan and not setup) %}open{% endif %}>
         <summary>Retry and rescan options</summary>
         <form method="post" action="{{ url_for('system_health.fresh_scan') }}" id="fresh-scan-form"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button class="btn btn-outline-light w-100" type="submit">Retry stuck checks</button></form>
-        <p class="small muted">Retry keeps today’s verified results (UTC) and respects any cooldown.</p>
+        <p class="small muted">Retry keeps today’s verified results (UTC) and spaces out failing routes. Wizz cooldowns still apply.</p>
         <details class="advanced-scan">
           <summary>Repeat all checks</summary>
           <p class="small muted mt-2">A full rescan repeats successful checks and uses more Wizz requests.</p>

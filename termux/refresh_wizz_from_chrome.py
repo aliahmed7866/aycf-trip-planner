@@ -252,7 +252,7 @@ def _try_saved_session(runtime: dict, *, refresh_directory=False) -> bool:
     runtime["availability_url"] = client.dynamic_url
     if refresh_directory:
         from route_directory import refresh_if_due
-        refresh_if_due(client)
+        refresh_if_due(client, stage=True)
     refreshed = _verified_state(saved, client)
     if refreshed != saved:
         vault = SessionVault()

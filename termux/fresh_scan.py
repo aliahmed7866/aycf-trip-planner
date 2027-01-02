@@ -46,7 +46,21 @@ def _reset_pending(db, *, preserve_completed=False):
                 (SELECT pdf_run_id FROM route_checks WHERE travel_date>=?)''', (today, today, today)).rowcount
             if conn.execute("SELECT 1 FROM sqlite_master WHERE name='daily_airport_checks'").fetchone():
                 conn.execute('DELETE FROM daily_airport_checks WHERE travel_date>=?', (today,))
-        failures = conn.execute("DELETE FROM scan_runs WHERE status IN ('failed','partial','interrupted','queued','pending')").rowcount
+        # Retry clears scheduling state, not evidence of today's attempted
+        # routes. Keep only passes still referenced by an incomplete check.
+        # An explicit full reset deliberately discards those hints as well.
+        failures = conn.execute("""
+            DELETE FROM scan_runs
+            WHERE status IN ('failed','partial','interrupted','queued','pending')
+              AND NOT (? AND status IN ('failed','partial','interrupted')
+                       AND started_at >= date('now')
+                       AND EXISTS (
+                           SELECT 1 FROM route_checks c
+                           WHERE c.pdf_run_id=scan_runs.pdf_run_id AND c.complete=0
+                             AND c.fetched_at >= date('now')
+                             AND c.fetched_at BETWEEN scan_runs.started_at AND scan_runs.completed_at
+                       ))
+        """, (preserve_completed,)).rowcount
     sup = supervisor._load(supervisor.SUPERVISOR_FILE)
     for key in ('pending_since', 'last_scan_failure', 'last_scan_outcome', 'last_scan_attempt_at',
                 'last_scan_finished_at', 'last_scan_rc', 'fresh_pending', 'cooldown_until', 'retry_at', 'effective_request_interval'):

@@ -350,11 +350,13 @@ def _run_locked(db, force: bool = False) -> dict:
     _mirror_for_web(cache_root, df, generated)
 
     all_route_pairs = sorted(set(zip(df["departure_from"], df["departure_to"])))
-    scope = scan_scope_with_preferences(load_scope())
     days = list(_scan_days(departure_start, departure_end))
     if not days:
         return {'ok': False, 'state': 'stale_pdf', 'scan_performed': False,
                 'reason': 'The AYCF PDF departure window has expired; waiting for a current PDF.'}
+    from route_directory import refresh_if_due
+    refresh_if_due()
+    scope = scan_scope_with_preferences(load_scope())
     plan = scan_plan(all_route_pairs, scope, days=len(days))
     primary_pairs = plan["primary_routes"]
     hub_pairs = plan["hub_routes"]

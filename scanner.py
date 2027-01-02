@@ -314,9 +314,11 @@ class WizzAYCFClient:
             time.sleep(wait)
         self._last_request = time.time()
 
-    def _request(self, method: str, url: str, **kwargs) -> requests.Response:
+    def _request(self, method: str, url: str, *, retry_server_errors=True, timeout=25, **kwargs) -> requests.Response:
         last_response: Optional[requests.Response] = None
         max_attempts = max(2, min(5, int(os.environ.get("AYCF_HTTP_ATTEMPTS", "3"))))
+        if not retry_server_errors:
+            max_attempts = 1
         for attempt in range(max_attempts):
             wizz_rate_limit.check_cooldown()
             self._throttle()
@@ -324,7 +326,7 @@ class WizzAYCFClient:
             wizz_rate_limit.wait_for_request(self.min_delay)
             wizz_rate_limit.check_cooldown()
             self.live_requests += 1
-            response = self.http.request(method, url, timeout=25, **kwargs)
+            response = self.http.request(method, url, timeout=timeout, **kwargs)
             last_response = response
             if response.status_code == 418:
                 raise WizzRequestRejected(

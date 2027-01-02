@@ -84,13 +84,18 @@ def _run_locked(db, force: bool = False, *, before_scan=None) -> dict:
     # IMPORTANT: the daily live scan topology comes only from the current AYCF
     # PDF. The public Wizz route sitemap is a reference/catalogue source only.
     all_route_pairs = sorted(set(zip(df["departure_from"], df["departure_to"])))
-    scope = scan_scope_with_preferences(load_scope())
     days = list(_scan_days(departure_start, departure_end))
     planned_dates = ", ".join(map(str, days)) or "none"
     print(f"[AYCF] Published departure window: {departure_start.date()} through {departure_end.date()} | planned dates: {planned_dates}", flush=True)
     if not days:
         return {'ok': False, 'state': 'stale_pdf', 'scan_performed': False,
                 'reason': 'The AYCF PDF departure window has expired; waiting for a current PDF.'}
+    # The saved login can stay healthy for months. Directory maintenance
+    # must not depend on login renewal, and must precede the scope fingerprint.
+    from route_directory import refresh_if_due
+    if refresh_if_due():
+        print('[AYCF] Airport directory updated from the saved Wizz session.', flush=True)
+    scope = scan_scope_with_preferences(load_scope())
     workers = configured_workers(scope)
     from wizz_rate_limit import BASE_INTERVAL, rate_limit_status
     start_interval = max(rate_limit_status()['effective_request_interval'], float(os.environ.get("AYCF_GLOBAL_REQUEST_INTERVAL", str(BASE_INTERVAL))))
@@ -161,7 +166,7 @@ def _run_locked(db, force: bool = False, *, before_scan=None) -> dict:
             print(f"[AYCF] Airport route directory active: {len(directory['routes'])} departure airports; captured {directory['captured_at']}. Requests use listed directional pairs where the origin is covered.", flush=True)
             print("[AYCF] PDF city departures use directory-covered airports when available. Unlisted city members are not inferred; explicitly named airports retain fallback checks. This narrows scan coverage, not seat availability.", flush=True)
         else:
-            print("[AYCF] No fresh airport route directory. City groups may include unconfirmed airport pairs; refresh via the Chrome connection capture.", flush=True)
+            print("[AYCF] No airport directory available. Using PDF and selected airports until automatic refresh succeeds.", flush=True)
         print("[AYCF] Station preflight OK for selected scope.", flush=True)
         coordinator.daily_verification = daily_cache
         # A verified probe needs no station resolution or live request.
@@ -296,11 +301,16 @@ def _run_locked(db, force: bool = False, *, before_scan=None) -> dict:
                 with prefetch_fares(db, run_id):
                     fetcher.run(jobs, on_result, on_unknown=on_unknown)
             except ServicePause as exc:
-                if not retry_gaps or exc.response.status_code != 500:
+                if exc.response.status_code != 500:
                     raise
-                # The normal breaker has already stopped and drained the pool.
-                # All remaining groups had a chance on the earlier pass. Don't
-                # turn failures confined to their retries into a new login.
+                # The breaker stopped and drained the pool. A single route
+                # left after other work can enter the normal small-gap retry
+                # policy, even if the previous pass ended in a service pause.
+                if not retry_gaps:
+                    tail = _small_gaps(pending.values(), total_checks, daily_cache)
+                    pairs = {tuple(sorted((a, b))) for a, b, _ in tail}
+                    if len(pairs) != 1 or not pairs <= daily_cache.retry_pairs:
+                        raise
                 from wizz_rate_limit import check_cooldown
                 check_cooldown()
                 print(f"[AYCF] Stopped retrying previously unverified routes. {exc}", flush=True)

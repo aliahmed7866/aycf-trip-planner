@@ -1,4 +1,5 @@
 """Durable airport/date observations, reused only on their UTC verification day."""
+from collections import Counter
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from itertools import groupby
@@ -36,6 +37,7 @@ class DailyVerification:
         self._locks = {}
         self._snapshot = None
         self.deferred = {}
+        self.retry_pairs = set()
         with db.connect() as conn:
             conn.execute('''CREATE TABLE IF NOT EXISTS daily_airport_checks (
                 origin TEXT, destination TEXT, travel_date TEXT,
@@ -166,6 +168,7 @@ class DailyVerification:
         start_scan also clears completion flags on unvisited rows, without
         changing their timestamps. No hint ever verifies or removes a job.
         """
+        self.retry_pairs = set()
         if len(jobs) < 2:
             return jobs
         with self.db.connect() as conn:
@@ -174,26 +177,64 @@ class DailyVerification:
                 FROM route_checks c
                 JOIN scan_runs s ON s.pdf_run_id=c.pdf_run_id
                   AND s.status IN ('failed', 'partial', 'interrupted')
+                  AND s.started_at >= date('now')
                   AND c.fetched_at BETWEEN s.started_at AND s.completed_at
                 WHERE c.pdf_run_id=? AND c.complete=0
                 GROUP BY c.origin, c.destination, c.travel_date, c.fetched_at
             """, (run_id,))
             attempted = {(a, b, day): scan for a, b, day, stamp, scan in rows if verified_today(stamp)}
-        if not attempted:
-            return jobs
+        # Group only for scheduling. Verification always uses the exact
+        # direction, physical airport and travel date. A verified sibling
+        # in a city group must not make an unrelated airport look unreliable.
+        def remaining_pairs(job):
+            pairs = set()
+            for a, b in job[6]:
+                physical = self.key(a, b, job[3])
+                if self._snapshot is None or not self._snapshot.get(physical):
+                    pairs.add(tuple(sorted(physical[:2])))
+            return pairs
 
         def key(job):
             return job[1], job[2], job[3].isoformat()
 
+        pairs = {key(job): remaining_pairs(job) for job in jobs}
+        self.retry_pairs = {pair for group in attempted for pair in pairs.get(group, ())}
+        # A previous reset can leave no historical record. Break up runs
+        # that could trip the three-failure stop on a single route anyway.
+        space = self.retry_pairs.copy()
+        for i in range(2, len(jobs)):
+            space.update(pairs[key(jobs[i])] & pairs[key(jobs[i-1])] & pairs[key(jobs[i-2])])
+        if not space and not attempted:
+            return jobs
         fresh, retry = [], []
         for job in jobs:
-            (retry if key(job) in attempted else fresh).append(job)
-        # Rotate failed batches so the same first three don't monopolise
-        # every restart. Keep the original priority within each date/pass.
-        retry.sort(key=lambda job: (job[3], attempted[key(job)]))
+            group = key(job)
+            # Include other dates and the reverse route. New work inside
+            # mixed groups still gets its normal chance.
+            related = pairs[group] and pairs[group] <= space
+            (retry if group in attempted or related else fresh).append(job)
+        # Within one route, rotate to untried dates and then the oldest
+        # failures. Otherwise a pause could keep retrying the first dates.
+        retry.sort(key=lambda job: (attempted.get(key(job), 0), job[3]))
+
+        # Give each affected route one turn before a second date/direction.
+        # Leave repeat checks until unrelated work has been dispatched, even
+        # if a user repeatedly chooses Retry stuck checks. Rotate batches when
+        # the same route is all that remains.
+        seen = Counter()
+        later, first = [], []
+        for job in retry:
+            routes = pairs[key(job)]
+            turn = min((seen[pair] for pair in routes), default=0)
+            seen.update(routes)
+            if turn:
+                later.append((turn, job))
+            else:
+                first.append(job)
+
         ordered = []
         index = 0
-        for job in retry:
+        for job in sorted(first, key=lambda job: job[3]):
             # Give untouched work at least three slots where possible. A
             # later-date retry must also wait for nearer untouched flights.
             end = min(index + 3, len(fresh))
@@ -202,7 +243,9 @@ class DailyVerification:
             ordered.extend(fresh[index:end])
             index = end
             ordered.append(job)
-        return ordered + fresh[index:]
+        ordered.extend(fresh[index:])
+        ordered.extend(job for _, job in sorted(later, key=lambda item: (item[0], item[1][3])))
+        return ordered
 
     def restore_groups(self, run_id, jobs, verified):
         """Rebuild complete groups for this publication from today's exact checks.
