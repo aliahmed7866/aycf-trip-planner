@@ -706,7 +706,7 @@ errors still take precedence.
 
 The retry time shown on the home page and in System status is the earliest
 time the supervisor can resume. For service and partial-scan retries, a
-scheduled wake up to three minutes early waits for the deadline without
+scheduled wake up to four minutes early waits for the deadline without
 holding the scan lock, then checks the latest status and cooldowns again.
 This excludes deferrals to the next publication. Android can still delay
 or interrupt a wake. System status

@@ -140,7 +140,7 @@ def scheduled_wake() -> int:
         deadline = status.get('retry_at_epoch')
         if isinstance(deadline, (int, float)):
             remaining = deadline - time.time()
-            if 0 < remaining <= 180:
+            if 0 < remaining <= 4 * 60:
                 print(f'[AYCF] Early wake. Waiting {remaining:.1f}s for scan retry.', flush=True)
                 time.sleep(remaining)
     # Check the switch, active work, latest status and cooldowns again. Manual

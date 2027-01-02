@@ -209,14 +209,15 @@ def test_newly_blocked_scan_is_reported_immediately(cycle, monkeypatch, blocked)
     assert saved()['message'] == 'Manual review required'
 
 
-def test_scheduled_wake_bridges_44_seconds_and_rechecks_deadline(cycle, monkeypatch):
+@pytest.mark.parametrize('lead', [44, 45, 118, 143, 181, 240])
+def test_scheduled_wake_bridges_early_arrival_and_rechecks_deadline(cycle, monkeypatch, lead):
     now, status, calls, health = cycle
-    status.update(state='service_unavailable', retry_at_epoch=now + 44)
+    status.update(state='service_unavailable', retry_at_epoch=now + lead)
     clock = [now]
     monkeypatch.setattr(supervisor.time, 'time', lambda: clock[0])
 
     def wait(seconds):
-        assert seconds == 44 and not calls
+        assert seconds == lead and not calls
         with supervisor.process_lock(supervisor.STATE_DIR / 'supervisor.lock') as acquired:
             assert acquired
         clock[0] += seconds
@@ -224,7 +225,7 @@ def test_scheduled_wake_bridges_44_seconds_and_rechecks_deadline(cycle, monkeypa
     monkeypatch.setattr(supervisor.time, 'sleep', wait)
     supervisor.scheduled_wake()
     assert len(calls) == 1 and calls[0][-1] == 'morning'
-    assert saved()['last_scan_attempt_at'] == now + 44
+    assert saved()['last_scan_attempt_at'] == now + lead
     health.assert_not_called()
 
 
@@ -257,7 +258,7 @@ def test_early_wake_respects_changes_while_waiting(cycle, monkeypatch, change):
 def test_no_wait_for_manual_checks_distant_deadlines_or_next_publication(cycle, monkeypatch):
     now, status, calls, health = cycle
     monkeypatch.setattr(supervisor.time, 'sleep', Mock(side_effect=AssertionError('unexpected wait')))
-    status.update(state='partial', retry_at_epoch=now + 181)
+    status.update(state='partial', retry_at_epoch=now + 241)
     supervisor.scheduled_wake()
     status.update(retry_at_epoch=now + 1, deferred_to_window=True)
     supervisor.scheduled_wake()
