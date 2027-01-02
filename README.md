@@ -172,8 +172,10 @@ are kept separate from Manchester departures. **Save round trip** keeps the
 whole plan and its prices for comparison and export. Check every airline
 before buying. No combination protects a self-transfer.
 
-- A new scan can refresh a Ryanair day after an hour. Routine checks use a
-  six-hour cache. Up to 12 requests per rolling day are shared across the
+- The first pass for a scan plan each UTC day can refresh a Ryanair date
+  after an hour if at least eight checks remain. Restarts, post-scan matching
+  and routine checks reuse fresh quotes for six hours and fill missing dates.
+  Up to 12 requests per rolling day are shared across the
   phone, including failures. New dates go first. After a failure the source
   waits 15 minutes, or six hours after a refusal or rate limit.
 - For missing connections the worker tries public Google Flights pages
@@ -672,13 +674,17 @@ creating a backup. It does not bypass cooldowns or active scan locks.
 When Wizz returns HTTP 500 during a scan, AYCF leaves that airport and date
 pending. It avoids repeating the same request immediately. A later pass gives
 three untouched route groups a chance before each previously attempted group,
-where available. This changes the order only. Every unverified route stays in
+where available. Untouched nearer dates precede later retries. Within a date,
+older failed batches get another turn before the most recent failures.
+This changes the order only. Every unverified route stays in
 the scan and all previously verified results remain searchable.
 
 Preflight can try up to three distinct routes. Other 5xx responses keep their
 bounded retries. A Wizz backend error with HTTP 400, code `PASS-0000`, key
 `wallet.error.generic` and message `cyf.flights.FlightSearchException:` also
-leaves the airport pending. Three consecutive server failures or five in the
+leaves the airport pending. A dropped connection, timeout or incomplete
+transfer during an airport check also leaves it pending. These interruptions
+and server errors share one limit. Three consecutive failures or five in the
 last ten live checks pause all workers. Requests already underway can finish.
 The scanner never converts unknown availability into a verified empty result.
 
@@ -699,7 +705,11 @@ counter. Provider cooldowns, request rejections and explicit authentication
 errors still take precedence.
 
 The retry time shown on the home page and in System status is the earliest
-time the supervisor can resume. Android may wake it later. System status
+time the supervisor can resume. For service and partial-scan retries, a
+scheduled wake up to three minutes early waits for the deadline without
+holding the scan lock, then checks the latest status and cooldowns again.
+This excludes deferrals to the next publication. Android can still delay
+or interrupt a wake. System status
 shows the current issue and retry time in UK local time. Open **Diagnostics**
 for the last HTTP 429 and individual logs. Only expanded logs refresh.
 

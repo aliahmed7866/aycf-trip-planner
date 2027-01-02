@@ -21,7 +21,7 @@ from session_vault import SessionVault
 from station_resolver import prepare_required_stations
 from wizz_rate_limit import WizzRateLimited, check_cooldown
 from scan_observability import log
-from scan_service_errors import ServiceFailureTracker, ServicePause, is_service_error, route_service_error
+from scan_service_errors import ServiceFailureTracker, ServicePause, is_service_error, pending_route_error, NetworkPause
 
 
 def _cache_dir() -> str:
@@ -284,11 +284,11 @@ def verify_scan_requests(client, jobs, limit=3, *, deferred=None):
             seen.add(key[:2])
             try:
                 result = client.preflight(origin, destination, job[3])
-            except requests.HTTPError as exc:
-                if not is_service_error(exc):
+            except requests.RequestException as exc:
+                service_error = pending_route_error(exc, origin, destination, job[3])
+                if service_error is None:
                     raise
-                service_error = route_service_error(exc, origin, destination, job[3])
-                if exc.response.status_code == 500:
+                if service_error.response is not None and service_error.response.status_code == 500:
                     server_500s += 1
                 log(f'[AYCF] Preflight probe failed: {service_error} Trying another scoped route if available.', flush=True)
                 if deferred is not None:
@@ -303,6 +303,8 @@ def verify_scan_requests(client, jobs, limit=3, *, deferred=None):
         if len(seen) >= limit:
             break
     if service_error is not None:
+        if service_error.response is None:
+            raise NetworkPause(f'No verified response from {len(seen)} scoped preflight probes. {service_error}')
         raise ServicePause(
             f'No verified response from {len(seen)} scoped preflight probes; '
             f'server errors prevented validation. {service_error}', response=service_error.response,

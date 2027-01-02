@@ -227,6 +227,10 @@ class FreeFareFeed:
         if automatic and not plan['enabled']:
             return checked
         requests = 0
+        # Stop at the remaining allowance instead of asking the store for
+        # another date and reporting the local cap as a provider refusal.
+        # refresh() still enforces the live rolling limit under its write lock.
+        slots = min(BATCH_LIMIT, plan['limit'] - plan['usage'])
         # Cache hits and another worker's leases never consume a batch slot.
         for day in plan['due_dates']:
             if cancelled and cancelled():
@@ -234,6 +238,6 @@ class FreeFareFeed:
             result = self.refresh(day, now=now, fetcher=fetcher, automatic=automatic, after_scan=after_scan)
             checked.append({'date':day, **result})
             requests += int(not result['cached'])
-            if result['state'] in {'blocked','error','paused','cooling'} or requests >= BATCH_LIMIT:
+            if result['state'] in {'blocked','error','paused','cooling'} or requests >= slots:
                 break
         return checked

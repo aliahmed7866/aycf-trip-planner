@@ -10,8 +10,9 @@ from concurrent.futures import CancelledError, ThreadPoolExecutor, as_completed
 from scanner import WizzAvailabilityUnknown, WizzSessionExpired, WizzIntegrationChanged, WizzRequestRejected
 import wizz_rate_limit
 from scan_observability import log as print
-from scan_service_errors import ServiceFailureTracker, ServicePause, is_service_error, route_service_error
+from scan_service_errors import ServiceFailureTracker, ServicePause, NetworkPause, pending_route_error
 
+SCAN_PAUSES = (ServicePause, NetworkPause)
 PRESERVABLE_FAILURES = (wizz_rate_limit.WizzRateLimited, WizzSessionExpired,
                        WizzIntegrationChanged, WizzRequestRejected, http_requests.RequestException)
 
@@ -32,10 +33,10 @@ def fetch_group(client, requests, day, *, service_failures=None, daily_cache=Non
                 else:
                     rows = client.check(a, b, day)
                     service_failures.success()
-            except http_requests.HTTPError as exc:
-                if not is_service_error(exc):
+            except http_requests.RequestException as exc:
+                error = pending_route_error(exc, a, b, day)
+                if error is None:
                     raise
-                error = route_service_error(exc, a, b, day)
                 unknown.append(str(error))
                 print(f'[AYCF] Deferred: {error}', flush=True)
                 service_failures.failure(error)
@@ -164,7 +165,7 @@ class ParallelFetcher:
             "html_retries": after[3] - before[3],
         }
         if failure is not None:
-            if checked or (isinstance(failure, ServicePause) and result["live_requests"]):
+            if checked or (isinstance(failure, SCAN_PAUSES) and result["live_requests"]):
                 failure.partial_result = result
             raise failure
         return result
@@ -213,9 +214,9 @@ class ParallelFetcher:
                         result = future.result()
                     except PRESERVABLE_FAILURES as exc:
                         result = getattr(exc, 'partial_result', None)
-                        # A 500 pause can be local to previously unresolved routes.
+                        # A service or connection pause can race another worker.
                         # Never hide a concurrent provider stop or auth challenge.
-                        if isinstance(stopped, ServicePause) and not isinstance(exc, ServicePause):
+                        if isinstance(stopped, SCAN_PAUSES) and not isinstance(exc, SCAN_PAUSES):
                             if other_stop is None or isinstance(exc, (wizz_rate_limit.WizzRateLimited, WizzRequestRejected)):
                                 other_stop = exc
                     except Exception:
