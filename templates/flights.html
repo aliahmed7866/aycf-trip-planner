@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Flights · AYCF{% endblock %}
-{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='flights.css', v='20261230-swap') }}">{% endblock %}
+{% block head %}<link rel="stylesheet" href="{{ url_for('static', filename='flights.css', v='20270102-route') }}">{% endblock %}
 {% block body_class %}flight-board{% endblock %}
 {% block content %}
 {% from "_illustrations.html" import postcard, swap_button %}
@@ -20,35 +20,37 @@
   {% endif %}
 {% endmacro %}
 <section class="board-tools" aria-label="Find saved flights">
-  <details class="surface board-filters" id="flight-filters">
-    <summary>Filter flights <span>Airport, date or number</span></summary>
-    <form method="get" id="flight-filter-form">
-      {% if only_recent %}<input type="hidden" name="open" value="1">{% endif %}
-      <div class="flight-endpoints">
-        {% for key in ('origin', 'destination') %}
-        {% if not loop.first %}{{ swap_button() }}{% endif %}
+  <form method="get" class="surface board-filters" id="flight-filter-form">
+    {% if only_recent %}<input type="hidden" name="open" value="1">{% endif %}
+    <div class="flight-endpoints">
+      {% for key in ('origin', 'destination') %}
+      {% if not loop.first %}{{ swap_button() }}{% endif %}
+      <div>
+        <label for="flight-{{ key }}-search">{{ labels[key] }}</label>
+        <input class="form-control" type="search" name="{{ key }}" id="flight-{{ key }}-search"
+               list="flight-{{ key }}-options" value="{{ filters[key] }}" placeholder="Anywhere" autocomplete="off">
+        <datalist id="flight-{{ key }}-options">
+        {% for city,code in airports[key]|dictsort %}<option value="{{ city }}">{{ code }}</option>{% endfor %}
+        </datalist>
+      </div>
+      {% endfor %}
+      <span class="visually-hidden" role="status"></span>
+    </div>
+    <details id="flight-filters">
+      <summary class="disclose">More filters</summary>
+      <div class="flight-extras">
         <div>
-          <label for="flight-{{ key }}-search">{{ 'Departure' if key == 'origin' else 'Destination' }}</label>
-          <input class="form-control" type="search" name="{{ key }}" id="flight-{{ key }}-search"
-                 list="flight-{{ key }}-options" value="{{ filters[key] }}" placeholder="Anywhere" autocomplete="off">
-          <datalist id="flight-{{ key }}-options">
-          {% for city,code in airports[key]|dictsort %}<option value="{{ city }}">{{ code }}</option>{% endfor %}
-          </datalist>
+          <label for="flight-day">Travel date</label>
+          <input type="date" class="form-control" name="date" id="flight-day" value="{{ filters.date }}">
         </div>
-        {% endfor %}
-        <span class="visually-hidden" role="status"></span>
+        <div>
+          <label for="flight-number">Flight number</label>
+          <input class="form-control" type="search" name="flight" id="flight-number" placeholder="e.g. W6" value="{{ filters.flight }}" autocomplete="off">
+        </div>
       </div>
-      <div>
-        <label for="flight-day">Travel date</label>
-        <input type="date" class="form-control" name="date" id="flight-day" value="{{ filters.date }}">
-      </div>
-      <div>
-        <label for="flight-number">Flight number</label>
-        <input class="form-control" type="search" name="flight" id="flight-number" placeholder="e.g. W6" value="{{ filters.flight }}" autocomplete="off">
-      </div>
-      <button class="btn btn-primary" type="submit">Apply filters</button>
-    </form>
-  </details>
+    </details>
+    <button class="btn btn-primary" type="submit">Apply filters</button>
+  </form>
   {% if active %}
   <div class="board-active">
     {% for key,value in active.items() %}
